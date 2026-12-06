@@ -215,21 +215,67 @@ const standaloneProdConfig = {
   ),
 };
 
-const serverConfig = {
-  ...configBase,
-  output: [
-    getESM({ file: 'dist/styled-components.esm.js' }),
-    getCJS({ file: 'dist/styled-components.cjs.js', footer: styledCJSInteropFooter }),
-  ],
-  plugins: configBase.plugins.concat(
+const serverPlugins = (dev, ...plugins) =>
+  configBase.plugins.concat(
     replace({
       __SERVER__: JSON.stringify(true),
       __NATIVE__: JSON.stringify(false),
       __NATIVE_WEB__: JSON.stringify(false),
-      __DEV__: DEFERRED_DEV,
+      __DEV__: dev,
     }),
+    ...plugins,
     minifierPlugin
-  ),
+  );
+
+const serverConfig = {
+  ...configBase,
+  output: getESM({ file: 'dist/styled-components.esm.js' }),
+  plugins: serverPlugins(DEFERRED_DEV),
+};
+
+/**
+ * Node loads the CommonJS `main` without a bundler to replace `process.env.NODE_ENV`, and each
+ * `process.env` read is a native lookup. So `main` is a small entry that picks a development or
+ * production file once, when it loads; a bundler replaces the test and drops the other file.
+ * The server component shim requires this entry while the build it picks is still loading, and
+ * keeps the entry's first `exports` object, so the entry copies the build's exports onto it.
+ */
+const serverCJSEntry = `'use strict';
+
+if (process.env.NODE_ENV === 'production') {
+  module.exports = require('./styled-components.production.cjs.js');
+} else {
+  module.exports = require('./styled-components.development.cjs.js');
+}
+
+Object.assign(exports, module.exports);
+`;
+
+const serverCJSDevConfig = {
+  ...configBase,
+  output: getCJS({
+    file: 'dist/styled-components.development.cjs.js',
+    footer: styledCJSInteropFooter,
+  }),
+  plugins: serverPlugins(JSON.stringify(true)),
+};
+
+const serverCJSProdConfig = {
+  ...configBase,
+  output: getCJS({
+    file: 'dist/styled-components.production.cjs.js',
+    footer: styledCJSInteropFooter,
+  }),
+  plugins: serverPlugins(JSON.stringify(false), {
+    name: 'server-cjs-entry',
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'styled-components.cjs.js',
+        source: serverCJSEntry,
+      });
+    },
+  }),
 };
 
 const browserConfig = {
@@ -401,6 +447,8 @@ const allConfigs = [
   standaloneConfig,
   standaloneProdConfig,
   serverConfig,
+  serverCJSDevConfig,
+  serverCJSProdConfig,
   browserConfig,
   nativeConfig,
   pluginsConfig,
