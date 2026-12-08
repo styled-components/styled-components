@@ -169,7 +169,16 @@ describe('server CommonJS entry without a bundler', () => {
       render();
       const first = reads;
       for (let i = 0; i < 10; i++) render();
-      console.log(JSON.stringify({ first, rest: reads - first }));
+      const rest = reads - first;
+      const sealed = new ServerStyleSheet();
+      sealed.seal();
+      let sealedError = '';
+      try {
+        sealed.collectStyles(React.createElement(Box, null, 'x'));
+      } catch (error) {
+        sealedError = error.message;
+      }
+      console.log(JSON.stringify({ first, rest, sealedError }));
     `;
     const result = spawnSync(process.execPath, ['-e', script], {
       cwd: path.resolve(__dirname, '../..'),
@@ -181,8 +190,15 @@ describe('server CommonJS entry without a bundler', () => {
     return JSON.parse(result.stdout);
   };
 
-  it.each(['production', 'development'])('reads NODE_ENV only on load in %s', nodeEnv => {
-    expect(countNodeEnvReads(nodeEnv).rest).toBe(0);
+  it.each([
+    ['production', /^An error occurred\. See .*errors\.md#2 /],
+    ['development', /^Can't collect styles once you've consumed a `ServerStyleSheet`'s styles!/],
+  ])('reads NODE_ENV only on load in %s and loads that build', (nodeEnv, sealedError) => {
+    const { first, rest, sealedError: message } = countNodeEnvReads(nodeEnv);
+
+    expect(first).toBeGreaterThan(0);
+    expect(rest).toBe(0);
+    expect(message).toMatch(sealedError);
   });
 });
 
