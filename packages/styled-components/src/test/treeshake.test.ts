@@ -5,6 +5,7 @@
  * build-time constants and that the ESM/browser/native builds don't
  * include code intended for other targets.
  */
+import { spawnSync } from 'child_process';
 import { builtinModules } from 'module';
 import fs from 'fs';
 import path from 'path';
@@ -18,6 +19,11 @@ const nativeDistDir = path.resolve(__dirname, '../../native/dist');
 
 const read = (file: string) => fs.readFileSync(path.join(distDir, file), 'utf8');
 const readNative = (file: string) => fs.readFileSync(path.join(nativeDistDir, file), 'utf8');
+/** The two server CommonJS builds that the `styled-components.cjs.js` entry picks between. */
+const serverCJSBuilds = [
+  'styled-components.development.cjs.js',
+  'styled-components.production.cjs.js',
+];
 const jsFiles = (dir: string) =>
   fs
     .readdirSync(dir)
@@ -96,7 +102,9 @@ describe('browser build on an edge-runtime server', () => {
   it('carries the guard only in the bundles that can reach an edge runtime', () => {
     expect(read('styled-components.browser.cjs.js')).toMatch(edgeGuard);
     expect(read('styled-components.browser.esm.js')).toMatch(edgeGuard);
-    expect(read('styled-components.cjs.js')).not.toMatch(edgeGuard);
+    for (const file of serverCJSBuilds) {
+      expect(read(file)).not.toMatch(edgeGuard);
+    }
     expect(read('styled-components.esm.js')).not.toMatch(edgeGuard);
     expect(readNative('styled-components.native.js')).not.toMatch(edgeGuard);
     expect(readNative('styled-components.native.esm.js')).not.toMatch(edgeGuard);
@@ -105,20 +113,92 @@ describe('browser build on an edge-runtime server', () => {
 
 describe('dead-code elimination: server build', () => {
   let serverESM: string;
-  let serverCJS: string;
 
   beforeAll(() => {
     serverESM = read('styled-components.esm.js');
-    serverCJS = read('styled-components.cjs.js');
   });
 
   it('eliminates __SERVER__ identifier', () => {
     expect(serverESM).not.toContain('__SERVER__');
-    expect(serverCJS).not.toContain('__SERVER__');
+    for (const file of serverCJSBuilds) {
+      expect(read(file)).not.toContain('__SERVER__');
+    }
   });
 
   it('exports createTheme', () => {
     expect(serverESM).toContain('createTheme');
+  });
+
+  it('eliminates development-only code from the production CommonJS build', () => {
+    const production = read('styled-components.production.cjs.js');
+
+    expect(production).not.toContain('process.env.NODE_ENV');
+    expect(production).not.toContain('warnTooManyClasses');
+    expect(read('styled-components.development.cjs.js')).toContain('warnTooManyClasses');
+  });
+});
+
+/**
+ * Node loads the `main` CommonJS file as is when no bundler sits in between (an Express server,
+ * Vite SSR's external dependencies, Jest). Each `process.env` read there is a native lookup, so
+ * the entry decides development or production once, when it loads, and a render reads nothing.
+ */
+describe('server CommonJS entry without a bundler', () => {
+  const countNodeEnvReads = (nodeEnv: string) => {
+    const script = `
+      const env = process.env;
+      let reads = 0;
+      process.env = new Proxy(env, {
+        get: (target, key) => {
+          if (key === 'NODE_ENV') reads++;
+          return target[key];
+        },
+      });
+      const React = require('react');
+      const { renderToString } = require('react-dom/server');
+      const { default: styled, ServerStyleSheet } = require(${JSON.stringify(
+        path.join(distDir, 'styled-components.cjs.js')
+      )});
+      const Box = styled.div\`color: red;\`;
+      const render = () => {
+        const sheet = new ServerStyleSheet();
+        renderToString(sheet.collectStyles(React.createElement(Box, null, 'x')));
+        sheet.getStyleTags();
+        sheet.seal();
+      };
+      render();
+      const first = reads;
+      for (let i = 0; i < 10; i++) render();
+      const rest = reads - first;
+      const sealed = new ServerStyleSheet();
+      sealed.seal();
+      let sealedError = '';
+      try {
+        sealed.collectStyles(React.createElement(Box, null, 'x'));
+      } catch (error) {
+        sealedError = error.message;
+      }
+      console.log(JSON.stringify({ first, rest, sealedError }));
+    `;
+    const result = spawnSync(process.execPath, ['-e', script], {
+      cwd: path.resolve(__dirname, '../..'),
+      encoding: 'utf8',
+      env: { ...process.env, NODE_ENV: nodeEnv },
+    });
+
+    expect(result.stderr).toBe('');
+    return JSON.parse(result.stdout);
+  };
+
+  it.each([
+    ['production', /^An error occurred\. See .*errors\.md#2 /],
+    ['development', /^Can't collect styles once you've consumed a `ServerStyleSheet`'s styles!/],
+  ])('reads NODE_ENV only on load in %s and loads that build', (nodeEnv, sealedError) => {
+    const { first, rest, sealedError: message } = countNodeEnvReads(nodeEnv);
+
+    expect(first).toBeGreaterThan(0);
+    expect(rest).toBe(0);
+    expect(message).toMatch(sealedError);
   });
 });
 
@@ -347,7 +427,7 @@ describe('rn-web bridge rewrites', () => {
   const inBridge = ['aria-disabled=true', 'read-write'];
 
   it.each([
-    'styled-components.cjs.js',
+    ...serverCJSBuilds,
     'styled-components.esm.js',
     'styled-components.browser.cjs.js',
     'styled-components.browser.esm.js',
@@ -477,7 +557,9 @@ describe('server component shim', () => {
   });
 
   it('is imported by name from the server build only', () => {
-    expect(read('styled-components.cjs.js')).toContain(shimName);
+    for (const file of serverCJSBuilds) {
+      expect(read(file)).toContain(shimName);
+    }
     expect(read('styled-components.esm.js')).toContain(shimName);
   });
 
@@ -728,7 +810,7 @@ describe('built bundles reach only declared packages', () => {
   const mayReachOwnName = new Set([
     'server-styles.cjs.js',
     'server-styles.esm.js',
-    'styled-components.cjs.js',
+    ...serverCJSBuilds,
     'styled-components.esm.js',
   ]);
   const bareSpecifier =
@@ -747,7 +829,9 @@ describe('built bundles reach only declared packages', () => {
     'plugins.esm.js': [],
     'server-styles.cjs.js': [ownName],
     'server-styles.esm.js': [ownName],
-    'styled-components.cjs.js': ['react', ownName],
+    'styled-components.cjs.js': [],
+    'styled-components.development.cjs.js': ['react', ownName],
+    'styled-components.production.cjs.js': ['react', ownName],
     'styled-components.esm.js': ['react', ownName],
     'native/styled-components.js': ['react', 'react-native', 'react-native-web'],
     'native/styled-components.native.esm.js': ['react', 'react-native'],
