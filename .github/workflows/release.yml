@@ -28,7 +28,7 @@ jobs:
         uses: pnpm/action-setup@v6.1.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v4.4.0
         with:
           cache: 'pnpm'
           node-version-file: '.nvmrc'
@@ -39,7 +39,7 @@ jobs:
 
       - name: Create Release Pull Request
         id: changesets
-        uses: changesets/action@v1
+        uses: changesets/action@v1.9.0
         with:
           publish: pnpm release
         env:
@@ -89,7 +89,7 @@ jobs:
         uses: pnpm/action-setup@v6.1.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v4.4.0
         with:
           cache: 'pnpm'
           node-version-file: '.nvmrc'
