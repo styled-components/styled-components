@@ -78,6 +78,15 @@ overrides:
 
 Run `pnpm install`, commit the lockfile, and confirm the vulnerable version is gone. Use `>=` to match existing override entries. No changeset needed. If the package is a direct dependency of a workspace package, bump it there instead.
 
+### Workflow actions
+
+Every action used under `.github/workflows/` is locked in `.github/workflows/actions.lock`, GitHub's [workflow dependency lockfile](https://docs.github.com/en/actions/concepts/security/workflow-dependency-lockfiles). After adding or changing a `uses:` line, regenerate it with the GitHub CLI extension and commit it with the change ([how-to](https://docs.github.com/en/actions/how-tos/secure-your-work/lock-workflow-dependencies)):
+
+```sh
+gh extension install github/gh-actions-lock
+gh actions-lock
+```
+
 ### How do I run the benchmarks?
 
 We have three different benchmarks: mounting a deep tree, mounting a wide tree and updating dynamic styles. Shoutout to [@necolas](https://github.com/necolas), who wrote these for `react-native-web` and whom we stole these benchmarks from.
