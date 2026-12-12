@@ -51,6 +51,24 @@ it('does not add a px prefix to properties whose grammar takes a bare number', (
   expect(addUnitIfNeeded('maskBorderOutset', 1)).toEqual('1');
 });
 
+it('does not add a px prefix for hyphenated unitless properties', () => {
+  // Style objects accept hyphenated keys, and the hyphenated spelling is the
+  // same property as the camelCase name in the unitless list.
+  const pairs: Array<[string, number]> = [
+    ['z-index', 5],
+    ['flex-grow', 1],
+    ['line-height', 1.5],
+    ['font-weight', 400],
+    ['-webkit-line-clamp', 3],
+    ['-webkit-flex-grow', 1],
+    ['WebkitFlexGrow', 1],
+    ['msFlexGrow', 1],
+  ];
+  pairs.forEach(([key, value]) => expect(addUnitIfNeeded(key, value)).toEqual(String(value)));
+  expect(addUnitIfNeeded('margin-top', 4)).toEqual('4px');
+  expect(addUnitIfNeeded('-webkit-margin-before', 4)).toEqual('4px');
+});
+
 it('treats an Object.prototype key as a property that takes a unit', () => {
   // No prototype key is a CSS property, so only the listed names are unitless.
   expect(addUnitIfNeeded('constructor', 5)).toEqual('5px');
