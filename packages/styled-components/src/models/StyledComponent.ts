@@ -34,12 +34,12 @@ import { themeValue } from '../utils/themePath';
 import {
   applyPostAttrs,
   buildPostAttrsPlans,
-  camelizeProp,
   findBaseDecl,
   hasPostAttrs as chainHasPostAttrs,
   isPostAttr,
   type PostAttrsPlan,
 } from '../utils/postAttrs';
+import { camelizeProp } from '../utils/camelizeProp';
 import { checkDynamicCreation } from '../utils/checkDynamicCreation';
 import createWarnTooManyClasses from '../utils/createWarnTooManyClasses';
 import determineTheme from '../utils/determineTheme';

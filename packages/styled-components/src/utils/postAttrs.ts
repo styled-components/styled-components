@@ -13,7 +13,7 @@
  */
 import { NodeKind, type Root } from '../parser/ast';
 import { fieldText } from '../parser/compile';
-import { isCustomProperty } from '../parser/parser';
+import { camelizeProp } from './camelizeProp';
 import type { CompiledAst, Dict } from '../types';
 import { CAN_HOLD_REFERENCE, hasReferenceMarker } from './serverReference';
 
@@ -69,24 +69,6 @@ export function hasPostAttrs(attrs: ReadonlyArray<unknown>): boolean {
     if (isPostAttr(attrs[i])) return true;
   }
   return false;
-}
-
-/** Convert a kebab-case CSS prop to its camelCase form (no allocation when already camel); a custom property (`--x`) stays verbatim. */
-export function camelizeProp(prop: string): string {
-  if (isCustomProperty(prop)) return prop;
-  if (prop.indexOf('-') === -1) return prop;
-  let out = '';
-  let toUpper = false;
-  for (let i = 0; i < prop.length; i++) {
-    const c = prop[i];
-    if (c === '-') {
-      toUpper = true;
-      continue;
-    }
-    out += toUpper ? c.toUpperCase() : c;
-    toUpper = false;
-  }
-  return out;
 }
 
 /**
