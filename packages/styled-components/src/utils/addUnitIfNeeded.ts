@@ -13,6 +13,41 @@ const unitless = new Set(
   )
 );
 
+/**
+ * The list above is camelCase, but style objects also accept hyphenated keys
+ * (`'z-index'`) and vendor-prefixed spellings (`'-webkit-flex-grow'`,
+ * `'WebkitFlexGrow'`, `'msFlexGrow'`). Those name the same property, so
+ * normalize them to the unprefixed camelCase form before the lookup. The
+ * plain camelCase path stays a single set lookup.
+ */
+function isUnitless(name: string): boolean {
+  if (unitless.has(name)) return true;
+
+  let normalized = name;
+  if (normalized.indexOf('-') !== -1) {
+    normalized = normalized
+      .toLowerCase()
+      .replace(/-([a-z])/g, (_match, letter: string) => letter.toUpperCase());
+  }
+  const prefixLength = normalized.startsWith('Webkit')
+    ? 6
+    : normalized.startsWith('Moz')
+      ? 3
+      : normalized.startsWith('ms') || normalized.startsWith('O')
+        ? normalized[0] === 'm'
+          ? 2
+          : 1
+        : 0;
+  if (prefixLength !== 0 && normalized.length > prefixLength) {
+    const rest = normalized.slice(prefixLength);
+    if (rest[0] >= 'A' && rest[0] <= 'Z') {
+      normalized = rest[0].toLowerCase() + rest.slice(1);
+    }
+  }
+
+  return normalized !== name && unitless.has(normalized);
+}
+
 // Taken from https://github.com/facebook/react/blob/b87aabdfe1b7461e7331abb3601d9e6bb27544bc/packages/react-dom/src/shared/dangerousStyleValue.js
 export default function addUnitIfNeeded(name: string, value: unknown) {
   // https://github.com/amilajack/eslint-plugin-flowtype-errors/issues/133
@@ -20,7 +55,7 @@ export default function addUnitIfNeeded(name: string, value: unknown) {
     return '';
   }
 
-  if (typeof value === 'number' && value !== 0 && !unitless.has(name) && !name.startsWith('--')) {
+  if (typeof value === 'number' && value !== 0 && !isUnitless(name) && !name.startsWith('--')) {
     return value + 'px'; // Presumes implicit 'px' suffix for unitless numbers except for CSS variables
   }
 
