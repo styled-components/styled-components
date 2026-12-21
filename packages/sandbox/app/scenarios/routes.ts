@@ -72,6 +72,11 @@ export const routes: readonly ScenarioRoute[] = [
     what: 'parent child-selector against a late child',
   },
   {
+    href: 'scope-and-custom-el',
+    rows: 'web-matrix',
+    what: 'native nested @scope, custom-element className, and arity-2 attrs',
+  },
+  {
     href: 'many-instances',
     noProbes: true,
     rows: 'cost',
