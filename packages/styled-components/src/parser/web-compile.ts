@@ -163,8 +163,7 @@ const holdsNothing = (text: string): boolean => text === '' || text === '0' || t
 const splitSelectors = (raw: string): string[] =>
   raw.indexOf(',') === -1 ? (raw ? [raw] : []) : splitTopLevelCommas(raw, true);
 
-const NORMAL_RE = /^normal(?:[ \t\n\r\f]*![ \t\n\r\f]*important)?$/i;
-const NONE_RE = /^none(?:[ \t\n\r\f]*![ \t\n\r\f]*important)?$/i;
+const RESET_AUTO_RE = /^(normal|none)(?:[ \t\n\r\f]*![ \t\n\r\f]*important)?$/i;
 const SCOPE_PSEUDO = /:scope(?![\w\\-]|[^\x00-\x7f])/iy;
 
 const isSafeField = (text: string, stop = 0): boolean =>
@@ -557,10 +556,11 @@ function emitDecl(prop: string, rawVal: string): void {
         ? AUTO_PROPS.indexOf(prop.toLowerCase())
         : -1;
     if (idx !== -1) {
+      const resetMatch = idx & 1 ? RESET_AUTO_RE.exec(value) : null;
       if (
         f.emWalk &&
         idx < AutoProp.Container &&
-        (!(idx & 1) || !(idx === AutoProp.ContainerType ? NORMAL_RE : NONE_RE).test(value))
+        !(resetMatch && resetMatch[1].length === (idx === AutoProp.ContainerType ? 6 : 4))
       ) {
         const bit = 1 << idx;
         if (!(foundNames & bit)) {

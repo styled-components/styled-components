@@ -5,8 +5,7 @@ const REACT_FORWARD_REF_TYPE = Symbol.for('react.forward_ref');
 const REACT_MEMO_TYPE = Symbol.for('react.memo');
 
 const KNOWN_STATICS_RE =
-  /^(\$\$(async|bound|id|typeof)|arguments|arity|calle[er]|length|name|prototype)$/;
-const COMMON_STATICS_RE = /^(defaultProps|displayName|propTypes)$/;
+  /^(\$\$(async|bound|id|typeof)|arguments|arity|calle[er]|defaultProps|displayName|length|name|propTypes|prototype)$/;
 const REACT_STATICS_RE = /^(contextType|getDerivedStateFrom(Error|Props)|type)$/;
 
 type CommonStatics = 'defaultProps' | 'displayName' | 'propTypes';
@@ -34,12 +33,12 @@ type MemoStatics = CommonStatics | 'compare' | 'type';
 type OmniComponent = AnyComponent;
 
 function isComponentStatic(component: OmniComponent, key: string): boolean {
-  if (!('$$typeof' in component)) return COMMON_STATICS_RE.test(key) || REACT_STATICS_RE.test(key);
-  const type = component.$$typeof;
-  return type === REACT_FORWARD_REF_TYPE
-    ? COMMON_STATICS_RE.test(key) || key === 'render'
-    : type === REACT_MEMO_TYPE &&
-        (COMMON_STATICS_RE.test(key) || key === 'compare' || key === 'type');
+  const type = (component as { $$typeof?: symbol }).$$typeof;
+  return !type
+    ? REACT_STATICS_RE.test(key)
+    : type === REACT_FORWARD_REF_TYPE
+      ? key === 'render'
+      : type === REACT_MEMO_TYPE && (key === 'compare' || key === 'type');
 }
 
 type ExcludeList = {

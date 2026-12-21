@@ -127,6 +127,43 @@ export function writeInstance(
   }
 }
 
+export function isStaticGlobal<Props extends object>(rules: RuleSet<Props>): boolean {
+  const source = synthesizeSourceForRuleSet(rules);
+  return !source || source.interpolations.every(isStaticValue);
+}
+
+/**
+ * Run the interpolations and emit the rules, writing nothing, so it is safe during render.
+ * @internal
+ */
+export function computeGlobalRules<Props extends object>(
+  rules: RuleSet<Props>,
+  componentId: string,
+  isStatic: boolean,
+  instance: string,
+  executionContext: ExecutionContext & Props,
+  compiler: Compiler
+): InstanceEntry {
+  const source = getSource(rules);
+  const fragments: (FastPathFragment | null)[] = [];
+  const keyframes: CompiledKeyframes[] = [];
+  const filled = source
+    ? evaluateForFastPath(source, executionContext, undefined, compiler, fragments, keyframes)
+    : null;
+  if (!filled) keyframes.length = 0;
+  return {
+    keyframes,
+    name: isStatic ? componentId : componentId + instance,
+    rules:
+      source && filled
+        ? compiler.emit(source, filled, '', {
+            componentId,
+            fragments: hasAnyFragment(fragments) ? fragments : null,
+          })
+        : [],
+  };
+}
+
 export default class WebGlobalStyle<Props extends object> {
   componentId: string;
   /** @internal */
@@ -136,8 +173,7 @@ export default class WebGlobalStyle<Props extends object> {
   constructor(rules: RuleSet<Props>, componentId: string) {
     this.rules = rules;
     this.componentId = componentId;
-    const source = synthesizeSourceForRuleSet(rules);
-    this.isStatic = !source || source.interpolations.every(isStaticValue);
+    this.isStatic = isStaticGlobal(rules);
     StyleSheet.registerId(componentId);
   }
 
@@ -163,28 +199,13 @@ export default class WebGlobalStyle<Props extends object> {
     executionContext: ExecutionContext & Props,
     compiler: Compiler
   ): InstanceEntry {
-    // Source-driven AST emit: feed the construction-time AST + filled
-    // interpolation values directly into `compiler.emit` with an empty
-    // parent selector (global styles have no `.componentId` wrapper).
-    // No string round-trip: the AST that came out of `parseSource` is the
-    // one that goes into `emit-web`.
-    const source = getSource(this.rules);
-    const fragments: (FastPathFragment | null)[] = [];
-    const keyframes: CompiledKeyframes[] = [];
-    const filled = source
-      ? evaluateForFastPath(source, executionContext, undefined, compiler, fragments, keyframes)
-      : null;
-    if (!filled) keyframes.length = 0;
-    return {
-      keyframes,
-      name: this.isStatic ? this.componentId : this.componentId + instance,
-      rules:
-        source && filled
-          ? compiler.emit(source, filled, '', {
-              componentId: this.componentId,
-              fragments: hasAnyFragment(fragments) ? fragments : null,
-            })
-          : [],
-    };
+    return computeGlobalRules(
+      this.rules,
+      this.componentId,
+      this.isStatic,
+      instance,
+      executionContext,
+      compiler
+    );
   }
 }

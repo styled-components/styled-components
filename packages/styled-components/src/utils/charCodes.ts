@@ -148,10 +148,7 @@ export function urlTokenEnd(s: string, i: number, end: number, escape: number): 
     unsure = escape >= start - 1 || j === escape;
   }
 
-  const spellsUrl =
-    (s.charCodeAt(i - 1) | 32) === 108 &&
-    (s.charCodeAt(i - 2) | 32) === 114 &&
-    (s.charCodeAt(i - 3) | 32) === 117;
+  const spellsUrl = followsUrl(s, i);
   const before = s.charCodeAt(i - 4);
   if (spellsUrl && before === AMPERSAND) unsure = true;
   else if (!unsure && (!spellsUrl || extendsName(before))) return -1;

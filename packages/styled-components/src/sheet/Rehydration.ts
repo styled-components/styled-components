@@ -32,11 +32,7 @@ const isShadowRoot = (node: Node): node is ShadowRoot => 'host' in node && node.
 
 /** The document owning `target`, handling a Document passed directly (`ownerDocument === null`). */
 export const getTargetDocument = (target?: InsertionTarget | undefined): Document =>
-  !target || isCSSStyleSheet(target)
-    ? document
-    : target.nodeType === 9
-      ? (target as unknown as Document)
-      : (target.ownerDocument ?? document);
+  !target || isCSSStyleSheet(target) ? document : ((target.ownerDocument || target) as Document);
 
 /**
  * The document or shadow root holding `target`'s server-rendered tags. A
@@ -48,9 +44,9 @@ export const getRehydrationContainer = (
 ): Document | ShadowRoot => {
   if (!target || isCSSStyleSheet(target)) return document;
   const root = target.getRootNode?.() ?? target;
-  return root && (isShadowRoot(root) || root.nodeType === 9)
+  return isShadowRoot(root) || root.nodeType === 9
     ? (root as Document | ShadowRoot)
-    : getTargetDocument(target);
+    : ((target.ownerDocument || document) as Document);
 };
 
 /**

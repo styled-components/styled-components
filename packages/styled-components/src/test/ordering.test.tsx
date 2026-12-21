@@ -1177,7 +1177,6 @@ describe('CSS injection ordering', () => {
           const csrCss = csrSheet.toString();
           expect(posIn(csrCss, 'color: red')).toBeLessThan(posIn(csrCss, 'color: green'));
           expect(posIn(csrCss, 'color: green')).toBeLessThan(posIn(csrCss, 'color: blue'));
-          expect(csrSheet._order.sortedByKey).toBe(true);
         } finally {
           document.body.removeChild(csrTarget);
         }
@@ -1211,7 +1210,6 @@ describe('CSS injection ordering', () => {
           const css = sheet.toString();
           expect(posIn(css, 'color: red')).toBeLessThan(posIn(css, 'color: green'));
           expect(posIn(css, 'color: green')).toBeLessThan(posIn(css, 'color: blue'));
-          expect(sheet._order.sortedByKey).toBe(true);
         } finally {
           document.body.removeChild(target);
         }

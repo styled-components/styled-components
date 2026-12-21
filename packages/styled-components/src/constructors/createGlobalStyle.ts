@@ -3,9 +3,16 @@ import { ScGlobalStyle } from 'styled-components/server-styles';
 import { GLOBAL_ID_PREFIX, STATIC_EXECUTION_CONTEXT } from '../constants';
 import { IS_RSC } from '../utils/isRsc';
 import { rscKeyframes } from '../models/rscStyle';
-import WebGlobalStyle, { getInstance } from '../models/WebGlobalStyle';
+import {
+  computeGlobalRules,
+  getInstance,
+  isStaticGlobal,
+  removeInstance,
+  writeInstance,
+} from '../models/WebGlobalStyle';
 import { useStyleSheetContext } from '../models/StyleSheetManager';
 import { ThemeContext } from '../models/ThemeProvider';
+import StyleSheet from '../sheet';
 import { isCSSStyleSheet } from '../sheet/dom';
 import { groupForId } from '../sheet/GroupIDAllocator';
 import { ExecutionContext, ExecutionProps, Interpolation, Styles } from '../types';
@@ -39,7 +46,8 @@ export default function createGlobalStyle<Props extends object>(
   const styledComponentId = `${GLOBAL_ID_PREFIX}${generateComponentId(
     JSON.stringify(rules, (_key, value) => (typeof value === 'bigint' ? value.toString() : value))
   )}`;
-  const globalStyle = new WebGlobalStyle<Props>(rules, styledComponentId);
+  const isStatic = isStaticGlobal(rules);
+  StyleSheet.registerId(styledComponentId);
 
   const hasImport =
     __DEV__ && rules.some(rule => typeof rule === 'string' && rule.indexOf('@import') !== -1);
@@ -89,19 +97,20 @@ export default function createGlobalStyle<Props extends object>(
     // they run on every render that writes. Only the sheet write waits. A
     // static global has none, so it keeps the entry it registered.
     const entry =
-      (!IS_RSC &&
-        globalStyle.isStatic &&
-        getInstance(ssc.styleSheet, styledComponentId, instance)) ||
-      globalStyle.computeRules(
+      (!IS_RSC && isStatic && getInstance(ssc.styleSheet, styledComponentId, instance)) ||
+      computeGlobalRules(
+        rules,
+        styledComponentId,
+        isStatic,
         instance,
-        (globalStyle.isStatic
+        (isStatic
           ? STATIC_EXECUTION_CONTEXT
           : { ...props, theme: determineTheme(props, theme) }) as ExecutionContext & Props,
         ssc.compiler
       );
 
     if (writesInRender) {
-      globalStyle.renderStyles(instance, entry, ssc.styleSheet);
+      writeInstance(ssc.styleSheet, styledComponentId, instance, entry);
     }
 
     if (!__SERVER__ && !IS_RSC) {
@@ -119,20 +128,18 @@ export default function createGlobalStyle<Props extends object>(
       // biome-ignore-start lint/correctness/useHookAtTopLevel: this whole block sits under `if (!__SERVER__ && !IS_RSC)`, both build or load-time constants, so a given bundle always runs all of these hooks or none of them
       React.useInsertionEffect(() => {
         if (!ssc.styleSheet.server) {
-          globalStyle.renderStyles(instance, entry, ssc.styleSheet);
+          writeInstance(ssc.styleSheet, styledComponentId, instance, entry);
         }
-      }, [instance, entry, ssc.styleSheet, globalStyle]);
+      }, [instance, entry, ssc.styleSheet, styledComponentId]);
 
-      // Cleanup-only effect: fires on unmount, sheet swap, or HMR globalStyle swap.
-      // Closure captures the specific globalStyle/sheet that owned this instance's
-      // rules so HMR cleanup targets the prior module's state.
+      // Cleanup-only effect: fires on unmount, sheet swap, or HMR swap.
       React.useInsertionEffect(() => {
         return () => {
           if (!ssc.styleSheet.server) {
-            globalStyle.removeStyles(instance, ssc.styleSheet);
+            removeInstance(ssc.styleSheet, styledComponentId, instance);
           }
         };
-      }, [instance, ssc.styleSheet, globalStyle]);
+      }, [instance, ssc.styleSheet, styledComponentId]);
       // biome-ignore-end lint/correctness/useHookAtTopLevel: end of the build-constant-gated region
     }
 

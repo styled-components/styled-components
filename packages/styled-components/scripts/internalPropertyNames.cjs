@@ -62,6 +62,7 @@ const INTERNAL_PROPERTY_NAMES = [
   // WebStyle / generated style / Keyframes
   'baseHash',
   'baseStyle',
+  'cachedResult',
   'compiledCache',
   'emitCss',
   'filledBuffer',
@@ -108,7 +109,6 @@ const INTERNAL_PROPERTY_NAMES = [
   'recordKind',
   'reemitFor',
   'rehydrated',
-  'sortedByKey',
   'streamFlush',
   // global style + post-attrs plans
   'computeRules',

@@ -228,7 +228,6 @@ describe('default placement', () => {
     for (let i = 0; i < count; i++) {
       expect(positionOf(order, order.posList[i])).toBe(i);
     }
-    expect(order.sortedByKey).toBe(true);
     expect(elapsed).toBeLessThan(500);
   });
 
@@ -412,10 +411,9 @@ describe('learn', () => {
     learnOrder(order, 1, 2);
 
     expect(order.posList).toEqual([2, 1, 3]);
-    expect(order.sortedByKey).toBe(false);
   });
 
-  it('positions an unpositioned outer by key when its key falls after the inner, keeping sortedByKey', () => {
+  it('positions an unpositioned outer by key when its key falls after the inner', () => {
     const inner = 1;
     const unrelated = 2;
     const outer = 3;
@@ -427,7 +425,6 @@ describe('learn', () => {
     placeGroup(order, outer, client(outer), GROUP_KIND.component);
 
     expect(order.posList).toEqual([inner, unrelated, outer]);
-    expect(order.sortedByKey).toBe(true);
   });
 
   it('keeps a client outer after rehydrated server components instead of ahead of them', () => {
@@ -442,10 +439,9 @@ describe('learn', () => {
     placeGroup(order, clientOuter, client(clientOuter), GROUP_KIND.component);
 
     expect(order.posList).toEqual([inner, card, clientOuter]);
-    expect(order.sortedByKey).toBe(true);
   });
 
-  it('clears sortedByKey when streamFlush floorAfter pushes a bottom-up outer out of key order', () => {
+  it('keeps streamFlush floorAfter ordering when a bottom-up outer is pushed out of key order', () => {
     withServer(() => {
       const order = orderOf(1, 5, 6);
       const stream = (order.streamFlush = createStreamFlush(order));
@@ -454,7 +450,6 @@ describe('learn', () => {
       learnOrder(order, 3, 1);
 
       expect(order.posList).toEqual([1, 5, 6, 3]);
-      expect(order.sortedByKey).toBe(false);
 
       placeGroup(order, 4, client(4), GROUP_KIND.component);
       expect(order.posList).toEqual([1, 5, 6, 3, 4]);
@@ -478,7 +473,6 @@ describe('learn', () => {
 
     expect(keyOf(order, 7)).toBe(makeKey(TIER.serverGlobal, 1));
     expect(order.posList).toEqual([1, 2, 7]);
-    expect(order.sortedByKey).toBe(false);
   });
 
   describe('edge seeds', () => {

@@ -32,9 +32,9 @@ const EMPTY_LIST: never[] = [];
 const MAX_DYNAMIC_NAME_CACHE = TOO_MANY_CLASSES_LIMIT;
 
 type TupleCacheEntry = {
-  name: string;
   /** Cached single-level `GeneratedStyle` when `!baseStyle && keyframes.length === 0`, avoiding per-render allocations on cache hits. */
-  result?: GeneratedStyle | undefined;
+  cachedResult?: GeneratedStyle | undefined;
+  name: string;
   /** Compiled rules, or `null` when a post-eviction hit skipped compilation on a sheet that already held `name`. */
   rules: string[] | null;
 };
@@ -181,7 +181,7 @@ export default class WebStyle {
     const keyframes = baseKf.length || localKf.length ? baseKf.concat(localKf) : EMPTY_LIST;
 
     const cached = source && fastFilled ? this.tupleCache?.get(interpKey) : undefined;
-    if (cached?.result && !baseStyle && !keyframes.length) return cached.result;
+    if (cached?.cachedResult && !baseStyle && !keyframes.length) return cached.cachedResult;
 
     const levels = baseGenerated ? baseGenerated.levels.slice() : [];
     let className = baseGenerated ? baseGenerated.className : '';
@@ -261,7 +261,7 @@ export default class WebStyle {
     }
 
     const result: GeneratedStyle = { className, keyframes, levels };
-    if (entry?.rules && !baseStyle && !keyframes.length) entry.result = result;
+    if (entry?.rules && !baseStyle && !keyframes.length) entry.cachedResult = result;
     return isStatic ? ((this.staticCompiler = compiler), (this.staticResult = result)) : result;
   }
 

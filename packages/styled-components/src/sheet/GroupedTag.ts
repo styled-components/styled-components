@@ -197,6 +197,7 @@ export const makeBrowserGroupedTag = (
       }
     },
     getGroup(group) {
+      if (!__SERVER__ && !__DEV__) return '';
       let css = '';
       for (let i = indexOf(group), end = i + groupSizes[group]; i < end; i++) {
         css += ruleText(i) + SPLITTER;

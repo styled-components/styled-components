@@ -103,8 +103,6 @@ export interface Order {
   posOf: Uint32Array;
   /** True once the first rehydration ran, so later adoption is late adoption. @internal */
   rehydrated: boolean;
-  /** True while `posList` is non-decreasing by key, enabling binary search in `insertByKey`. @internal */
-  sortedByKey: boolean;
   /** Server sheets: streaming flush bookkeeping, undefined for browser sheets. @internal */
   streamFlush?: StreamFlush | undefined;
 }
@@ -116,7 +114,6 @@ export const createOrder = (): Order => ({
   posList: [],
   posOf: EMPTY_POS,
   rehydrated: false,
-  sortedByKey: true,
 });
 
 /** True when `edges[inner][outer]` has any bit in `mask` set. @internal */
@@ -149,7 +146,6 @@ export const resetOrder = (order: Order): void => {
   order.posList.length = 0;
   order.posOf = EMPTY_POS;
   order.rehydrated = false;
-  order.sortedByKey = true;
 };
 
 const nameOf = (group: number) => labelForGroup(group) ?? idForGroup(group) ?? String(group);
@@ -215,7 +211,6 @@ const recordKey = (order: Order, group: number, key: number, kind: GroupKind): v
   if (hasKey(order, group)) return;
   order.keyOfArr[group] = key;
   if (__SERVER__) order.streamFlush?.recordKind(group, kind);
-  if (hasGroup(order, group) && key !== makeKey(TIER.client, group)) order.sortedByKey = false;
 };
 
 /** Grow a `Uint32Array` by powers of two until `index` is in range. @internal */
@@ -241,23 +236,11 @@ const insertByKey = (order: Order, group: number, minAt = 0, forceFloor = false)
   if (!forceFloor) {
     const key = keyOf(order, group);
     at = posList.length;
-    if (at && keyOf(order, posList[at - 1]) > key) {
-      if (order.sortedByKey) {
-        let lo = 0;
-        while (lo < at) {
-          const mid = (lo + at) >>> 1;
-          if (keyOf(order, posList[mid]) <= key) lo = mid + 1;
-          else at = mid;
-        }
-      } else {
-        while (--at && keyOf(order, posList[at - 1]) > key);
-      }
-    }
+    while (at > 0 && keyOf(order, posList[at - 1]) > key) at--;
   }
 
   const base = at > minAt ? at : minAt;
   const target = __SERVER__ && order.streamFlush ? order.streamFlush.floorAfter(base, group) : base;
-  if (target !== at) order.sortedByKey = false;
 
   if (group >= order.posOf.length) order.posOf = growUint32(order.posOf, group);
   if (target === posList.length) posList.push(group);
@@ -316,14 +299,9 @@ export const collectReachable = (
 };
 
 /** True when `to` is `from` or reachable from `from` along edges matching `mask`. */
-const reaches = (order: Order, from: number, to: number, mask: number): boolean => {
-  if (from === to) return true;
-  const adj = order.edges.get(from);
-  return (
-    !!adj &&
-    (!!((adj.get(to) ?? 0) & mask) || collectReachable(order, from, mask, Infinity, to).has(to))
-  );
-};
+const reaches = (order: Order, from: number, to: number, mask: number): boolean =>
+  from === to ||
+  (order.edges.has(from) && collectReachable(order, from, mask, Infinity, to).has(to));
 
 /** Moves `moving` (kept in their current relative order) to just after `target`, or to the end when `target` is null. */
 const moveAfter = (order: Order, moving: Set<number>, target: number | null): void => {
@@ -342,7 +320,6 @@ const moveAfter = (order: Order, moving: Set<number>, target: number | null): vo
 
   rest.splice(target === null ? rest.length : rest.indexOf(target) + 1, 0, ...groups);
   order.posList = rest;
-  order.sortedByKey = false;
   reindex(order, 0);
 
   moveListener?.afterMove(groups);
@@ -473,7 +450,7 @@ export const adoptGroup = (
 
   if (!hasGroup(order, group)) {
     if (late && kind !== GROUP_KIND.component) insertByKey(order, group);
-    else insertByKey(order, group, order.posList.length, !order.sortedByKey);
+    else insertByKey(order, group, order.posList.length, true);
   } else if (full && kind === GROUP_KIND.component) {
     pinExtensions(order, group);
     moveAfter(order, collectReachable(order, group, EdgeBit.Outer), null);
@@ -498,7 +475,7 @@ export const moveToEnd = (order: Order, group: number): void => {
     pinExtensions(order, group);
     moveAfter(order, collectReachable(order, group, EdgeBit.Outer), null);
   } else {
-    insertByKey(order, group, order.posList.length, !order.sortedByKey);
+    insertByKey(order, group, order.posList.length, true);
   }
 };
 
@@ -513,7 +490,6 @@ export const cloneOrder = (order: Order): Order => {
     posList: order.posList.slice(),
     posOf: order.posOf.length ? order.posOf.slice() : EMPTY_POS,
     rehydrated: false,
-    sortedByKey: order.sortedByKey,
   };
 
   if (__DEV__ && order.layerGroups) {

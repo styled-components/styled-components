@@ -2,6 +2,6 @@
 'styled-components': patch
 ---
 
-Reduces compressed web bundle size by 11.1% for tree-shaken production builds and 12.0% for standalone minified builds, and improves 1,000-component SSR throughput by 20.3% over v6.7.0 (Apple M2 Pro, Node 24, React 19 production, zeroed internals between runs).
+Reduces compressed web bundle size by 12.0% for tree-shaken production builds and 12.8% for standalone minified builds, and improves 1,000-component SSR throughput by 20.3% over v6.7.0 (Apple M2 Pro, Node 24, React 19 production, zeroed internals between runs).
 
 Browser hydration reuses the first matching server-rendered `<style>` element in place instead of creating a new element and re-inserting its rules, preserving server-rendered CSP nonces and reducing hydration time by 64% in Chrome 159 and 20% in WebKit 26.5 across 200 groups (600 rules) on 2,000 elements.
