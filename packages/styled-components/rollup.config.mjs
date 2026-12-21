@@ -119,8 +119,9 @@ const basePlugins = [
 const createMinifier = preamble =>
   terser({
     compress: {
-      passes: 10,
+      hoist_funs: true,
       keep_infinity: true,
+      passes: 10,
       pure_getters: true,
     },
     mangle: {

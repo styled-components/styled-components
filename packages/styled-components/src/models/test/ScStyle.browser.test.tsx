@@ -32,7 +32,7 @@ let root: ReturnType<typeof createRoot>;
 
 /** Each group of the sheet in output order, with the rules it holds as the browser serializes them. */
 const groups = () =>
-  sheet.order.posList.map(group => [
+  sheet._order.posList.map(group => [
     idForGroup(group),
     sheet
       .getTag()
@@ -144,6 +144,45 @@ describe('ScStyle in the browser', () => {
       ['sc-keyframes-spin', ['@keyframes spin { \n  to {opacity: 0;} \n}']],
       ['a', ['.x {color: red;}']],
     ]);
+  });
+
+  it('skips repeat writes for the same props object on one sheet and re-applies after clearTag', () => {
+    const shared = (
+      <ScStyle {...styleProps({ chain: [level('a', 'x', 'red', 1)], outers: ['outer'] })} />
+    );
+    const learnSpy = jest.spyOn(sheet, 'learn');
+
+    try {
+      act(() =>
+        root.render(
+          <StyleSheetManager sheet={sheet}>
+            {shared}
+            {shared}
+          </StyleSheetManager>
+        )
+      );
+
+      expect(learnSpy).toHaveBeenCalledTimes(1);
+      expect(groups()).toEqual([
+        ['a', ['.x {color: red;}']],
+        ['outer', []],
+      ]);
+
+      sheet.clearTag();
+      sheet.clearNames('a');
+      expect(groups()).toEqual([]);
+
+      act(() => root.render(<StyleSheetManager sheet={sheet} />));
+      act(() => root.render(<StyleSheetManager sheet={sheet}>{shared}</StyleSheetManager>));
+
+      expect(learnSpy).toHaveBeenCalledTimes(2);
+      expect(groups()).toEqual([
+        ['a', ['.x {color: red;}']],
+        ['outer', []],
+      ]);
+    } finally {
+      learnSpy.mockRestore();
+    }
   });
 });
 

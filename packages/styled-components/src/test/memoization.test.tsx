@@ -355,11 +355,9 @@ describe('memoization correctness', () => {
       rerender(<Comp $value={`rgb(${i},${i},${i})`} />);
     }
 
-    const { interpKeyCache, cssKeyCache } = Comp.webStyle;
-    expect(interpKeyCache?.size).toBeGreaterThan(0);
-    expect(interpKeyCache?.size).toBeLessThanOrEqual(TOO_MANY_CLASSES_LIMIT);
-    expect(cssKeyCache?.size).toBeGreaterThan(0);
-    expect(cssKeyCache?.size).toBeLessThanOrEqual(TOO_MANY_CLASSES_LIMIT);
+    const { tupleCache } = Comp.webStyle;
+    expect(tupleCache?.size).toBeGreaterThan(0);
+    expect(tupleCache?.size).toBeLessThanOrEqual(TOO_MANY_CLASSES_LIMIT);
 
     expect(warnSpy).toHaveBeenCalledWith(
       expect.stringContaining(`over ${TOO_MANY_CLASSES_LIMIT} classes`)
@@ -399,24 +397,20 @@ describe('memoization correctness', () => {
    */
   it('runs a hook called inside an interpolation on every render pass (#5788)', () => {
     /**
-     * The styled component renders before `StyleInjector`, so everything up to
-     * the injector's first hook belongs to the component, across both StrictMode
-     * passes. Splitting that segment in half yields one pass each.
+     * In StrictMode, React invokes the styled component's render body twice back
+     * to back, so every recorded hook belongs to the component across both passes.
+     * Splitting the sequence in half yields one pass each.
      */
     function splitStrictModePasses(sequence: string[]): [string[], string[]] {
-      const injectorStart = sequence.indexOf('useSyncExternalStore');
-      // Asserted rather than defaulted. Were the boundary hook to move out of
-      // StyleInjector, a fallback to the whole sequence would still split into
-      // two symmetric halves and pass while measuring the wrong thing.
-      expect(injectorStart).toBeGreaterThan(0);
-      const own = sequence.slice(0, injectorStart);
+      expect(sequence.length).toBeGreaterThan(0);
+      expect(sequence).toContain('useInsertionEffect');
       // An odd total is itself the defect: the two passes cannot have called the
       // same hooks, so one of them ran a hook the other skipped.
-      expect({ hooks: own, oddMeansOnePassSkippedAHook: own.length % 2 }).toEqual({
-        hooks: own,
+      expect({ hooks: sequence, oddMeansOnePassSkippedAHook: sequence.length % 2 }).toEqual({
+        hooks: sequence,
         oddMeansOnePassSkippedAHook: 0,
       });
-      return [own.slice(0, own.length / 2), own.slice(own.length / 2)];
+      return [sequence.slice(0, sequence.length / 2), sequence.slice(sequence.length / 2)];
     }
 
     withHookRecorder(({ hookNames, record }) => {
@@ -464,20 +458,12 @@ describe('memoization correctness', () => {
   /**
    * A styled component up the tree puts its id in the `className` a styled component below it
    * receives, and the lower one learns that edge from the scan of that string. The scan must not
-   * add or drop a hook: the sequence a mount, a cache miss and a cache hit record is the same
-   * with and without a registered outer id in `className`. The cut at the first
-   * `useSyncExternalStore` assumes the component under test never calls that hook itself, only
-   * `StyleInjector` does.
+   * add or drop a hook: the full sequence a mount, a cache miss and a cache hit record is the same
+   * with and without a registered outer id in `className`.
    */
   it('runs the same hooks with or without an outer component in className, on a miss and a hit', () => {
     withHookRecorder(({ record: recordAll }) => {
-      /** The hooks one render calls, up to the injector's first hook (the component's own). */
-      const record = (renderFn: () => void): string[] => {
-        const [, calls] = recordAll(renderFn);
-        const injectorStart = calls.indexOf('useSyncExternalStore');
-
-        return injectorStart === -1 ? calls : calls.slice(0, injectorStart);
-      };
+      const record = (renderFn: () => void): string[] => recordAll(renderFn)[1];
 
       const Outer = styled.div``;
       const Inner = styled.div<{ $color: string }>`
@@ -502,6 +488,7 @@ describe('memoization correctness', () => {
       const [plain, wrapped] = sequences;
 
       expect(plain.mount).not.toEqual([]);
+      expect(plain.mount).toContain('useInsertionEffect');
       expect(plain.miss).toEqual(plain.mount);
       expect(plain.hit).toEqual(plain.mount);
       expect(wrapped).toEqual(plain);

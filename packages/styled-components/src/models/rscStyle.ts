@@ -15,9 +15,8 @@ const EMPTY_RULES: string[] = [];
 
 /**
  * RSC counterpart to `webStyle.flush`. Runs `generate()` to produce the
- * inheritance chain's compiled CSS without writing to a sheet; registers
- * each new class name so repeat renders of the same component/props skip
- * compilation. Returns the generated levels, which `rscChain` turns into props.
+ * inheritance chain's compiled CSS without mutating any sheet. Returns the
+ * generated levels, which `rscChain` turns into props.
  *
  * @internal
  */
@@ -27,12 +26,7 @@ export function rscFlush(
   styleSheet: StyleSheet,
   compiler: Compiler
 ): GeneratedStyle {
-  const generated = webStyle.generate(resolvedAttrs, styleSheet, compiler);
-  for (let i = 0; i < generated.levels.length; i++) {
-    const level = generated.levels[i];
-    if (level.isNew) styleSheet.registerName(level.componentId, level.name);
-  }
-  return generated;
+  return webStyle.generate(resolvedAttrs, styleSheet, compiler);
 }
 
 /**

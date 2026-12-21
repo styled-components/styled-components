@@ -69,6 +69,7 @@ import {
 import { EMPTY_SAFE_AREA_INSETS, type SafeAreaInsets, useSafeAreaInsets } from '../native/safeArea';
 import { camelize } from '../native/camelize';
 import { applyResolvers, ResolveEnv } from '../native/transform/polyfills/resolvers';
+import { ensureAst } from '../parser/parser';
 import { concatSourceInputs, getSource } from '../parser/source';
 import type {
   Attrs,
@@ -87,7 +88,6 @@ import type {
 } from '../types';
 import determineTheme from '../utils/determineTheme';
 import { EMPTY_ARRAY, EMPTY_OBJECT } from '../utils/empties';
-import { themeValue } from '../utils/themePath';
 import {
   applyPostAttrs,
   buildPostAttrsPlans,
@@ -824,7 +824,12 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
   // content-addressed cache returns a stable reference when the evaluated output
   // is unchanged, so a repeat render yielding the same styles stays cheap;
   // cross-render bailout on equal props is the wrapping React.memo's job.
-  const context = resolveContext<Props>(theme, props, componentAttrs);
+  const context =
+    componentAttrs.length > 0
+      ? resolveContext<Props>(theme, props, componentAttrs)
+      : props.theme === theme
+        ? (props as ExecutionContext & Props)
+        : ({ ...props, theme } as ExecutionContext & Props);
   const compiled = nativeStyle.compile(context) as NativeStyles;
   // resolveContext spreads props before applying attrs, so context.as already
   // covers props.as; no separate fallback needed.
@@ -843,16 +848,16 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
     effectiveBase = base;
     // Deletes wait until every callback ran so a read in any spelling still sees a popped value.
     const popped: string[] = [];
-    applyPostAttrs(context, componentAttrs, postAttrsPlans, {
-      lookup: keyOrPath =>
-        keyOrPath.indexOf('.') !== -1
-          ? themeValue(context.theme, keyOrPath)
-          : base[nativeDeclKey(keyOrPath)],
-      merge: mergeAttrsResult,
-      onPop: key => {
+    applyPostAttrs(
+      context,
+      componentAttrs,
+      postAttrsPlans,
+      key => base[nativeDeclKey(key)],
+      mergeAttrsResult,
+      key => {
         popped.push(nativeDeclKey(key));
-      },
-    });
+      }
+    );
     for (let i = 0; i < popped.length; i++) delete base[popped[i]];
   } else {
     effectiveBase = compiled.base;
@@ -1824,7 +1829,9 @@ export default (NativeStyle: INativeStyleConstructor<any>) => {
     const postAttrsSource = chainHasPostAttrs ? getSource(finalRules) : undefined;
     const postAttrsPlans = chainHasPostAttrs
       ? buildPostAttrsPlans(finalAttrs, prop =>
-          postAttrsSource === undefined ? null : findNativeBaseDecl(postAttrsSource.ast, prop)
+          postAttrsSource === undefined
+            ? null
+            : findNativeBaseDecl(ensureAst(postAttrsSource), prop)
         )
       : undefined;
 

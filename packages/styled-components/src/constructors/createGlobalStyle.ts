@@ -6,6 +6,7 @@ import { rscKeyframes } from '../models/rscStyle';
 import WebGlobalStyle, { getInstance } from '../models/WebGlobalStyle';
 import { useStyleSheetContext } from '../models/StyleSheetManager';
 import { ThemeContext } from '../models/ThemeProvider';
+import { isCSSStyleSheet } from '../sheet/dom';
 import { groupForId } from '../sheet/GroupIDAllocator';
 import { ExecutionContext, ExecutionProps, Interpolation, Styles } from '../types';
 import determineTheme from '../utils/determineTheme';
@@ -17,6 +18,8 @@ import { checkDynamicCreation } from '../utils/checkDynamicCreation';
 import css from './css';
 
 declare const __SERVER__: boolean;
+
+let nextAdoptedGlobalId = 0;
 
 /**
  * Create a component that injects global CSS when mounted. Supports theming and dynamic props.
@@ -33,7 +36,9 @@ export default function createGlobalStyle<Props extends object>(
   ...interpolations: Array<Interpolation<Props>>
 ) {
   const rules = css<Props>(strings, ...interpolations);
-  const styledComponentId = `${GLOBAL_ID_PREFIX}${generateComponentId(JSON.stringify(rules))}`;
+  const styledComponentId = `${GLOBAL_ID_PREFIX}${generateComponentId(
+    JSON.stringify(rules, (_key, value) => (typeof value === 'bigint' ? value.toString() : value))
+  )}`;
   const globalStyle = new WebGlobalStyle<Props>(rules, styledComponentId);
 
   const hasImport =
@@ -45,10 +50,15 @@ export default function createGlobalStyle<Props extends object>(
 
   const GlobalStyleComponent: React.ComponentType<ExecutionProps & Props> = props => {
     const ssc = useStyleSheetContext();
-    // biome-ignore-start lint/correctness/useHookAtTopLevel: IS_RSC is a load-time constant, so this branch is fixed for the whole bundle rather than varying per render
+    // biome-ignore-start lint/correctness/useHookAtTopLevel: IS_RSC and __SERVER__ are load/build-time constants, so these branches are fixed for the whole bundle rather than varying per render
     const theme = !IS_RSC ? React.useContext(ThemeContext) : undefined;
-    const instance = !IS_RSC ? React.useId() : '';
-    // biome-ignore-end lint/correctness/useHookAtTopLevel: end of the load-constant-gated region
+    const reactId = !IS_RSC ? React.useId() : '';
+    const adoptedIdRef = !__SERVER__ && !IS_RSC ? React.useRef('') : undefined;
+    // biome-ignore-end lint/correctness/useHookAtTopLevel: end of the load/build-constant-gated region
+    const instance =
+      adoptedIdRef && isCSSStyleSheet(ssc.styleSheet.options.target)
+        ? adoptedIdRef.current || (adoptedIdRef.current = 'a' + ++nextAdoptedGlobalId)
+        : reactId;
 
     if (__DEV__ && React.Children.count((props as { children?: React.ReactNode }).children)) {
       warnOnce(

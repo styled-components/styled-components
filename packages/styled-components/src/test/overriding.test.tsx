@@ -5,10 +5,6 @@ import StyleSheet from '../sheet';
 import extractCSS from '../utils/extractCSS';
 import { getRenderedCSS, resetStyled } from './utils';
 
-// Disable isStaticRules optimization since we're not
-// testing for WebStyle specifics here
-jest.mock('../utils/isStaticRules', () => () => false);
-
 let styled: ReturnType<typeof resetStyled>;
 
 describe('extending', () => {
@@ -274,7 +270,7 @@ describe('extending', () => {
         expect(sheet.isSettled(lateId, Inner.styledComponentId)).toBe(true);
       });
 
-      it('falls back to definition order for two components that wrap each other, once, and keeps it', () => {
+      it('keeps first-seen order when two components wrap each other, once, and warns', () => {
         const First = styled.div.withConfig({ displayName: 'First' })`
           color: red;
         `;
@@ -299,18 +295,11 @@ describe('extending', () => {
             color: red;
           }"
         `);
-        expect(afterSecond).toMatchInlineSnapshot(`
-          ".c {
-            color: red;
-          }
-          .d {
-            color: blue;
-          }"
-        `);
-        expect(getRenderedCSS()).toBe(afterSecond);
+        expect(afterSecond).toBe(afterFirst);
+        expect(getRenderedCSS()).toBe(afterFirst);
         expect(warnings()).toMatchInlineSnapshot(`
           [
-            "[sc] Components "First" and "Second" wrap each other in different places, so their order falls back to definition order: "Second" sits after "First" and overrides it wherever both style one element. Raise the specificity of the one that should win.",
+            "[sc] "Second" wraps "First" here, but their order is already fixed, so "Second" stays where it is. Raise the specificity of the one that should win.",
           ]
         `);
       });

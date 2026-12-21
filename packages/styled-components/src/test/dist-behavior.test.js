@@ -283,8 +283,8 @@ describe.each([
     ).toEqual([
       '.c1 {color: red;}',
       '.c2 {container-type: inline-size; container-name: B;}',
-      '.A+.c2 {margin: 1px;}',
-      '.B+.B {margin: 2px;}',
+      '.A + .c2 {margin: 1px;}',
+      '.B + .B {margin: 2px;}',
     ]);
   });
 

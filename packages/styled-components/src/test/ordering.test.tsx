@@ -1,8 +1,13 @@
 import { render } from '@testing-library/react';
 import React from 'react';
+import { renderToString } from 'react-dom/server';
+import { SC_ATTR, SC_ATTR_VERSION, SC_VERSION } from '../constants';
 import createGlobalStyle from '../constructors/createGlobalStyle';
 import keyframes from '../constructors/keyframes';
+import ServerStyleSheet from '../models/ServerStyleSheet';
 import { StyleSheetManager } from '../models/StyleSheetManager';
+import StyleSheet from '../sheet';
+import { rehydrateSheet } from '../sheet/Rehydration';
 import { getCSS, getRenderedCSS, resetStyled } from './utils';
 
 let styled: ReturnType<typeof resetStyled>;
@@ -1097,6 +1102,119 @@ describe('CSS injection ordering', () => {
         const css = getRenderedCSS();
         expect(posIn(css, '@keyframes')).toBeLessThan(posIn(css, 'margin: 0'));
         expect(posIn(css, 'margin: 0')).toBeLessThan(posIn(css, 'animation:'));
+      });
+    });
+
+    describe('wrapped component child-first insertion', () => {
+      it('places an outer defined before its inner without CSSOM deleteRule moves', () => {
+        const Outer = styled.div`
+          color: blue;
+        `;
+        const Inner = styled.div`
+          color: red;
+        `;
+
+        const deleteRuleSpy = jest.spyOn(CSSStyleSheet.prototype, 'deleteRule');
+        try {
+          render(<Outer as={Inner} />);
+
+          const css = getRenderedCSS();
+          expect(posIn(css, 'color: red')).toBeLessThan(posIn(css, 'color: blue'));
+          expect(deleteRuleSpy).not.toHaveBeenCalled();
+        } finally {
+          deleteRuleSpy.mockRestore();
+        }
+      });
+
+      it('preserves key order and sortedByKey on bottom-up wrapper mount, matching SSR', () => {
+        const Inner = styled.div`
+          color: red;
+        `;
+        const Y = styled.div`
+          color: green;
+        `;
+        const Outer = styled.div`
+          color: blue;
+        `;
+
+        const ssrSheet = new ServerStyleSheet();
+        renderToString(
+          ssrSheet.collectStyles(
+            <>
+              <Y />
+              <Y>
+                <Outer as={Inner}>
+                  <span>x</span>
+                </Outer>
+              </Y>
+            </>
+          )
+        );
+        const ssrCss = ssrSheet.getStyleTags();
+        ssrSheet.seal();
+        expect(posIn(ssrCss, 'color: red')).toBeLessThan(posIn(ssrCss, 'color: green'));
+        expect(posIn(ssrCss, 'color: green')).toBeLessThan(posIn(ssrCss, 'color: blue'));
+
+        const csrTarget = document.createElement('div');
+        document.body.appendChild(csrTarget);
+        try {
+          const csrSheet = new StyleSheet({ isServer: false, target: csrTarget });
+          const { rerender } = render(
+            <StyleSheetManager sheet={csrSheet}>
+              <Y />
+            </StyleSheetManager>
+          );
+          rerender(
+            <StyleSheetManager sheet={csrSheet}>
+              <Y>
+                <Outer as={Inner}>
+                  <span>x</span>
+                </Outer>
+              </Y>
+            </StyleSheetManager>
+          );
+
+          const csrCss = csrSheet.toString();
+          expect(posIn(csrCss, 'color: red')).toBeLessThan(posIn(csrCss, 'color: green'));
+          expect(posIn(csrCss, 'color: green')).toBeLessThan(posIn(csrCss, 'color: blue'));
+          expect(csrSheet._order.sortedByKey).toBe(true);
+        } finally {
+          document.body.removeChild(csrTarget);
+        }
+      });
+
+      it('keeps a client outer after rehydrated server components instead of ahead of TIER.server', () => {
+        const Inner = styled.div`
+          color: red;
+        `;
+        const Card = styled.div`
+          color: green;
+        `;
+        const ClientOuter = styled.div`
+          color: blue;
+        `;
+
+        document.head.innerHTML = `<style ${SC_ATTR} ${SC_ATTR_VERSION}="${SC_VERSION}">.s-inner{color:red;}/*!sc*/\n${SC_ATTR}.g1[id="${Inner.styledComponentId}"].s1{content:"s-inner,"}/*!sc*/\n.s-card{color:green;}/*!sc*/\n${SC_ATTR}.g2[id="${Card.styledComponentId}"].s2{content:"s-card,"}/*!sc*/\n</style>`;
+
+        const target = document.createElement('div');
+        document.body.appendChild(target);
+        try {
+          const sheet = new StyleSheet({ isServer: false, target });
+          rehydrateSheet(sheet);
+
+          render(
+            <StyleSheetManager sheet={sheet}>
+              <ClientOuter as={Inner} />
+            </StyleSheetManager>
+          );
+
+          const css = sheet.toString();
+          expect(posIn(css, 'color: red')).toBeLessThan(posIn(css, 'color: green'));
+          expect(posIn(css, 'color: green')).toBeLessThan(posIn(css, 'color: blue'));
+          expect(sheet._order.sortedByKey).toBe(true);
+        } finally {
+          document.body.removeChild(target);
+        }
       });
     });
   });

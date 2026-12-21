@@ -1,6 +1,6 @@
-jest.mock('../parser/emit-web', () => ({
-  ...jest.requireActual('../parser/emit-web'),
-  emitWeb: () => ['mocked emit'],
+jest.mock('../parser/web-compile', () => ({
+  ...jest.requireActual('../parser/web-compile'),
+  compileWebString: () => ['mocked emit'],
 }));
 
 import createCompiler from '../utils/compiler';

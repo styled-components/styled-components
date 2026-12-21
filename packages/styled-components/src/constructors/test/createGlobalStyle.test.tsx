@@ -13,7 +13,6 @@ import { mainCompiler, mainSheet, StyleSheetManager } from '../../models/StyleSh
 import ThemeProvider from '../../models/ThemeProvider';
 import StyleSheet from '../../sheet';
 import { groupForId } from '../../sheet/GroupIDAllocator';
-import isStaticRules from '../../utils/isStaticRules';
 import { resetWarnOnce } from '../../utils/warnOnce';
 import { getRenderedCSS, rehydrateTestStyles, resetStyled } from '../../test/utils';
 import createGlobalStyle from '../createGlobalStyle';
@@ -1565,12 +1564,13 @@ describe('createGlobalStyle interpolations run during render', () => {
       const update = calls.splice(0);
       unmount();
 
-      // The sheet and theme contexts, then the instance id, then the interpolation's two hooks,
+      // The sheet and theme contexts, then the instance id and adopted-sheet ref, then the interpolation's two hooks,
       // then the two effects. Anything before the first context is not the component's.
       const pass = [
         'useContext',
         'useContext',
         'useId',
+        'useRef',
         'useId',
         'useContext',
         'useInsertionEffect',
@@ -2840,9 +2840,15 @@ describe('createGlobalStyle sharing an id', () => {
     act(() => root?.unmount());
     container.remove();
   });
+
+  it('supports bigint interpolations without throwing during id generation', () => {
+    const Component = createGlobalStyle`body { z-index: ${10n as unknown as number}; }`;
+    render(<Component />);
+    expect(getRenderedCSS()).toBe('body {\n  z-index: 10;\n}');
+  });
 });
 
-describe('isStaticRules', () => {
+describe('WebGlobalStyle.isStatic', () => {
   const Button = styled.button`color: red;`;
   const fade = keyframes`from { opacity: 0; }`;
 
@@ -2862,7 +2868,10 @@ describe('isStaticRules', () => {
     ['a style object with only text', css`${{ html: { color: 'red' } }}`, true],
     ['a function in a style object', css`${{ color: () => 'red' }}`, false],
     ['a function deep in a style object', css`${{ html: { color: () => 'red' } }}`, false],
+    ['a top-level object with a function', css({ html: { color: () => 'red' } }), false],
+    ['a plain array with only strings', css`${['html { color: red; }']}`, true],
+    ['a plain array with a function', css`${['html { color: ', () => 'red', '; }']}`, false],
   ])('classifies %s', (_name, rules, expected) => {
-    expect(isStaticRules(rules)).toBe(expected);
+    expect(new WebGlobalStyle(rules, 'sc-global-static-classify').isStatic).toBe(expected);
   });
 });

@@ -76,7 +76,10 @@ export const getCSS = (scope: Document | HTMLElement) =>
   Array.from(scope.querySelectorAll('style'))
     .map(tag => {
       // CSSOM-injected rules don't appear in textContent;walk the live sheet.
-      if (tag.sheet && tag.sheet.cssRules.length) {
+      if (
+        tag.sheet &&
+        (tag.sheet.cssRules.length || tag.getAttribute('data-styled') === 'active')
+      ) {
         return Array.from(tag.sheet.cssRules)
           .map(r => r.cssText)
           .join('\n');

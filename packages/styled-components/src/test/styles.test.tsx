@@ -1862,5 +1862,48 @@ describe('with styles', () => {
 
       expect((Styled as unknown as Record<symbol, unknown>)[CUSTOM_SYMBOL]).toBe('symbol-value');
     });
+
+    it('hoists Symbol statics on React.memo and React.forwardRef targets and skips Object.prototype and RSC identity keys', () => {
+      const CUSTOM_SYMBOL = Symbol('exoticStatic');
+      const Base = (props: React.HTMLAttributes<HTMLDivElement>) => <div {...props} />;
+      const MemoTarget = Object.assign(React.memo(Base), {
+        [CUSTOM_SYMBOL]: 'memo-sym',
+        $$async: true,
+        $$bound: null,
+        $$id: 'app/Card#default',
+        custom: 'memo-val',
+        toString: () => 'bad',
+        valueOf: () => 'bad-value',
+      });
+      const ForwardTarget = Object.assign(
+        React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>((props, ref) => (
+          <div ref={ref} {...props} />
+        )),
+        {
+          [CUSTOM_SYMBOL]: 'fwd-sym',
+          custom: 'fwd-val',
+          toString: () => 'bad',
+        }
+      );
+
+      const StyledMemo = styled(MemoTarget)`
+        color: red;
+      `;
+      const StyledForward = styled(ForwardTarget)`
+        color: blue;
+      `;
+
+      expect((StyledMemo as unknown as Record<symbol, unknown>)[CUSTOM_SYMBOL]).toBe('memo-sym');
+      expect((StyledMemo as unknown as Record<string, unknown>).custom).toBe('memo-val');
+      expect(Reflect.get(StyledMemo, '$$id')).toBeUndefined();
+      expect(Reflect.get(StyledMemo, '$$async')).toBeUndefined();
+      expect(Reflect.get(StyledMemo, '$$bound')).toBeUndefined();
+      expect(StyledMemo.toString()).toBe('.' + StyledMemo.styledComponentId);
+      expect(StyledMemo.valueOf()).toBe(StyledMemo);
+
+      expect((StyledForward as unknown as Record<symbol, unknown>)[CUSTOM_SYMBOL]).toBe('fwd-sym');
+      expect((StyledForward as unknown as Record<string, unknown>).custom).toBe('fwd-val');
+      expect(StyledForward.toString()).toBe('.' + StyledForward.styledComponentId);
+    });
   });
 });
