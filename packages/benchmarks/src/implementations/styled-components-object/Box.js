@@ -20,7 +20,10 @@ const getColor = color => {
   }
 };
 
-export default styled(View)(p => ({
+export default styled(View).withConfig({
+  shouldForwardProp: prop =>
+    prop !== 'color' && prop !== 'layout' && prop !== 'outer' && prop !== 'fixed',
+})(p => ({
   alignSelf: 'flex-start',
   backgroundColor: getColor(p.color),
   flexDirection: p.layout === 'column' ? 'column' : 'row',

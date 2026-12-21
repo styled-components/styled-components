@@ -8,15 +8,30 @@ import {
   resetGroupIds,
 } from '../GroupIDAllocator';
 import {
+  adoptGroup,
+  cloneOrder,
+  createOrder,
+  EdgeBit,
   GROUP_KIND,
-  GroupKind,
-  Order,
-  TIER,
-  Tier,
+  type GroupKind,
+  growUint32,
+  hasEdge,
+  hasGroup,
+  hasKey,
+  isSettled,
+  keyOf,
+  learnOrder,
   makeKey,
+  moveToEnd,
   noteLayers,
+  type Order,
   pinGroup,
+  placeGroup,
+  positionOf,
+  resetOrder,
   serverSeqOf,
+  TIER,
+  type Tier,
 } from '../Order';
 import { createStreamFlush } from '../serverOrder';
 
@@ -24,46 +39,51 @@ const client = (group: number) => makeKey(TIER.client, group);
 
 /** An order with every group placed by its own number, client tier, in the given arrival order. */
 const orderOf = (...groups: number[]) => {
-  const order = new Order();
-  for (const group of groups) order.place(group, client(group), GROUP_KIND.component);
+  const order = createOrder();
+  for (const group of groups) placeGroup(order, group, client(group), GROUP_KIND.component);
   return order;
 };
 
+/** Count directed adjacency entries in `order.edges` matching `mask`. */
+const countEdges = (order: Order, mask: number): number => {
+  let count = 0;
+  for (const adj of order.edges.values()) {
+    for (const bits of adj.values()) {
+      if ((bits & mask) !== 0) count++;
+    }
+  }
+  return count;
+};
+
+const withServer = <T>(fn: () => T): T => {
+  const globals = globalThis as unknown as { __SERVER__: boolean };
+  const previous = globals.__SERVER__;
+  globals.__SERVER__ = true;
+  try {
+    return fn();
+  } finally {
+    globals.__SERVER__ = previous;
+  }
+};
+
 /**
- * I4: every stored edge holds in position order, every contested pair holds its contest order, and
- * no stored path orders a contested pair. Returns what is broken; empty when I4 holds.
+ * I4: every stored edge holds in position order and the stored graph is acyclic.
+ * Returns what is broken; empty when I4 holds.
  */
 const violations = (order: Order) => {
   const broken: string[] = [];
-  const at = (group: number) => order.positionOf(group);
-  const reaches = (from: number, to: number) => {
-    const seen = new Set([from]);
-    const stack = [from];
-    while (stack.length > 0) {
-      const group = stack.pop() as number;
-      if (group === to) return true;
-      for (const outer of order.outerMap.get(group)?.keys() ?? []) {
-        if (!seen.has(outer)) {
-          seen.add(outer);
-          stack.push(outer);
-        }
-      }
-    }
-    return false;
-  };
+  const at = (group: number) => positionOf(order, group);
 
-  for (const [inner, outers] of order.outerMap) {
-    for (const outer of outers.keys()) {
-      if (at(outer) >= 0 && at(inner) >= 0 && at(outer) < at(inner)) {
+  for (const [inner, adj] of order.edges) {
+    for (const [outer, bits] of adj) {
+      if (
+        (bits & EdgeBit.Outer) !== 0 &&
+        at(outer) >= 0 &&
+        at(inner) >= 0 &&
+        at(outer) < at(inner)
+      ) {
         broken.push(`edge ${outer} after ${inner} broken`);
       }
-    }
-  }
-
-  for (const [first, second] of order.contested.values()) {
-    if (at(second) < at(first)) broken.push(`contested ${first} before ${second} broken`);
-    if (reaches(first, second) || reaches(second, first)) {
-      broken.push(`contested {${first},${second}} ordered by a stored path`);
     }
   }
 
@@ -132,52 +152,122 @@ describe('default placement', () => {
       [1, 2],
     ],
   ])('%s', (_title, arrivals, expected) => {
-    const order = new Order();
+    const order = createOrder();
     for (const [group, tier, seq, kind = GROUP_KIND.component] of arrivals) {
-      order.place(group, makeKey(tier, seq), kind);
+      placeGroup(order, group, makeKey(tier, seq), kind);
     }
 
     expect(order.posList).toEqual(expected);
   });
 
   it('places by the greatest position among smaller keys when positions are not sorted by key', () => {
-    const order = new Order();
-    order.place(1, makeKey(TIER.client, 10), GROUP_KIND.component);
-    order.place(2, makeKey(TIER.client, 20), GROUP_KIND.component);
-    order.learn(1, 2);
+    const order = createOrder();
+    placeGroup(order, 1, makeKey(TIER.client, 10), GROUP_KIND.component);
+    placeGroup(order, 2, makeKey(TIER.client, 20), GROUP_KIND.component);
+    learnOrder(order, 1, 2);
     expect(order.posList).toEqual([2, 1]);
 
-    order.place(3, makeKey(TIER.client, 15), GROUP_KIND.component);
+    placeGroup(order, 3, makeKey(TIER.client, 15), GROUP_KIND.component);
 
     // Group 1 (key 10) is the last position among the smaller keys, so 3 follows it.
     expect(order.posList).toEqual([2, 1, 3]);
   });
 
+  it('falls back from key-sorted placement after unsorted first-rehydration adoption', () => {
+    const order = createOrder();
+    adoptGroup(order, 2, makeKey(TIER.client, 20), GROUP_KIND.component, false, false);
+    adoptGroup(order, 1, makeKey(TIER.client, 10), GROUP_KIND.component, false, false);
+    expect(order.posList).toEqual([2, 1]);
+
+    placeGroup(order, 3, makeKey(TIER.client, 15), GROUP_KIND.component);
+
+    expect(order.posList).toEqual([2, 1, 3]);
+  });
+
+  it('falls back from key-sorted placement after streamFlush floorAfter breaks key order', () => {
+    withServer(() => {
+      const order = orderOf(5, 6);
+      const stream = (order.streamFlush = createStreamFlush(order));
+      stream.flushed.set(6, 'rules');
+
+      placeGroup(order, 1, client(1), GROUP_KIND.component);
+      expect(order.posList).toEqual([5, 6, 1]);
+
+      placeGroup(order, 3, client(3), GROUP_KIND.component);
+
+      expect(order.posList).toEqual([5, 6, 1, 3]);
+    });
+  });
+
+  it('falls back from key-sorted placement after moveToEnd breaks key order', () => {
+    const order = orderOf(10, 20, 30);
+    moveToEnd(order, 10);
+    expect(order.posList).toEqual([20, 30, 10]);
+
+    placeGroup(order, 15, client(15), GROUP_KIND.component);
+
+    expect(order.posList).toEqual([20, 30, 10, 15]);
+  });
+
+  it('places 3,000 reverse-ordered and interleaved groups accurately and quickly', () => {
+    const count = 3000;
+    const order = createOrder();
+    const started = performance.now();
+    for (let g = count; g >= 1; g--) {
+      const tier = g % 2 === 0 ? TIER.clientGlobal : TIER.client;
+      const kind = g % 2 === 0 ? GROUP_KIND.global : GROUP_KIND.component;
+      placeGroup(order, g, makeKey(tier, g), kind);
+    }
+    const elapsed = performance.now() - started;
+
+    expect(order.posList).toHaveLength(count);
+    expect(order.posList[0]).toBe(2);
+    expect(order.posList[count / 2 - 1]).toBe(count);
+    expect(order.posList[count / 2]).toBe(1);
+    expect(order.posList[count - 1]).toBe(count - 1);
+    for (let i = 0; i < count; i++) {
+      expect(positionOf(order, order.posList[i])).toBe(i);
+    }
+    expect(elapsed).toBeLessThan(500);
+  });
+
   it('keeps the first key a group arrives with, and its place', () => {
-    const order = new Order();
-    order.place(1, makeKey(TIER.server, 5), GROUP_KIND.component);
-    order.place(2, makeKey(TIER.client, 1), GROUP_KIND.component);
+    const order = createOrder();
+    placeGroup(order, 1, makeKey(TIER.server, 5), GROUP_KIND.component);
+    placeGroup(order, 2, makeKey(TIER.client, 1), GROUP_KIND.component);
 
-    order.place(1, makeKey(TIER.client, 99), GROUP_KIND.component);
+    placeGroup(order, 1, makeKey(TIER.client, 99), GROUP_KIND.component);
 
-    expect(order.keyOf(1)).toBe(makeKey(TIER.server, 5));
+    expect(keyOf(order, 1)).toBe(makeKey(TIER.server, 5));
     expect(order.posList).toEqual([1, 2]);
   });
 
   it('reports a key only once one arrived', () => {
     const order = orderOf(1);
 
-    expect(order.hasKey(1)).toBe(true);
-    expect(order.hasKey(2)).toBe(false);
+    expect(hasKey(order, 1)).toBe(true);
+    expect(hasKey(order, 2)).toBe(false);
   });
 
   describe('on a server sheet that has flushed', () => {
+    let previousServer: boolean;
+
+    beforeEach(() => {
+      const globals = globalThis as unknown as { __SERVER__: boolean };
+      previousServer = globals.__SERVER__;
+      globals.__SERVER__ = true;
+    });
+
+    afterEach(() => {
+      (globalThis as unknown as { __SERVER__: boolean }).__SERVER__ = previousServer;
+    });
+
     it('puts a component after the last flushed group whatever its key', () => {
       const order = orderOf(5, 6);
       const stream = (order.streamFlush = createStreamFlush(order));
       stream.flushed.set(6, 'rules');
 
-      order.place(1, client(1), GROUP_KIND.component);
+      placeGroup(order, 1, client(1), GROUP_KIND.component);
 
       expect(order.posList).toEqual([5, 6, 1]);
     });
@@ -187,7 +277,7 @@ describe('default placement', () => {
       const stream = (order.streamFlush = createStreamFlush(order));
       stream.flushed.set(2, 'rules');
 
-      order.place(4, client(4), GROUP_KIND.component);
+      placeGroup(order, 4, client(4), GROUP_KIND.component);
 
       expect(order.posList).toEqual([1, 2, 4, 6]);
     });
@@ -200,28 +290,28 @@ describe('default placement', () => {
       const stream = (order.streamFlush = createStreamFlush(order));
       stream.flushed.set(6, 'rules');
 
-      order.place(1, makeKey(TIER.clientGlobal, 1), kind);
+      placeGroup(order, 1, makeKey(TIER.clientGlobal, 1), kind);
 
       expect(order.posList).toEqual([1, 5, 6]);
     });
 
     it('clears attached stream state on reset', () => {
-      const order = new Order();
+      const order = createOrder();
       const stream = (order.streamFlush = createStreamFlush(order));
-      order.place(1, makeKey(TIER.clientGlobal, 1), GROUP_KIND.global);
-      order.place(2, makeKey(TIER.clientGlobal, 2), GROUP_KIND.keyframes);
+      placeGroup(order, 1, makeKey(TIER.clientGlobal, 1), GROUP_KIND.global);
+      placeGroup(order, 2, makeKey(TIER.clientGlobal, 2), GROUP_KIND.keyframes);
       stream.flushed.set(1, 'g');
       stream.edgeSeeds.add(1);
 
-      order.reset();
+      resetOrder(order);
 
       expect(stream.flushed.size).toBe(0);
       expect(stream.edgeSeeds.size).toBe(0);
 
-      order.place(5, client(5), GROUP_KIND.component);
+      placeGroup(order, 5, client(5), GROUP_KIND.component);
       stream.flushed.set(5, 'rules');
-      order.place(1, client(1), GROUP_KIND.component);
-      order.place(2, client(2), GROUP_KIND.component);
+      placeGroup(order, 1, client(1), GROUP_KIND.component);
+      placeGroup(order, 2, client(2), GROUP_KIND.component);
 
       expect(order.posList).toEqual([5, 1, 2]);
     });
@@ -232,14 +322,14 @@ describe('default placement', () => {
       const ext = groupForId('Ext');
       registerBase('Ext', 'Base');
 
-      const order = new Order();
+      const order = createOrder();
       const stream = (order.streamFlush = createStreamFlush(order));
-      order.place(base, client(base), GROUP_KIND.component);
-      order.place(unrelated, client(unrelated), GROUP_KIND.component);
+      placeGroup(order, base, client(base), GROUP_KIND.component);
+      placeGroup(order, unrelated, client(unrelated), GROUP_KIND.component);
       stream.flushed.set(base, '.base {}');
       stream.flushed.set(unrelated, '.unrelated {}');
 
-      order.place(ext, client(ext), GROUP_KIND.component);
+      placeGroup(order, ext, client(ext), GROUP_KIND.component);
 
       expect(order.posList).toEqual([base, unrelated, ext]);
     });
@@ -250,7 +340,7 @@ describe('default placement', () => {
       stream.flushed.set(1, '.a {}');
       stream.flushed.set(2, '.b {}');
 
-      order.learn(3, 1);
+      learnOrder(order, 3, 1);
 
       expect(order.posList).toEqual([1, 2, 3]);
     });
@@ -261,16 +351,16 @@ describe('learn', () => {
   it('moves the outer after the inner and stores the edge', () => {
     const order = orderOf(1, 2);
 
-    expect(order.learn(1, 2)).toBe('stored');
+    expect(learnOrder(order, 1, 2)).toBe('stored');
 
     expect(order.posList).toEqual([2, 1]);
-    expect(order.isSettled(1, 2)).toBe(true);
+    expect(isSettled(order, 1, 2)).toBe(true);
   });
 
   it('moves nothing when the edge already holds', () => {
     const order = orderOf(1, 2);
 
-    expect(order.learn(2, 1)).toBe('stored');
+    expect(learnOrder(order, 2, 1)).toBe('stored');
 
     expect(order.posList).toEqual([1, 2]);
   });
@@ -278,71 +368,126 @@ describe('learn', () => {
   it('skips a self edge', () => {
     const order = orderOf(1, 2);
 
-    expect(order.learn(1, 1)).toBe('settled');
+    expect(learnOrder(order, 1, 1)).toBe('settled');
 
     expect(order.posList).toEqual([1, 2]);
-    expect(order.outerMap.size).toBe(0);
+    expect(countEdges(order, EdgeBit.Outer)).toBe(0);
   });
 
   it('skips an edge it already stores', () => {
     const order = orderOf(1, 2, 3);
-    order.learn(1, 2);
+    learnOrder(order, 1, 2);
     const positions = [...order.posList];
 
-    expect(order.learn(1, 2)).toBe('settled');
+    expect(learnOrder(order, 1, 2)).toBe('settled');
 
     expect(order.posList).toEqual(positions);
   });
 
   it('moves the outer with every transitive outer positioned at or before the inner, keeping their order', () => {
     const order = orderOf(1, 2, 3, 4);
-    order.learn(2, 1);
+    learnOrder(order, 2, 1);
 
     // Group 2 is an outer of 1, so it goes along when 1 goes after 4.
-    order.learn(1, 4);
+    learnOrder(order, 1, 4);
 
     expect(order.posList).toEqual([3, 4, 1, 2]);
   });
 
   it('leaves an outer positioned after the inner where it is, with its own outers', () => {
     const order = orderOf(1, 2, 3, 4);
-    order.learn(4, 1);
-    order.learn(3, 1);
+    learnOrder(order, 4, 1);
+    learnOrder(order, 3, 1);
 
-    order.learn(1, 2);
+    learnOrder(order, 1, 2);
 
     // 1 passes 2, and 3 and 4 (outers of 1) sit after 2 already, so only 1 moves.
     expect(order.posList).toEqual([2, 1, 3, 4]);
   });
 
-  it('positions an unpositioned outer right after the inner', () => {
-    const order = orderOf(1, 2);
+  it('positions an unpositioned outer right after the inner when its key precedes the inner', () => {
+    const order = orderOf(2, 3);
 
-    order.learn(5, 1);
+    learnOrder(order, 1, 2);
 
-    expect(order.posList).toEqual([1, 5, 2]);
+    expect(order.posList).toEqual([2, 1, 3]);
+  });
+
+  it('positions an unpositioned outer by key when its key falls after the inner', () => {
+    const inner = 1;
+    const unrelated = 2;
+    const outer = 3;
+    const order = createOrder();
+    placeGroup(order, unrelated, client(unrelated), GROUP_KIND.component);
+    placeGroup(order, inner, client(inner), GROUP_KIND.component);
+
+    learnOrder(order, outer, inner);
+    placeGroup(order, outer, client(outer), GROUP_KIND.component);
+
+    expect(order.posList).toEqual([inner, unrelated, outer]);
+  });
+
+  it('keeps a client outer after rehydrated server components instead of ahead of them', () => {
+    const inner = 1;
+    const card = 2;
+    const clientOuter = 3;
+    const order = createOrder();
+    adoptGroup(order, inner, makeKey(TIER.server, 1), GROUP_KIND.component, false, false);
+    adoptGroup(order, card, makeKey(TIER.server, 2), GROUP_KIND.component, false, false);
+
+    learnOrder(order, clientOuter, inner);
+    placeGroup(order, clientOuter, client(clientOuter), GROUP_KIND.component);
+
+    expect(order.posList).toEqual([inner, card, clientOuter]);
+  });
+
+  it('keeps streamFlush floorAfter ordering when a bottom-up outer is pushed out of key order', () => {
+    withServer(() => {
+      const order = orderOf(1, 5, 6);
+      const stream = (order.streamFlush = createStreamFlush(order));
+      stream.flushed.set(6, '.f {}');
+
+      learnOrder(order, 3, 1);
+
+      expect(order.posList).toEqual([1, 5, 6, 3]);
+
+      placeGroup(order, 4, client(4), GROUP_KIND.component);
+      expect(order.posList).toEqual([1, 5, 6, 3, 4]);
+    });
   });
 
   it('gives an unpositioned inner default placement, then moves the outer after it', () => {
     const order = orderOf(1);
 
-    order.learn(1, 7);
+    learnOrder(order, 1, 7);
 
     expect(order.posList).toEqual([7, 1]);
   });
 
   it('gives an edge-positioned group its key when its rules arrive, without moving it', () => {
     const order = orderOf(1, 2);
-    order.learn(7, 1);
-    expect(order.hasKey(7)).toBe(false);
+    learnOrder(order, 7, 1);
+    expect(hasKey(order, 7)).toBe(false);
 
-    order.place(7, makeKey(TIER.serverGlobal, 1), GROUP_KIND.component);
+    placeGroup(order, 7, makeKey(TIER.serverGlobal, 1), GROUP_KIND.component);
 
-    expect(order.keyOf(7)).toBe(makeKey(TIER.serverGlobal, 1));
-    expect(order.posList).toEqual([1, 7, 2]);
+    expect(keyOf(order, 7)).toBe(makeKey(TIER.serverGlobal, 1));
+    expect(order.posList).toEqual([1, 2, 7]);
   });
 
   describe('edge seeds', () => {
+    let previousServer: boolean;
+
+    beforeEach(() => {
+      const globals = globalThis as unknown as { __SERVER__: boolean };
+      previousServer = globals.__SERVER__;
+      globals.__SERVER__ = true;
+    });
+
+    afterEach(() => {
+      (globalThis as unknown as { __SERVER__: boolean }).__SERVER__ = previousServer;
+    });
+
     it.each([
       ['both endpoints flushed', [1, 2]],
       ['only the outer flushed', [2]],
@@ -353,7 +498,7 @@ describe('learn', () => {
       const stream = (order.streamFlush = createStreamFlush(order));
       for (const group of flushed) stream.flushed.set(group, 'x');
 
-      order.learn(2, 1);
+      learnOrder(order, 2, 1);
 
       expect([...stream.edgeSeeds]).toEqual([1]);
     });
@@ -362,7 +507,7 @@ describe('learn', () => {
       const order = orderOf(1, 2, 3);
       const stream = (order.streamFlush = createStreamFlush(order));
 
-      order.learn(2, 1);
+      learnOrder(order, 2, 1);
 
       expect([...stream.edgeSeeds]).toEqual([]);
     });
@@ -370,112 +515,60 @@ describe('learn', () => {
 });
 
 describe('cycle rule', () => {
-  it('contests a pair when a learned path closes a cycle, refusing the edge and dropping the learned edges', () => {
+  it('refuses a cycle when a learned path closes it, keeping first-seen order and stored edges', () => {
     const order = orderOf(1, 2);
-    order.learn(2, 1);
+    learnOrder(order, 2, 1);
 
-    expect(order.learn(1, 2)).toBe('contested');
+    expect(learnOrder(order, 1, 2)).toBe('refused');
 
-    expect([...order.contested.values()]).toEqual([[1, 2]]);
-    expect(order.outerMap.get(1)?.size ?? 0).toBe(0);
-    expect(order.outerMap.get(2)?.size ?? 0).toBe(0);
+    expect(hasEdge(order, 1, 2, EdgeBit.Learned)).toBe(true);
+    expect(hasEdge(order, 2, 1, EdgeBit.Refused)).toBe(true);
     expect(order.posList).toEqual([1, 2]);
-    expect(order.isSettled(1, 2)).toBe(true);
-    expect(order.isSettled(2, 1)).toBe(true);
-  });
-
-  it('moves the second member after the first when positions disagree', () => {
-    const order = orderOf(1, 2);
-    order.learn(1, 2);
-    expect(order.posList).toEqual([2, 1]);
-
-    order.learn(2, 1);
-
-    // Key order decides: 1 first, 2 second, so 2 moves after 1.
-    expect(order.posList).toEqual([1, 2]);
+    expect(isSettled(order, 1, 2)).toBe(true);
+    expect(isSettled(order, 2, 1)).toBe(true);
     expect(violations(order)).toEqual([]);
   });
 
-  it('refuses a cycle through a pinned-only path and contests nothing', () => {
+  it('keeps first-seen order even when the first edge ran against key order', () => {
+    const order = orderOf(1, 2);
+    learnOrder(order, 1, 2);
+    expect(order.posList).toEqual([2, 1]);
+
+    expect(learnOrder(order, 2, 1)).toBe('refused');
+
+    expect(order.posList).toEqual([2, 1]);
+    expect(violations(order)).toEqual([]);
+  });
+
+  it('refuses a cycle through a pinned-only path', () => {
     const base = groupForId('Base');
     const extension = groupForId('Extension');
     registerBase('Extension', 'Base');
-    const order = new Order();
-    order.place(base, client(base), GROUP_KIND.component);
-    order.place(extension, client(extension), GROUP_KIND.component);
-    expect(order.outerMap.get(base)?.get(extension)).toBe(true);
+    const order = createOrder();
+    placeGroup(order, base, client(base), GROUP_KIND.component);
+    placeGroup(order, extension, client(extension), GROUP_KIND.component);
+    expect(hasEdge(order, base, extension, EdgeBit.Pinned)).toBe(true);
 
-    expect(order.learn(base, extension)).toBe('refused');
+    expect(learnOrder(order, base, extension)).toBe('refused');
 
-    expect(order.contested.size).toBe(0);
     expect(order.posList).toEqual([base, extension]);
-    expect(order.isSettled(base, extension)).toBe(true);
+    expect(isSettled(order, base, extension)).toBe(true);
+    expect(violations(order)).toEqual([]);
   });
 
-  it('refuses a later learn between contested members in either direction and moves nothing', () => {
+  it('settles a later learn in either direction after a refused cycle and moves nothing', () => {
     const order = orderOf(1, 2, 3);
-    order.learn(2, 1);
-    order.learn(1, 2);
+    learnOrder(order, 2, 1);
+    learnOrder(order, 1, 2);
 
-    expect(order.learn(2, 1)).toBe('settled');
-    expect(order.learn(1, 2)).toBe('settled');
+    expect(learnOrder(order, 2, 1)).toBe('settled');
+    expect(learnOrder(order, 1, 2)).toBe('settled');
     expect(order.posList).toEqual([1, 2, 3]);
   });
 
-  it('refuses an edge that would order a contested pair through a path', () => {
-    const order = orderOf(1, 2, 3, 4);
-    order.learn(2, 1);
-    order.learn(1, 2);
-    expect(order.learn(3, 1)).toBe('stored');
-    expect(order.learn(2, 4)).toBe('stored');
-    expect(order.posList).toEqual([1, 3, 4, 2]);
-
-    // 1 < 3 < 4 < 2 would order the contested pair {1, 2} by a path.
-    expect(order.learn(4, 3)).toBe('refused');
-
-    expect(order.posList).toEqual([1, 3, 4, 2]);
-    expect(order.isSettled(4, 3)).toBe(true);
-    expect(violations(order)).toEqual([]);
-  });
-
-  it('refuses an edge that closes a cycle through a chain of contested pairs', () => {
-    const order = orderOf(1, 2, 3, 4);
-
-    expect(order.learn(2, 3)).toBe('stored');
-    expect(order.learn(3, 2)).toBe('contested');
-    expect(order.learn(3, 4)).toBe('stored');
-    expect(order.learn(4, 3)).toBe('contested');
-    expect([...order.contested.values()]).toEqual([
-      [2, 3],
-      [3, 4],
-    ]);
-
-    expect(order.learn(1, 4)).toBe('stored');
-    expect(order.learn(1, 2)).toBe('stored');
-    expect(order.posList).toEqual([2, 3, 4, 1]);
-
-    // 2 <(contested) 3 <(contested) 4 -> 1 already holds, so 1 -> 2 would close a cycle.
-    expect(order.learn(2, 1)).toBe('refused');
-    expect(order.posList).toEqual([2, 3, 4, 1]);
-    expect(violations(order)).toEqual([]);
-  });
-
-  it('adds the first member to the edge seeds when both members of a new contested pair were flushed', () => {
-    const order = orderOf(1, 2, 3);
-    const stream = (order.streamFlush = createStreamFlush(order));
-    stream.flushed.set(1, 'a');
-    stream.flushed.set(2, 'b');
-    order.learn(2, 1);
-    stream.edgeSeeds.clear();
-
-    order.learn(1, 2);
-
-    expect([...stream.edgeSeeds]).toEqual([1]);
-  });
-
   describe('a 3-cycle', () => {
-    // The closing edge is the one learned last; the other two are learned first.
-    test.each<[string, Array<[number, number]>]>([
+    // The closing edge is the one learned last; the first two edges stay in place.
+    test.each<[string, Array<[number, number]>, number[]]>([
       [
         '1 after 3 closes it',
         [
@@ -483,6 +576,7 @@ describe('cycle rule', () => {
           [3, 2],
           [1, 3],
         ],
+        [1, 2, 3],
       ],
       [
         '3 after 2 closes it',
@@ -491,6 +585,7 @@ describe('cycle rule', () => {
           [2, 1],
           [3, 2],
         ],
+        [3, 1, 2],
       ],
       [
         '2 after 1 closes it',
@@ -499,78 +594,38 @@ describe('cycle rule', () => {
           [1, 3],
           [2, 1],
         ],
+        [2, 3, 1],
       ],
-    ])('contests all three pairs and ends in key order when %s', (_title, edges) => {
-      const order = orderOf(1, 2, 3);
+    ])(
+      'refuses the closing edge and preserves the first two when %s',
+      (_title, edges, expected) => {
+        const order = orderOf(1, 2, 3);
 
-      const results = edges.map(([outer, inner]) => order.learn(outer, inner));
+        const results = edges.map(([outer, inner]) => learnOrder(order, outer, inner));
 
-      expect(results[2]).toBe('contested');
-      expect([...order.contested.values()].sort()).toEqual([
-        [1, 2],
-        [1, 3],
-        [2, 3],
-      ]);
-      expect(order.posList).toEqual([1, 2, 3]);
-      expect(violations(order)).toEqual([]);
-    });
-  });
-
-  describe('the move check', () => {
-    it('refuses an edge whose move would carry the first member of a contested pair past the second', () => {
-      const order = orderOf(1, 2, 3);
-      order.learn(2, 1);
-      order.learn(1, 2);
-
-      // Moving 1 after 3 would pass 2.
-      expect(order.learn(1, 3)).toBe('refused');
-
-      expect(order.posList).toEqual([1, 2, 3]);
-      expect(order.isSettled(1, 3)).toBe(true);
-    });
-
-    it('holds I4 for the review hand case', () => {
-      const order = orderOf(1, 2, 3, 4);
-
-      const results = [order.learn(2, 1), order.learn(1, 2), order.learn(1, 3), order.learn(3, 4)];
-
-      expect(results).toEqual(['stored', 'contested', 'refused', 'stored']);
-      expect(order.posList).toEqual([1, 2, 4, 3]);
-      expect(violations(order)).toEqual([]);
-    });
+        expect(results).toEqual(['stored', 'stored', 'refused']);
+        expect(order.posList).toEqual(expected);
+        expect(violations(order)).toEqual([]);
+      }
+    );
   });
 
   describe('carry sets', () => {
-    it('takes the second member of a carried first member along in a contest move', () => {
+    it('moves a group with its stored outers in moveToEnd', () => {
       const order = orderOf(1, 2, 3);
-      order.learn(1, 2);
-      order.learn(2, 3);
-      expect(order.posList).toEqual([3, 2, 1]);
+      learnOrder(order, 2, 1);
 
-      order.learn(3, 1);
-
-      // Moving 2 after 1 carries 3 (the second member of the pair {2, 3}) so that pair holds.
-      expect(order.posList).toEqual([1, 2, 3]);
-      expect(violations(order)).toEqual([]);
-    });
-
-    it('takes the second member of a carried first member along in a full block move', () => {
-      const order = orderOf(1, 2, 3);
-      order.learn(2, 1);
-      order.learn(1, 2);
-
-      order.moveToEnd(1);
+      moveToEnd(order, 1);
 
       expect(order.posList).toEqual([3, 1, 2]);
       expect(violations(order)).toEqual([]);
     });
 
-    it('moves only the second member when it has no carried partner', () => {
+    it('moves only the outer when it has no further outers', () => {
       const order = orderOf(1, 2, 3);
-      order.learn(2, 1);
-      order.learn(1, 2);
+      learnOrder(order, 2, 1);
 
-      order.moveToEnd(2);
+      moveToEnd(order, 2);
 
       expect(order.posList).toEqual([1, 3, 2]);
     });
@@ -578,42 +633,23 @@ describe('cycle rule', () => {
     it('appends an unpositioned group', () => {
       const order = orderOf(1, 2);
 
-      order.moveToEnd(9);
+      moveToEnd(order, 9);
 
       expect(order.posList).toEqual([1, 2, 9]);
     });
   });
 
   describe('refused edges settle', () => {
-    it.each<[string, (order: Order) => [outer: number, inner: number]]>([
-      [
-        'a contested check',
-        order => {
-          order.learn(2, 1);
-          order.learn(1, 2);
-          order.learn(3, 1);
-          order.learn(2, 4);
-          return [4, 3];
-        },
-      ],
-      [
-        'a move check',
-        order => {
-          order.learn(2, 1);
-          order.learn(1, 2);
-          return [1, 3];
-        },
-      ],
-    ])('settles an edge refused by %s, and a second learn changes nothing', (_title, arrange) => {
-      const order = orderOf(1, 2, 3, 4);
-      const [outer, inner] = arrange(order);
-      expect(order.isSettled(outer, inner)).toBe(false);
+    it('settles an edge refused by a learned cycle, and a second learn changes nothing', () => {
+      const order = orderOf(1, 2, 3);
+      learnOrder(order, 2, 1);
+      expect(isSettled(order, 1, 2)).toBe(false);
 
-      expect(order.learn(outer, inner)).toBe('refused');
+      expect(learnOrder(order, 1, 2)).toBe('refused');
       const positions = [...order.posList];
 
-      expect(order.isSettled(outer, inner)).toBe(true);
-      expect(order.learn(outer, inner)).toBe('settled');
+      expect(isSettled(order, 1, 2)).toBe(true);
+      expect(learnOrder(order, 1, 2)).toBe('settled');
       expect(order.posList).toEqual(positions);
     });
 
@@ -621,56 +657,56 @@ describe('cycle rule', () => {
       const base = groupForId('Base');
       const extension = groupForId('Extension');
       registerBase('Extension', 'Base');
-      const order = new Order();
-      order.place(base, client(base), GROUP_KIND.component);
-      order.place(extension, client(extension), GROUP_KIND.component);
+      const order = createOrder();
+      placeGroup(order, base, client(base), GROUP_KIND.component);
+      placeGroup(order, extension, client(extension), GROUP_KIND.component);
 
-      expect(order.learn(base, extension)).toBe('refused');
-      expect(order.learn(base, extension)).toBe('settled');
-      expect(order.isSettled(base, extension)).toBe(true);
+      expect(learnOrder(order, base, extension)).toBe('refused');
+      expect(learnOrder(order, base, extension)).toBe('settled');
+      expect(isSettled(order, base, extension)).toBe(true);
     });
 
-    it('settles a stored edge and a contested pair, and nothing else', () => {
+    it('settles stored and refused edges, and nothing else', () => {
       const order = orderOf(1, 2, 3, 4);
-      order.learn(1, 2);
-      order.learn(2, 3);
-      order.learn(3, 2);
+      learnOrder(order, 1, 2);
+      learnOrder(order, 2, 3);
+      learnOrder(order, 3, 2);
 
-      expect(order.isSettled(1, 2)).toBe(true);
-      expect(order.isSettled(3, 2)).toBe(true);
-      expect(order.isSettled(2, 3)).toBe(true);
-      expect(order.isSettled(4, 1)).toBe(false);
-      expect(order.isSettled(1, 4)).toBe(false);
+      expect(isSettled(order, 1, 2)).toBe(true);
+      expect(isSettled(order, 3, 2)).toBe(true);
+      expect(isSettled(order, 2, 3)).toBe(true);
+      expect(isSettled(order, 4, 1)).toBe(false);
+      expect(isSettled(order, 1, 4)).toBe(false);
     });
   });
 
   describe('warnings', () => {
-    it('warns once for a contested pair, naming both components and the winner', () => {
+    it('warns once for a refused learned cycle, naming both components', () => {
       const alpha = groupForId('Alpha');
       const beta = groupForId('Beta');
-      const order = new Order();
-      order.place(alpha, client(alpha), GROUP_KIND.component);
-      order.place(beta, client(beta), GROUP_KIND.component);
-      order.learn(beta, alpha);
+      const order = createOrder();
+      placeGroup(order, alpha, client(alpha), GROUP_KIND.component);
+      placeGroup(order, beta, client(beta), GROUP_KIND.component);
+      learnOrder(order, beta, alpha);
 
-      order.learn(alpha, beta);
-      order.learn(alpha, beta);
+      learnOrder(order, alpha, beta);
+      learnOrder(order, alpha, beta);
 
       expect(warn.mock.calls.map(call => call[0])).toEqual([
-        '[sc] Components "Alpha" and "Beta" wrap each other in different places, so their order falls back to definition order: "Beta" sits after "Alpha" and overrides it wherever both style one element. Raise the specificity of the one that should win.',
+        '[sc] "Alpha" wraps "Beta" here, but their order is already fixed, so "Alpha" stays where it is. Raise the specificity of the one that should win.',
       ]);
     });
 
-    it('warns once for each refused edge, naming both components', () => {
+    it('warns once for a refused pinned cycle, naming both components', () => {
       const base = groupForId('Base');
       const extension = groupForId('Extension');
       registerBase('Extension', 'Base');
-      const order = new Order();
-      order.place(base, client(base), GROUP_KIND.component);
-      order.place(extension, client(extension), GROUP_KIND.component);
+      const order = createOrder();
+      placeGroup(order, base, client(base), GROUP_KIND.component);
+      placeGroup(order, extension, client(extension), GROUP_KIND.component);
 
-      order.learn(base, extension);
-      order.learn(base, extension);
+      learnOrder(order, base, extension);
+      learnOrder(order, base, extension);
 
       expect(warn.mock.calls.map(call => call[0])).toEqual([
         '[sc] "Base" wraps "Extension" here, but their order is already fixed, so "Base" stays where it is. Raise the specificity of the one that should win.',
@@ -683,18 +719,18 @@ describe('cycle rule', () => {
       const plain = groupForId('sc-plain');
       registerLabel('sc-card', 'Card');
       registerLabel('sc-button', 'Button');
-      const order = new Order();
+      const order = createOrder();
       for (const group of [card, button, plain]) {
-        order.place(group, client(group), GROUP_KIND.component);
+        placeGroup(order, group, client(group), GROUP_KIND.component);
       }
-      order.learn(button, card);
-      order.learn(card, button);
+      learnOrder(order, button, card);
+      learnOrder(order, card, button);
       registerBase('sc-plain', 'sc-card');
-      order.learn(card, plain);
-      order.learn(card, plain);
+      learnOrder(order, card, plain);
+      learnOrder(order, card, plain);
 
       expect(warn.mock.calls.map(call => call[0])).toEqual([
-        '[sc] Components "Card" and "Button" wrap each other in different places, so their order falls back to definition order: "Button" sits after "Card" and overrides it wherever both style one element. Raise the specificity of the one that should win.',
+        '[sc] "Card" wraps "Button" here, but their order is already fixed, so "Card" stays where it is. Raise the specificity of the one that should win.',
         '[sc] "Card" wraps "sc-plain" here, but their order is already fixed, so "Card" stays where it is. Raise the specificity of the one that should win.',
       ]);
     });
@@ -702,14 +738,14 @@ describe('cycle rule', () => {
     it('stays silent in a production build', () => {
       const alpha = groupForId('Alpha');
       const beta = groupForId('Beta');
-      const order = new Order();
-      order.place(alpha, client(alpha), GROUP_KIND.component);
-      order.place(beta, client(beta), GROUP_KIND.component);
-      order.learn(beta, alpha);
+      const order = createOrder();
+      placeGroup(order, alpha, client(alpha), GROUP_KIND.component);
+      placeGroup(order, beta, client(beta), GROUP_KIND.component);
+      learnOrder(order, beta, alpha);
       (global as { __DEV__: boolean }).__DEV__ = false;
 
       try {
-        order.learn(alpha, beta);
+        learnOrder(order, alpha, beta);
       } finally {
         (global as { __DEV__: boolean }).__DEV__ = true;
       }
@@ -727,16 +763,17 @@ describe('pins first', () => {
     const other = groupForId('Other');
     registerBase('Middle', 'Base');
     registerBase('Top', 'Middle');
-    const order = new Order();
-    order.place(other, client(other), GROUP_KIND.component);
+    const order = createOrder();
+    placeGroup(order, other, client(other), GROUP_KIND.component);
 
     // `Other` wraps `Top`, which is not positioned yet: the chain's pins come first, base first.
-    order.learn(other, top);
+    learnOrder(order, other, top);
 
     expect(order.posList).toEqual([base, middle, top, other]);
-    expect(order.outerMap.get(base)?.get(middle)).toBe(true);
-    expect(order.outerMap.get(middle)?.get(top)).toBe(true);
-    expect(order.outerMap.get(top)?.get(other)).toBe(false);
+    expect(hasEdge(order, base, middle, EdgeBit.Pinned)).toBe(true);
+    expect(hasEdge(order, middle, top, EdgeBit.Pinned)).toBe(true);
+    expect(hasEdge(order, top, other, EdgeBit.Learned)).toBe(true);
+    expect(hasEdge(order, top, other, EdgeBit.Pinned)).toBe(false);
   });
 
   it('positions a chain extension right after its base when its rules arrive first', () => {
@@ -744,76 +781,32 @@ describe('pins first', () => {
     const extension = groupForId('Extension');
     const other = groupForId('Other');
     registerBase('Extension', 'Base');
-    const order = new Order();
-    order.place(base, client(base), GROUP_KIND.component);
-    order.place(other, client(other), GROUP_KIND.component);
+    const order = createOrder();
+    placeGroup(order, base, client(base), GROUP_KIND.component);
+    placeGroup(order, other, client(other), GROUP_KIND.component);
 
-    order.place(extension, makeKey(TIER.serverGlobal, 1), GROUP_KIND.component);
+    placeGroup(order, extension, makeKey(TIER.serverGlobal, 1), GROUP_KIND.component);
 
     // The pin beats the extension's own key.
     expect(order.posList).toEqual([base, extension, other]);
   });
 
-  it('keeps a pin that runs against keys when contest order is decided', () => {
-    // A shared base took the client tier while its extension took the server tier: the pin runs against keys.
+  it('keeps a pin that runs against keys when a dynamic learn closes a cycle through it', () => {
     const base = groupForId('Base');
     const extension = groupForId('Extension');
     const other = groupForId('Other');
     registerBase('Extension', 'Base');
-    const order = new Order();
-    order.place(base, makeKey(TIER.client, 10), GROUP_KIND.component);
-    order.place(extension, makeKey(TIER.server, 5), GROUP_KIND.component);
-    order.place(other, makeKey(TIER.server, 7), GROUP_KIND.component);
+    const order = createOrder();
+    placeGroup(order, base, makeKey(TIER.client, 10), GROUP_KIND.component);
+    placeGroup(order, extension, makeKey(TIER.server, 5), GROUP_KIND.component);
+    placeGroup(order, other, makeKey(TIER.server, 7), GROUP_KIND.component);
     expect(order.posList).toEqual([base, extension, other]);
-    order.learn(other, extension);
+    learnOrder(order, other, extension);
 
-    // Base wraps Other, which wraps Extension, which extends Base: a cycle through one pin.
-    expect(order.learn(base, other)).toBe('contested');
+    expect(learnOrder(order, base, other)).toBe('refused');
 
-    // Key order alone would put Extension first (5 < 7 < 10); the pin keeps Base before it, so Other
-    // sorts first among the free members and both of its pairs are contested.
-    expect([...order.contested.values()]).toEqual([
-      [other, base],
-      [other, extension],
-    ]);
-    expect(order.posList).toEqual([other, base, extension]);
-    expect(order.outerMap.get(base)?.get(extension)).toBe(true);
-    expect(violations(order)).toEqual([]);
-  });
-
-  it('refuses a late pin that would order an earlier contested pair and preserves that pair', () => {
-    const base = groupForId('Base');
-    const extension = groupForId('Extension');
-    const other = groupForId('Other');
-    const outer = groupForId('Outer');
-    const inner = groupForId('Inner');
-    registerBase('Extension', 'Base');
-    const order = new Order();
-    order.place(base, makeKey(TIER.client, 10), GROUP_KIND.component);
-    order.place(extension, makeKey(TIER.server, 5), GROUP_KIND.component);
-    order.place(other, makeKey(TIER.server, 7), GROUP_KIND.component);
-    order.learn(other, extension);
-    expect(order.learn(base, other)).toBe('contested');
-    expect([...order.contested.values()]).toEqual([
-      [other, base],
-      [other, extension],
-    ]);
-
-    order.place(outer, makeKey(TIER.server, 1), GROUP_KIND.component);
-    order.place(inner, makeKey(TIER.server, 6), GROUP_KIND.component);
-    expect(order.learn(other, outer)).toBe('stored');
-    expect(order.learn(extension, outer)).toBe('stored');
-    expect(order.learn(inner, other)).toBe('stored');
-    expect(order.learn(inner, extension)).toBe('stored');
-
-    registerBase('Outer', 'Inner');
-    expect(order.learn(outer, inner)).toBe('settled');
-
-    expect(
-      order.contested.get(extension < other ? `${extension},${other}` : `${other},${extension}`)
-    ).toEqual([other, extension]);
-    expect(order.pinned.has(outer)).toBe(false);
-    expect(order.posList).toEqual([outer, other, base, extension, inner]);
+    expect(order.posList).toEqual([base, extension, other]);
+    expect(hasEdge(order, base, extension, EdgeBit.Pinned)).toBe(true);
     expect(violations(order)).toEqual([]);
   });
 
@@ -821,13 +814,13 @@ describe('pins first', () => {
     const base = groupForId('Base');
     const sub = groupForId('Sub');
     const other = groupForId('Other');
-    const order = new Order();
-    order.adoptGroup(base, client(base), GROUP_KIND.component, { full: false, late: false });
-    order.adoptGroup(sub, client(sub), GROUP_KIND.component, { full: false, late: false });
-    order.adoptGroup(other, client(other), GROUP_KIND.component, { full: false, late: false });
+    const order = createOrder();
+    adoptGroup(order, base, client(base), GROUP_KIND.component, false, false);
+    adoptGroup(order, sub, client(sub), GROUP_KIND.component, false, false);
+    adoptGroup(order, other, client(other), GROUP_KIND.component, false, false);
     registerBase('Sub', 'Base');
 
-    order.learn(base, other);
+    learnOrder(order, base, other);
 
     expect(order.posList).toEqual([other, base, sub]);
     expect(violations(order)).toEqual([]);
@@ -837,13 +830,13 @@ describe('pins first', () => {
     const base = groupForId('Base');
     const sub = groupForId('Sub');
     const other = groupForId('Other');
-    const order = new Order();
-    order.adoptGroup(base, client(base), GROUP_KIND.component, { full: false, late: false });
-    order.adoptGroup(sub, client(sub), GROUP_KIND.component, { full: false, late: false });
-    order.adoptGroup(other, client(other), GROUP_KIND.component, { full: false, late: false });
+    const order = createOrder();
+    adoptGroup(order, base, client(base), GROUP_KIND.component, false, false);
+    adoptGroup(order, sub, client(sub), GROUP_KIND.component, false, false);
+    adoptGroup(order, other, client(other), GROUP_KIND.component, false, false);
     registerBase('Sub', 'Base');
 
-    order.moveToEnd(base);
+    moveToEnd(order, base);
 
     expect(order.posList).toEqual([other, base, sub]);
     expect(violations(order)).toEqual([]);
@@ -854,34 +847,17 @@ describe('pins first', () => {
     const base = groupForId('Base');
     const sub = groupForId('Sub');
     const late = groupForId('Late');
-    const order = new Order();
-    order.adoptGroup(other, client(other), GROUP_KIND.component, { full: false, late: false });
-    order.adoptGroup(base, client(base), GROUP_KIND.component, { full: false, late: false });
-    order.adoptGroup(sub, client(sub), GROUP_KIND.component, { full: false, late: false });
-    order.adoptGroup(late, client(late), GROUP_KIND.component, { full: false, late: false });
+    const order = createOrder();
+    adoptGroup(order, other, client(other), GROUP_KIND.component, false, false);
+    adoptGroup(order, base, client(base), GROUP_KIND.component, false, false);
+    adoptGroup(order, sub, client(sub), GROUP_KIND.component, false, false);
+    adoptGroup(order, late, client(late), GROUP_KIND.component, false, false);
     registerBase('Sub', 'Base');
-    order.learn(base, other);
+    learnOrder(order, base, other);
 
-    order.learn(other, late);
+    learnOrder(order, other, late);
 
     expect(order.posList).toEqual([late, other, base, sub]);
-    expect(violations(order)).toEqual([]);
-  });
-
-  it('carries rehydrated extensions when a contest move repositions their base', () => {
-    const a = groupForId('A');
-    const b = groupForId('B');
-    const subB = groupForId('SubB');
-    const order = new Order();
-    order.adoptGroup(b, client(b), GROUP_KIND.component, { full: false, late: false });
-    order.adoptGroup(subB, client(subB), GROUP_KIND.component, { full: false, late: false });
-    order.adoptGroup(a, client(a), GROUP_KIND.component, { full: false, late: false });
-    registerBase('SubB', 'B');
-    order.learn(a, b);
-
-    expect(order.learn(b, a)).toBe('contested');
-
-    expect(order.posList).toEqual([a, b, subB]);
     expect(violations(order)).toEqual([]);
   });
 
@@ -893,14 +869,14 @@ describe('pins first', () => {
     registerBase('Sub', 'Base1');
     pinGroup(order, sub);
     expect(extGroupsOf(base1)?.has(sub)).toBe(true);
-    expect(order.outerMap.get(base1)?.get(sub)).toBe(true);
+    expect(hasEdge(order, base1, sub, EdgeBit.Pinned)).toBe(true);
 
     registerBase('Sub', 'Base2');
     pinGroup(order, sub);
 
     expect(extGroupsOf(base1)).toBeUndefined();
     expect(extGroupsOf(base2)?.has(sub)).toBe(true);
-    expect(order.outerMap.get(base2)?.get(sub)).toBe(true);
+    expect(hasEdge(order, base2, sub, EdgeBit.Pinned)).toBe(true);
   });
 
   it('catches a cycle through a late-registered rehydrated extension without displacing globals', () => {
@@ -908,59 +884,25 @@ describe('pins first', () => {
     const outer = groupForId('Outer');
     const sub = groupForId('Sub');
     const inner = groupForId('Inner');
-    const order = new Order();
-    order.adoptGroup(globalGroup, makeKey(TIER.clientGlobal, globalGroup), GROUP_KIND.global, {
-      full: false,
-      late: false,
-    });
-    order.adoptGroup(outer, client(outer), GROUP_KIND.component, { full: false, late: false });
-    order.adoptGroup(sub, client(sub), GROUP_KIND.component, { full: false, late: false });
-    order.adoptGroup(inner, client(inner), GROUP_KIND.component, { full: false, late: false });
-    expect(order.learn(inner, sub)).toBe('stored');
+    const order = createOrder();
+    adoptGroup(
+      order,
+      globalGroup,
+      makeKey(TIER.clientGlobal, globalGroup),
+      GROUP_KIND.global,
+      false,
+      false
+    );
+    adoptGroup(order, outer, client(outer), GROUP_KIND.component, false, false);
+    adoptGroup(order, sub, client(sub), GROUP_KIND.component, false, false);
+    adoptGroup(order, inner, client(inner), GROUP_KIND.component, false, false);
+    expect(learnOrder(order, inner, sub)).toBe('stored');
 
     registerBase('Sub', 'Outer');
 
-    expect(order.learn(outer, inner)).toBe('contested');
+    expect(learnOrder(order, outer, inner)).toBe('refused');
     expect(order.posList[0]).toBe(globalGroup);
-    expect(order.outerMap.get(inner)?.has(outer)).toBeFalsy();
-    expect(violations(order)).toEqual([]);
-  });
-
-  it('refuses an edge that orders a contested pair through a late-registered rehydrated extension', () => {
-    const a = groupForId('A');
-    const b = groupForId('B');
-    const outer = groupForId('Outer');
-    const sub = groupForId('Sub');
-    const order = new Order();
-    order.adoptGroup(outer, client(outer), GROUP_KIND.component, { full: false, late: false });
-    order.adoptGroup(sub, client(sub), GROUP_KIND.component, { full: false, late: false });
-    order.adoptGroup(a, client(a), GROUP_KIND.component, { full: false, late: false });
-    order.adoptGroup(b, client(b), GROUP_KIND.component, { full: false, late: false });
-    expect(order.learn(b, a)).toBe('stored');
-    expect(order.learn(a, b)).toBe('contested');
-    expect(order.learn(b, sub)).toBe('stored');
-
-    registerBase('Sub', 'Outer');
-
-    expect(order.learn(outer, a)).toBe('refused');
-    expect(violations(order)).toEqual([]);
-  });
-
-  it('includes a late-registered rehydrated extension in contestCycle so I4 holds', () => {
-    const a = groupForId('A');
-    const b = groupForId('B');
-    const subB = groupForId('SubB');
-    const order = new Order();
-    order.adoptGroup(b, client(b), GROUP_KIND.component, { full: false, late: false });
-    order.adoptGroup(subB, client(subB), GROUP_KIND.component, { full: false, late: false });
-    order.adoptGroup(a, client(a), GROUP_KIND.component, { full: false, late: false });
-    expect(order.learn(a, b)).toBe('stored');
-    expect(order.learn(a, subB)).toBe('stored');
-
-    registerBase('SubB', 'B');
-
-    expect(order.learn(b, a)).toBe('contested');
-    expect(order.posList).toEqual([a, b, subB]);
+    expect(hasEdge(order, inner, outer, EdgeBit.Outer)).toBe(false);
     expect(violations(order)).toEqual([]);
   });
 
@@ -968,89 +910,15 @@ describe('pins first', () => {
     const sub = groupForId('Sub');
     const inner = groupForId('Inner');
     const base = groupForId('Base');
-    const order = new Order();
-    order.adoptGroup(sub, client(sub), GROUP_KIND.component, { full: false, late: false });
-    order.adoptGroup(inner, client(inner), GROUP_KIND.component, { full: false, late: false });
-    expect(order.learn(inner, sub)).toBe('stored');
+    const order = createOrder();
+    adoptGroup(order, sub, client(sub), GROUP_KIND.component, false, false);
+    adoptGroup(order, inner, client(inner), GROUP_KIND.component, false, false);
+    expect(learnOrder(order, inner, sub)).toBe('stored');
 
     registerBase('Sub', 'Base');
 
-    expect(order.learn(base, inner)).toBe('contested');
-    expect(order.outerMap.get(base)?.get(sub)).toBe(true);
-    expect(order.pinned.get(sub)).toBe(base);
-    expect(violations(order)).toEqual([]);
-  });
-
-  it('materializes an unpositioned empty base with a positioned extension before checking contested pairs (Case A)', () => {
-    const sub = groupForId('Sub');
-    const a = groupForId('A');
-    const b = groupForId('B');
-    const base = groupForId('Base');
-    const order = new Order();
-    order.adoptGroup(sub, client(sub), GROUP_KIND.component, { full: false, late: false });
-    order.adoptGroup(a, client(a), GROUP_KIND.component, { full: false, late: false });
-    order.adoptGroup(b, client(b), GROUP_KIND.component, { full: false, late: false });
-    expect(order.learn(b, a)).toBe('stored');
-    expect(order.learn(a, b)).toBe('contested');
-    expect(order.learn(b, sub)).toBe('stored');
-
-    registerBase('Sub', 'Base');
-
-    expect(order.learn(base, a)).toBe('refused');
-    expect(order.outerMap.get(base)?.get(sub)).toBe(true);
-    expect(order.pinned.get(sub)).toBe(base);
-    expect(violations(order)).toEqual([]);
-  });
-
-  it('refuses a late pin that would break or order a pre-existing contested pair (Case B)', () => {
-    const a = groupForId('A');
-    const b = groupForId('B');
-    const subB = groupForId('SubB');
-    const order = new Order();
-    order.adoptGroup(a, client(a), GROUP_KIND.component, { full: false, late: false });
-    order.adoptGroup(b, client(b), GROUP_KIND.component, { full: false, late: false });
-    order.adoptGroup(subB, client(subB), GROUP_KIND.component, { full: false, late: false });
-    expect(order.learn(a, subB)).toBe('stored');
-    expect(order.learn(b, a)).toBe('stored');
-    expect(order.learn(a, b)).toBe('contested');
-
-    registerBase('SubB', 'B');
-    pinGroup(order, subB);
-
-    expect(order.pinned.has(subB)).toBe(false);
-    expect(order.outerMap.get(b)?.has(subB)).toBeFalsy();
-    expect(order.positionOf(a)).toBeLessThan(order.positionOf(b));
-    expect(violations(order)).toEqual([]);
-  });
-
-  it('refuses a late pin that would close a cycle in pins union contested (Case C)', () => {
-    const subB = groupForId('SubB');
-    const a = groupForId('A');
-    const b = groupForId('B');
-    const order = new Order();
-    order.adoptGroup(subB, makeKey(TIER.server, 1), GROUP_KIND.component, {
-      full: false,
-      late: false,
-    });
-    order.adoptGroup(a, makeKey(TIER.client, 2), GROUP_KIND.component, {
-      full: false,
-      late: false,
-    });
-    order.adoptGroup(b, makeKey(TIER.client, 3), GROUP_KIND.component, {
-      full: false,
-      late: false,
-    });
-    expect(order.learn(b, a)).toBe('stored');
-    expect(order.learn(a, b)).toBe('contested');
-    expect(order.learn(a, subB)).toBe('stored');
-    expect(order.learn(subB, a)).toBe('contested');
-
-    registerBase('SubB', 'B');
-    pinGroup(order, subB);
-
-    expect(order.pinned.has(subB)).toBe(false);
-    expect(order.outerMap.get(b)?.has(subB)).toBeFalsy();
-    expect(order.posList).toEqual([subB, a, b]);
+    expect(learnOrder(order, base, inner)).toBe('refused');
+    expect(hasEdge(order, base, sub, EdgeBit.Pinned)).toBe(true);
     expect(violations(order)).toEqual([]);
   });
 
@@ -1058,32 +926,39 @@ describe('pins first', () => {
     const subB = groupForId('SubB');
     const a = groupForId('A');
     const b = groupForId('B');
-    const order = new Order();
-    order.adoptGroup(subB, makeKey(TIER.server, 1), GROUP_KIND.component, {
-      full: false,
-      late: false,
-    });
-    order.adoptGroup(a, makeKey(TIER.client, 2), GROUP_KIND.component, {
-      full: false,
-      late: false,
-    });
-    order.adoptGroup(b, makeKey(TIER.client, 3), GROUP_KIND.component, {
-      full: false,
-      late: false,
-    });
-    expect(order.learn(a, subB)).toBe('stored');
-    expect(order.learn(b, a)).toBe('stored');
+    const order = createOrder();
+    adoptGroup(order, subB, makeKey(TIER.server, 1), GROUP_KIND.component, false, false);
+    adoptGroup(order, a, makeKey(TIER.client, 2), GROUP_KIND.component, false, false);
+    adoptGroup(order, b, makeKey(TIER.client, 3), GROUP_KIND.component, false, false);
+    expect(learnOrder(order, a, subB)).toBe('stored');
+    expect(learnOrder(order, b, a)).toBe('stored');
 
     registerBase('SubB', 'B');
     pinGroup(order, subB);
 
-    expect(order.outerMap.get(b)?.get(subB)).toBe(true);
-    expect(order.pinned.get(subB)).toBe(b);
+    expect(hasEdge(order, b, subB, EdgeBit.Pinned)).toBe(true);
     expect(order.posList).toEqual([a, b, subB]);
     expect(violations(order)).toEqual([]);
   });
 
-  it('ignores self-extension in registerBase and never inserts a self-loop in outerMap (Case E)', () => {
+  it('honors a late pin even after an earlier dynamic learn in the same direction was refused', () => {
+    const subB = groupForId('SubB');
+    const a = groupForId('A');
+    const b = groupForId('B');
+    const order = orderOf(subB, a, b);
+    expect(learnOrder(order, a, subB)).toBe('stored');
+    expect(learnOrder(order, b, a)).toBe('stored');
+    expect(learnOrder(order, subB, b)).toBe('refused');
+
+    registerBase('SubB', 'B');
+    pinGroup(order, subB);
+
+    expect(hasEdge(order, b, subB, EdgeBit.Pinned)).toBe(true);
+    expect(order.posList).toEqual([a, b, subB]);
+    expect(violations(order)).toEqual([]);
+  });
+
+  it('ignores self-extension in registerBase and never inserts a self-loop in edges (Case E)', () => {
     const same = groupForId('Same');
     const order = orderOf(same);
 
@@ -1092,25 +967,26 @@ describe('pins first', () => {
 
     expect(baseGroupOf(same)).toBeUndefined();
     expect(extGroupsOf(same)).toBeUndefined();
-    expect(order.outerMap.get(same)?.has(same)).toBeFalsy();
-    expect(order.pinned.has(same)).toBe(false);
+    expect(hasEdge(order, same, same, EdgeBit.Outer)).toBe(false);
+    expect(hasEdge(order, same, same, EdgeBit.Pinned)).toBe(false);
     expect(violations(order)).toEqual([]);
   });
 
   it('upgrades a pre-existing learned edge to pinned on late registerBase', () => {
     const b = groupForId('B');
     const subB = groupForId('SubB');
-    const order = new Order();
-    order.adoptGroup(b, client(b), GROUP_KIND.component, { full: false, late: false });
-    order.adoptGroup(subB, client(subB), GROUP_KIND.component, { full: false, late: false });
-    expect(order.learn(subB, b)).toBe('stored');
-    expect(order.outerMap.get(b)?.get(subB)).toBe(false);
+    const order = createOrder();
+    adoptGroup(order, b, client(b), GROUP_KIND.component, false, false);
+    adoptGroup(order, subB, client(subB), GROUP_KIND.component, false, false);
+    expect(learnOrder(order, subB, b)).toBe('stored');
+    expect(hasEdge(order, b, subB, EdgeBit.Learned)).toBe(true);
+    expect(hasEdge(order, b, subB, EdgeBit.Pinned)).toBe(false);
 
     registerBase('SubB', 'B');
     pinGroup(order, subB);
 
-    expect(order.outerMap.get(b)?.get(subB)).toBe(true);
-    expect(order.pinned.get(subB)).toBe(b);
+    expect(hasEdge(order, b, subB, EdgeBit.Pinned)).toBe(true);
+    expect(hasEdge(order, b, subB, EdgeBit.Learned)).toBe(false);
     expect(violations(order)).toEqual([]);
   });
 
@@ -1122,7 +998,7 @@ describe('pins first', () => {
     noteLayers(order, first, '@Layer a { .a { color: blue; } }');
     noteLayers(order, first, '@layer-custom ignored { .c {} }');
 
-    order.learn(second, first);
+    learnOrder(order, second, first);
 
     expect(warn.mock.calls.map(call => call[0])).toEqual([
       '[sc] Reordering components changed the order of the cascade layers "a", "b". Declare the order up front in a global style, for example "@layer a, b;", so it does not depend on component order.',
@@ -1136,29 +1012,14 @@ describe('adoptGroup', () => {
     const g2 = groupForId('sc-global-2');
     const c1 = groupForId('C1');
     const clientD = groupForId('ClientD');
-    const order = new Order();
-    order.adoptGroup(g2, makeKey(TIER.clientGlobal, 2), GROUP_KIND.global, {
-      full: false,
-      late: false,
-    });
-    order.adoptGroup(c1, makeKey(TIER.server, 1), GROUP_KIND.component, {
-      full: false,
-      late: false,
-    });
-    order.place(clientD, makeKey(TIER.client, 1), GROUP_KIND.component);
+    const order = createOrder();
+    adoptGroup(order, g2, makeKey(TIER.clientGlobal, 2), GROUP_KIND.global, false, false);
+    adoptGroup(order, c1, makeKey(TIER.server, 1), GROUP_KIND.component, false, false);
+    placeGroup(order, clientD, makeKey(TIER.client, 1), GROUP_KIND.component);
 
-    order.adoptGroup(g1, makeKey(TIER.serverGlobal, 1), GROUP_KIND.global, {
-      full: false,
-      late: true,
-    });
-    order.adoptGroup(g2, makeKey(TIER.clientGlobal, 2), GROUP_KIND.global, {
-      full: true,
-      late: true,
-    });
-    order.adoptGroup(c1, makeKey(TIER.server, 1), GROUP_KIND.component, {
-      full: true,
-      late: true,
-    });
+    adoptGroup(order, g1, makeKey(TIER.serverGlobal, 1), GROUP_KIND.global, false, true);
+    adoptGroup(order, g2, makeKey(TIER.clientGlobal, 2), GROUP_KIND.global, true, true);
+    adoptGroup(order, c1, makeKey(TIER.server, 1), GROUP_KIND.component, true, true);
 
     expect(order.posList).toEqual([g1, g2, clientD, c1]);
   });
@@ -1180,17 +1041,17 @@ describe('enumeration gate', () => {
     Array.from({ length: groups }, (_, index): Op => [kind, index + 1]);
 
   const apply = (order: Order, op: Op) => {
-    if (op[0] === 'L') order.learn(op[1], op[2]);
-    else if (op[0] === 'F') order.moveToEnd(op[1]);
-    else if (!order.hasGroup(op[1])) order.place(op[1], client(op[1]), GROUP_KIND.component);
+    if (op[0] === 'L') learnOrder(order, op[1], op[2]);
+    else if (op[0] === 'F') moveToEnd(order, op[1]);
+    else if (!hasGroup(order, op[1])) placeGroup(order, op[1], client(op[1]), GROUP_KIND.component);
   };
 
   /** Runs one sequence and returns the sequence whole with the broken invariants after the first failing operation. */
   const run = (sequence: readonly Op[], groups: number, prePlace: boolean) => {
-    const order = new Order();
+    const order = createOrder();
     if (prePlace) {
       for (let group = 1; group <= groups; group++) {
-        order.place(group, client(group), GROUP_KIND.component);
+        placeGroup(order, group, client(group), GROUP_KIND.component);
       }
     }
 
@@ -1264,32 +1125,26 @@ describe('enumeration gate', () => {
 
     const checkInvariants = (order: Order): string[] => {
       const broken = violations(order);
-      if (order.posList.length !== order.posMap.size) {
-        broken.push(
-          `posList/posMap size mismatch (${order.posList.length} vs ${order.posMap.size})`
-        );
+      let positionedCount = 0;
+      for (let g = 0; g < order.posOf.length; g++) {
+        if (order.posOf[g] !== 0) positionedCount++;
+      }
+      if (order.posList.length !== positionedCount) {
+        broken.push(`posList/posOf size mismatch (${order.posList.length} vs ${positionedCount})`);
       }
       for (let i = 0; i < order.posList.length; i++) {
-        if (order.posMap.get(order.posList[i]) !== i) {
-          broken.push(`posMap mismatch at index ${i}`);
+        if (positionOf(order, order.posList[i]) !== i) {
+          broken.push(`posOf mismatch at index ${i}`);
         }
       }
-      for (const [inner, outers] of order.outerMap) {
-        for (const outer of outers.keys()) {
-          if (outer === inner) broken.push(`self-edge on ${outer}`);
-          if (order.positionOf(outer) < 0 || order.positionOf(inner) < 0) {
-            broken.push(`unpositioned edge ${outer} after ${inner}`);
+      for (const [inner, adj] of order.edges) {
+        for (const [outer, bits] of adj) {
+          if ((bits & EdgeBit.Outer) !== 0) {
+            if (outer === inner) broken.push(`self-edge on ${outer}`);
+            if (positionOf(order, outer) < 0 || positionOf(order, inner) < 0) {
+              broken.push(`unpositioned edge ${outer} after ${inner}`);
+            }
           }
-        }
-      }
-      for (const [first, second] of order.contested.values()) {
-        if (order.positionOf(first) < 0 || order.positionOf(second) < 0) {
-          broken.push(`unpositioned contested {${first},${second}}`);
-        }
-      }
-      for (const [group, base] of order.pinned) {
-        if (order.outerMap.get(base)?.get(group) !== true) {
-          broken.push(`stale pinned entry ${group} -> ${base}`);
         }
       }
       return broken;
@@ -1305,7 +1160,7 @@ describe('enumeration gate', () => {
         }
         return makeKey(random() < 0.5 ? TIER.server : TIER.client, Math.floor(random() * 6) + 1);
       });
-      const order = new Order();
+      const order = createOrder();
       const log: string[] = [];
 
       // Half of the trials register 1-2 upfront extensions before any order ops.
@@ -1326,17 +1181,17 @@ describe('enumeration gate', () => {
           const kind = idx === 0 ? GROUP_KIND.global : GROUP_KIND.component;
           const full = random() < 0.3;
           const late = random() < 0.4;
-          order.adoptGroup(groups[idx], keys[idx], kind, { full, late });
+          adoptGroup(order, groups[idx], keys[idx], kind, full, late);
           log.push(`adopt(${idx},${full ? 'f' : ''}${late ? 'l' : ''})`);
         } else if (roll < 0.35) {
           const idx = Math.floor(random() * ids.length);
           const kind = idx === 0 ? GROUP_KIND.global : GROUP_KIND.component;
-          order.place(groups[idx], keys[idx], kind);
+          placeGroup(order, groups[idx], keys[idx], kind);
           log.push(`place(${idx})`);
         } else if (roll < 0.72) {
           const outer = 1 + Math.floor(random() * 5);
           const inner = 1 + Math.floor(random() * 5);
-          order.learn(groups[outer], groups[inner]);
+          learnOrder(order, groups[outer], groups[inner]);
           log.push(`learn(${outer},${inner})`);
         } else if (roll < 0.84) {
           const child = 1 + Math.floor(random() * 5);
@@ -1349,7 +1204,7 @@ describe('enumeration gate', () => {
           log.push(`pin(${idx})`);
         } else {
           const idx = 1 + Math.floor(random() * 5);
-          order.moveToEnd(groups[idx]);
+          moveToEnd(order, groups[idx]);
           log.push(`end(${idx})`);
         }
 
@@ -1369,7 +1224,7 @@ describe('enumeration gate', () => {
 });
 
 describe('the review sequences', () => {
-  // Sequences that broke I4 under the earlier rules; each ends I4-clean under these rules.
+  // Sequences that broke I4 under the earlier rules; each ends I4-clean under cycle refusal.
   test.each<[string, Array<[outer: number, inner: number]>, number[]]>([
     [
       'review sequence 1: 1 after 2 twice, 2 after 1, 1 after 3',
@@ -1379,7 +1234,7 @@ describe('the review sequences', () => {
         [2, 1],
         [1, 3],
       ],
-      [1, 2, 3, 4],
+      [2, 3, 1, 4],
     ],
     [
       'review sequence 2: 1 after 2 twice, 2 after 1, 1 after 4',
@@ -1389,7 +1244,7 @@ describe('the review sequences', () => {
         [2, 1],
         [1, 4],
       ],
-      [1, 2, 3, 4],
+      [2, 3, 4, 1],
     ],
     [
       'review sequence 3: 1 after 2, 1 after 3, 2 after 1, 1 after 4',
@@ -1399,10 +1254,10 @@ describe('the review sequences', () => {
         [2, 1],
         [1, 4],
       ],
-      [3, 1, 2, 4],
+      [2, 3, 4, 1],
     ],
     [
-      'the earlier contest-move failure: 1 after 2 three times, 1 after 3, 3 after 2, 2 after 1',
+      'review sequence 4: 1 after 2 three times, 1 after 3, 3 after 2, 2 after 1',
       [
         [1, 2],
         [1, 2],
@@ -1411,16 +1266,72 @@ describe('the review sequences', () => {
         [3, 2],
         [2, 1],
       ],
-      [1, 2, 3, 4],
+      [2, 3, 1, 4],
     ],
   ])('%s', (_title, edges, expected) => {
     const order = orderOf(1, 2, 3, 4);
 
     for (const [outer, inner] of edges) {
-      order.learn(outer, inner);
+      learnOrder(order, outer, inner);
       expect(violations(order)).toEqual([]);
     }
 
     expect(order.posList).toEqual(expected);
+  });
+});
+
+describe('cloneOrder', () => {
+  it('deep-copies dense arrays, edges, and layerGroups independently', () => {
+    const base = groupForId('Base');
+    const ext = groupForId('Ext');
+    const a = groupForId('A');
+    const b = groupForId('B');
+    const c = groupForId('C');
+    registerBase('Ext', 'Base');
+    const order = createOrder();
+    placeGroup(order, base, client(base), GROUP_KIND.component);
+    placeGroup(order, ext, client(ext), GROUP_KIND.component);
+    placeGroup(order, a, client(a), GROUP_KIND.component);
+    placeGroup(order, b, client(b), GROUP_KIND.component);
+    learnOrder(order, b, a);
+    learnOrder(order, a, b);
+    learnOrder(order, base, ext);
+    noteLayers(order, a, '@layer alpha { .a {} }');
+
+    const copy = cloneOrder(order);
+
+    expect(copy.posList).toEqual(order.posList);
+    expect(countEdges(copy, EdgeBit.Learned)).toBe(1);
+    expect(countEdges(copy, EdgeBit.Pinned)).toBe(1);
+    expect(countEdges(copy, EdgeBit.Refused)).toBe(2);
+    expect(hasEdge(copy, base, ext, EdgeBit.Pinned)).toBe(true);
+    expect(hasEdge(copy, ext, base, EdgeBit.Refused)).toBe(true);
+    expect(hasEdge(copy, b, a, EdgeBit.Refused)).toBe(true);
+    expect(copy.layerGroups?.has('alpha')).toBe(true);
+
+    placeGroup(copy, c, makeKey(TIER.serverGlobal, 1), GROUP_KIND.global);
+    learnOrder(copy, a, c);
+    noteLayers(copy, c, '@layer beta { .c {} }');
+
+    expect(hasGroup(order, c)).toBe(false);
+    expect(hasKey(order, c)).toBe(false);
+    expect(isSettled(order, a, c)).toBe(false);
+    expect(order.layerGroups?.has('beta')).toBe(false);
+    expect(hasGroup(copy, c)).toBe(true);
+    expect(isSettled(copy, a, c)).toBe(true);
+  });
+
+  it('reuses the empty posOf backing buffer when cloning an empty order', () => {
+    const empty = createOrder();
+    const copy = cloneOrder(empty);
+
+    expect(copy.posOf).toBe(empty.posOf);
+    expect(copy.posOf.length).toBe(0);
+  });
+});
+
+describe('growUint32', () => {
+  it('throws styled error 16 before growing past 0x3fffffff', () => {
+    expect(() => growUint32(new Uint32Array(16), 1 << 29)).toThrow(/Reached the limit/);
   });
 });

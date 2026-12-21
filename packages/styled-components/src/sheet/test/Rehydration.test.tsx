@@ -4,9 +4,10 @@ import { render } from '@testing-library/react';
 import { ServerStyleSheet, StyleSheetManager } from '../../base';
 import { SC_ATTR, SC_ATTR_ACTIVE, SC_ATTR_VERSION, SC_VERSION, SPLITTER } from '../../constants';
 import { resetStyled } from '../../test/utils';
+import extractCSS from '../../utils/extractCSS';
 import { resetWarnOnce } from '../../utils/warnOnce';
 import * as GroupIDAllocator from '../GroupIDAllocator';
-import { TIER, makeKey } from '../Order';
+import { keyOf, makeKey, serverSeqOf, TIER } from '../Order';
 import { MARKER_RE, outputSheet, rehydrateSheet } from '../Rehydration';
 import { reconstructSheet } from '../reconstructSheet';
 import { attachStreamFlush } from '../serverOrder';
@@ -33,7 +34,7 @@ const SERVER_TAGS = `style[${SC_ATTR}]:not([${SC_ATTR}="${SC_ATTR_ACTIVE}"])`;
 
 /** The ids of the sheet's groups in output order. */
 const idsInOrder = (sheet: StyleSheet) =>
-  sheet.order.posList.map(group => GroupIDAllocator.idForGroup(group));
+  sheet._order.posList.map(group => GroupIDAllocator.idForGroup(group));
 
 /** What one flush sends, then the flush itself: the tag's text is output, then cleared. */
 const flush = (sheet: StyleSheet) => {
@@ -94,6 +95,7 @@ describe('outputSheet', () => {
 
   describe('after a flush', () => {
     let warn: jest.SpyInstance;
+    let previousServer: boolean;
 
     const streamingSheet = () => {
       const sheet = new StyleSheet({ isServer: true });
@@ -102,11 +104,15 @@ describe('outputSheet', () => {
     };
 
     beforeEach(() => {
+      const globals = globalThis as unknown as { __SERVER__: boolean };
+      previousServer = globals.__SERVER__;
+      globals.__SERVER__ = true;
       resetWarnOnce();
       warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     });
 
     afterEach(() => {
+      (globalThis as unknown as { __SERVER__: boolean }).__SERVER__ = previousServer;
       warn.mockRestore();
     });
 
@@ -269,7 +275,7 @@ describe('outputSheet', () => {
       expect(outputSheet(sheet)).toBe(blocks('.b {}', 'data-styled.g2[id="B"].f{content:"b1,"}'));
     });
 
-    it('sends the later member of a pair that became contested between two flushed groups in full', () => {
+    it('sends the later member of a refused-cycle pair between two flushed groups in full', () => {
       const sheet = streamingSheet();
       sheet.insertRules('A', 'a1', ['.a {}']);
       sheet.insertRules('B', 'b1', ['.b {}']);
@@ -278,7 +284,7 @@ describe('outputSheet', () => {
       sheet.learn('B', 'A');
       sheet.learn('A', 'B');
 
-      expect(sheet.order.contested.size).toBe(1);
+      expect(sheet.isSettled('A', 'B')).toBe(true);
       expect(outputSheet(sheet)).toBe(blocks('.b {}', 'data-styled.g2[id="B"].f{content:"b1,"}'));
     });
 
@@ -305,14 +311,14 @@ describe('outputSheet', () => {
       );
     });
 
-    it('re-emits a flushed outer reachable through an unflushed contested partner', () => {
+    it('re-emits a flushed outer reachable through an unflushed partner after a refused reverse edge', () => {
       const sheet = streamingSheet();
       sheet.insertRules('A', 'a1', ['.a1 {}']);
       sheet.insertRules('C', 'c1', ['.c1 {}']);
       sheet.learn('C', 'B');
       sheet.learn('B', 'A');
       sheet.learn('A', 'B');
-      expect(sheet.order.contested.size).toBe(1);
+      expect(sheet.isSettled('A', 'B')).toBe(true);
       flush(sheet);
 
       sheet.insertRules('A', 'a2', ['.a2 {}']);
@@ -522,6 +528,46 @@ describe('rehydrateSheet', () => {
     rehydrateSheet(new StyleSheet({ isServer: true }));
 
     expect(GroupIDAllocator.groupForId('idA')).toBe(expected);
+  });
+
+  it('caps oversized and uint32-boundary marker group numbers without sparse array allocation or tier overflow', () => {
+    document.head.innerHTML = serverTag(
+      '.sparse {}',
+      'data-styled.g9999999[id="sparseId"]{content:"s1,"}',
+      '.overflow {}',
+      'data-styled.g2147483649[id="overflowId"]{content:"o1,"}',
+      '.u32overflow {}',
+      'data-styled.g4294967296[id="u32OverflowId"]{content:"u1,"}',
+      '.sOverflow {}',
+      'data-styled.g5[id="sOverflowId"].s4294967296{content:"so1,"}'
+    );
+
+    const sheet = new StyleSheet({ isServer: true });
+    rehydrateSheet(sheet);
+
+    const sparseGroup = GroupIDAllocator.groupForId('sparseId');
+    const overflowGroup = GroupIDAllocator.groupForId('overflowId');
+    const u32OverflowGroup = GroupIDAllocator.groupForId('u32OverflowId');
+    const sOverflowGroup = GroupIDAllocator.groupForId('sOverflowId');
+    expect(sparseGroup).toBe(1);
+    expect(overflowGroup).toBe(2);
+    expect(u32OverflowGroup).toBe(3);
+    expect(sOverflowGroup).toBe(5);
+    expect(sheet.getTag().length).toBeLessThanOrEqual(1024);
+    expect(sheet.hasNameForId('sparseId', 's1')).toBe(true);
+    expect(sheet.hasNameForId('overflowId', 'o1')).toBe(true);
+    expect(sheet.hasNameForId('u32OverflowId', 'u1')).toBe(true);
+    expect(sheet.hasNameForId('sOverflowId', 'so1')).toBe(true);
+    expect(sheet.getTag().getGroup(sparseGroup)).toBe('.sparse {}/*!sc*/\n');
+    expect(sheet.getTag().getGroup(overflowGroup)).toBe('.overflow {}/*!sc*/\n');
+    expect(sheet.getTag().getGroup(u32OverflowGroup)).toBe('.u32overflow {}/*!sc*/\n');
+    expect(keyOf(sheet._order, sparseGroup)).toBe(makeKey(TIER.client, 9999999));
+    expect(serverSeqOf(keyOf(sheet._order, overflowGroup))).toBeUndefined();
+    expect(keyOf(sheet._order, overflowGroup)).toBe(makeKey(TIER.client, 2147483649));
+    expect(serverSeqOf(keyOf(sheet._order, u32OverflowGroup))).toBeUndefined();
+    expect(keyOf(sheet._order, u32OverflowGroup)).toBe(makeKey(TIER.client, u32OverflowGroup));
+    expect(serverSeqOf(keyOf(sheet._order, sOverflowGroup))).toBe(sOverflowGroup);
+    expect(keyOf(sheet._order, sOverflowGroup)).toBe(makeKey(TIER.server, sOverflowGroup));
   });
 
   it('ignores active style elements', () => {
@@ -797,7 +843,7 @@ describe('adoption', () => {
 
       adopt(sheet, '.r {}', `data-styled.g5[id="${id}"]${fields}{content:"n,"}`);
 
-      expect(sheet.order.keyOf(GroupIDAllocator.groupForId(id))).toBe(key);
+      expect(keyOf(sheet._order, GroupIDAllocator.groupForId(id))).toBe(key);
     });
 
     it('keeps the marker number as the client seq when the browser numbers the id differently', () => {
@@ -808,7 +854,7 @@ describe('adoption', () => {
 
       const group = GroupIDAllocator.groupForId('comp');
       expect(group).not.toBe(5);
-      expect(sheet.order.keyOf(group)).toBe(makeKey(TIER.client, 5));
+      expect(keyOf(sheet._order, group)).toBe(makeKey(TIER.client, 5));
     });
   });
 
@@ -824,7 +870,7 @@ describe('adoption', () => {
         'data-styled.g1[id="idA"]{content:"nameA,"}'
       );
 
-      expect(sheet.order.posList).toEqual([2, 1]);
+      expect(sheet._order.posList).toEqual([2, 1]);
       expect(outputSheet(sheet)).toBe(
         blocks(
           '.b {}',
@@ -1319,7 +1365,7 @@ describe('late adoption while the document loads', () => {
           isServer: false,
           target: iframeDoc as unknown as HTMLElement,
         });
-        sheet.tag = makeGroupedTag(makeTag({ isServer: true }), sheet.order);
+        sheet.tag = makeGroupedTag(makeTag({ isServer: true }), sheet._order);
         iframeDoc.body.innerHTML = serverTag(
           '.doc-late {}',
           'data-styled.g7[id="docLate"]{content:"late,"}'
@@ -1510,5 +1556,156 @@ describe('rehydrateSheet with different target types', () => {
 
     // Cleanup
     document.body.removeChild(regularDiv);
+  });
+});
+
+describe('in-place SSR style adoption', () => {
+  it('promotes the first head server tag in place without calling insertRule, preserves nonce, and strips markers from getGroup and extractCSS', () => {
+    document.head.innerHTML = `<style nonce="ssr-nonce" ${SC_ATTR} ${SC_ATTR_VERSION}="${SC_VERSION}">${blocks(
+      '.a { color: red; }',
+      '.a:hover { color: blue; }',
+      'data-styled.g11[id="idA"]{content:"nameA,"}',
+      'data-styled.g33[id="empty"]{content:""}',
+      '.b { color: green; }',
+      'data-styled.g22[id="idB"]{content:"nameB,"}'
+    )}</style>`;
+
+    const original = document.head.querySelector('style')!;
+    const insertSpy = jest.spyOn(CSSStyleSheet.prototype, 'insertRule');
+
+    try {
+      const sheet = new StyleSheet({ isServer: false });
+      rehydrateSheet(sheet);
+
+      expect(insertSpy).not.toHaveBeenCalled();
+      expect(document.head.querySelectorAll('style')).toHaveLength(1);
+      expect(document.head.querySelector('style')).toBe(original);
+      expect(original.getAttribute(SC_ATTR)).toBe(SC_ATTR_ACTIVE);
+      expect(original.getAttribute('nonce')).toBe('ssr-nonce');
+
+      expect(sheet.hasNameForId('idA', 'nameA')).toBe(true);
+      expect(sheet.hasNameForId('idB', 'nameB')).toBe(true);
+      expect(idsInOrder(sheet)).toEqual(['idA', 'empty', 'idB']);
+      expect(sheet.getTag().getGroup(11)).toBe(
+        '.a {color: red;}/*!sc*/\n.a:hover {color: blue;}/*!sc*/\n'
+      );
+      expect(sheet.getTag().getGroup(33)).toBe('');
+      expect(sheet.getTag().getGroup(22)).toBe('.b {color: green;}/*!sc*/\n');
+      expect(extractCSS(sheet)).not.toContain('data-styled.g');
+      expect(extractCSS(sheet)).toContain('.a {color: red;}');
+      expect(extractCSS(sheet)).toContain('.b {color: green;}');
+    } finally {
+      insertSpy.mockRestore();
+    }
+  });
+
+  it('supports subsequent inserts, Order moves, and clearRules on an in-place adopted tag', () => {
+    document.head.innerHTML = serverTag(
+      '.a { color: red; }',
+      'data-styled.g1[id="A"]{content:"a1,"}',
+      '.b { color: blue; }',
+      'data-styled.g2[id="B"]{content:"b1,"}'
+    );
+
+    const original = document.head.querySelector('style')!;
+    const sheet = new StyleSheet({ isServer: false });
+    rehydrateSheet(sheet);
+
+    expect(document.head.querySelector('style')).toBe(original);
+
+    // Insert a new dynamic rule into group A
+    sheet.insertRules('A', 'a2', ['.a2 { color: pink; }']);
+    expect(document.head.querySelectorAll('style')).toHaveLength(1);
+    expect(sheet.getTag().getGroup(1)).toBe('.a {color: red;}/*!sc*/\n.a2 {color: pink;}/*!sc*/\n');
+
+    // Reorder A after B (triggers detachGroups + attachGroups)
+    sheet.learn('A', 'B');
+    expect(idsInOrder(sheet)).toEqual(['B', 'A']);
+    expect(sheet.getTag().getGroup(1)).toBe('.a {color: red;}/*!sc*/\n.a2 {color: pink;}/*!sc*/\n');
+    expect(sheet.getTag().getGroup(2)).toBe('.b {color: blue;}/*!sc*/\n');
+    expect(extractCSS(sheet)).not.toContain('data-styled.g');
+
+    // Clear group B
+    sheet.clearRules('B');
+    expect(sheet.getTag().getGroup(2)).toBe('');
+    expect(sheet.getTag().getGroup(1)).toBe('.a {color: red;}/*!sc*/\n.a2 {color: pink;}/*!sc*/\n');
+  });
+
+  it('promotes the first head tag in place and adopts a second server tag into it', () => {
+    document.head.innerHTML =
+      serverTag('.a { color: red; }', 'data-styled.g1[id="A"]{content:"a1,"}') +
+      serverTag('.b { color: blue; }', 'data-styled.g2[id="B"]{content:"b1,"}');
+
+    const first = document.head.querySelectorAll('style')[0];
+    const sheet = new StyleSheet({ isServer: false });
+    rehydrateSheet(sheet);
+
+    expect(document.head.querySelectorAll('style')).toHaveLength(1);
+    expect(document.head.querySelector('style')).toBe(first);
+    expect(first.getAttribute(SC_ATTR)).toBe(SC_ATTR_ACTIVE);
+    expect(sheet.hasNameForId('A', 'a1')).toBe(true);
+    expect(sheet.hasNameForId('B', 'b1')).toBe(true);
+    expect(sheet.getTag().getGroup(1)).toBe('.a {color: red;}/*!sc*/\n');
+    expect(sheet.getTag().getGroup(2)).toBe('.b {color: blue;}/*!sc*/\n');
+  });
+
+  it('promotes a server tag directly inside a ShadowRoot when target is that ShadowRoot', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const shadowRoot = host.attachShadow({ mode: 'open' });
+    const original = document.createElement('style');
+    original.setAttribute(SC_ATTR, 'true');
+    original.setAttribute(SC_ATTR_VERSION, SC_VERSION);
+    shadowRoot.appendChild(original);
+    // jsdom only creates `style.sheet` inside a ShadowRoot when text is appended after connection.
+    original.appendChild(
+      document.createTextNode(
+        blocks('.s { color: purple; }', 'data-styled.g4[id="S"]{content:"s1,"}')
+      )
+    );
+    const insertSpy = jest.spyOn(CSSStyleSheet.prototype, 'insertRule');
+
+    try {
+      const sheet = new StyleSheet({ isServer: false, target: shadowRoot });
+      rehydrateSheet(sheet);
+
+      expect(insertSpy).not.toHaveBeenCalled();
+      expect(shadowRoot.querySelectorAll('style')).toHaveLength(1);
+      expect(shadowRoot.querySelector('style')).toBe(original);
+      expect(original.getAttribute(SC_ATTR)).toBe(SC_ATTR_ACTIVE);
+      expect(sheet.getTag().getGroup(4)).toBe('.s {color: purple;}/*!sc*/\n');
+    } finally {
+      insertSpy.mockRestore();
+      document.body.removeChild(host);
+    }
+  });
+
+  it('falls back to re-insertion when the server tag is in body or contains duplicate group ids', () => {
+    document.body.innerHTML =
+      serverTag('.a { color: red; }', 'data-styled.g1[id="A"]{content:"a1,"}') +
+      '<div id="app"></div>';
+
+    const bodyStyle = document.body.querySelector('style')!;
+    const sheet = new StyleSheet({ isServer: false });
+    rehydrateSheet(sheet);
+
+    expect(bodyStyle.hasAttribute('data-sc-adopted')).toBe(true);
+    expect(bodyStyle.textContent).toBe('');
+    expect(document.head.querySelector(`style[${SC_ATTR}="${SC_ATTR_ACTIVE}"]`)).not.toBeNull();
+    expect(sheet.getTag().getGroup(1)).toBe('.a {color: red;}/*!sc*/\n');
+
+    document.head.innerHTML = serverTag(
+      '.a1 { color: red; }',
+      'data-styled.g1[id="A"]{content:"a1,"}',
+      '.a2 { color: blue; }',
+      'data-styled.g1[id="A"]{content:"a1,a2,"}'
+    );
+    const dupOriginal = document.head.querySelector('style')!;
+    const sheet2 = new StyleSheet({ isServer: false });
+    rehydrateSheet(sheet2);
+
+    expect(dupOriginal.parentElement).toBe(null);
+    expect(sheet2.hasNameForId('A', 'a1')).toBe(true);
+    expect(sheet2.hasNameForId('A', 'a2')).toBe(true);
   });
 });

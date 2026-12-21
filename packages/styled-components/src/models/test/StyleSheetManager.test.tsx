@@ -435,6 +435,41 @@ describe('StyleSheetManager', () => {
     `);
   });
 
+  it('preserves context identity and avoids React.memo child re-renders for inline plugins arrays with equal elements', () => {
+    const otherPlugin = {
+      decl: (prop: string, value: string) => ({ prop, value }),
+      name: 'other-plugin',
+    };
+    const contexts: unknown[] = [];
+    let memoRenders = 0;
+
+    const MemoChild = React.memo(function MemoChild() {
+      memoRenders += 1;
+      contexts.push(useStyleSheetContext());
+      return <span>memo</span>;
+    });
+
+    function Wrapper({ extra }: { extra: boolean; tick: number }) {
+      return (
+        <StyleSheetManager plugins={extra ? [rtlPlugin, otherPlugin] : [rtlPlugin]}>
+          <MemoChild />
+        </StyleSheetManager>
+      );
+    }
+
+    const { rerender } = render(<Wrapper extra={false} tick={0} />);
+    expect(memoRenders).toBe(1);
+    expect(contexts).toHaveLength(1);
+
+    rerender(<Wrapper extra={false} tick={1} />);
+    expect(memoRenders).toBe(1);
+    expect(contexts).toHaveLength(1);
+
+    rerender(<Wrapper extra={true} tick={2} />);
+    expect(memoRenders).toBe(2);
+    expect(contexts[1]).not.toBe(contexts[0]);
+  });
+
   describe('plugins that share a name', () => {
     function BoxFactory() {
       return styled.div`
@@ -1108,6 +1143,84 @@ describe('StyleSheetManager', () => {
           'data-styled.g2[id="sc-b"]{content:"d,"}/*!sc*/\n' +
           '</style>'
       );
+    });
+  });
+
+  describe('Constructable CSSStyleSheet target (adoptedStyleSheets)', () => {
+    it('injects rules directly into a CSSStyleSheet target without creating a <style> element', () => {
+      const targetSheet = new CSSStyleSheet();
+      const Box = styled.div`
+        color: crimson;
+      `;
+
+      render(
+        <StyleSheetManager target={targetSheet}>
+          <Box />
+        </StyleSheetManager>
+      );
+
+      expect(document.head.querySelector('style[data-styled]')).toBeNull();
+      expect(targetSheet.cssRules).toHaveLength(1);
+      expect(targetSheet.cssRules[0].cssText).toContain('color: crimson');
+    });
+
+    it('shares one StyleSheet instance across multiple managers and nested managers using the same CSSStyleSheet target', () => {
+      const sharedSheet = new CSSStyleSheet();
+      const Card = styled.div<{ $bg: string }>`
+        background: ${p => p.$bg};
+      `;
+      const insertSpy = jest.spyOn(sharedSheet, 'insertRule');
+
+      try {
+        render(
+          <>
+            <StyleSheetManager target={sharedSheet}>
+              <Card $bg="red" />
+              <StyleSheetManager nonce="ignored-for-cssstylesheet">
+                <Card $bg="red" />
+              </StyleSheetManager>
+            </StyleSheetManager>
+            <StyleSheetManager target={sharedSheet}>
+              <Card $bg="red" />
+            </StyleSheetManager>
+            <StyleSheetManager target={sharedSheet}>
+              <Card $bg="blue" />
+            </StyleSheetManager>
+          </>
+        );
+
+        // Two distinct variants ("red" and "blue"), not four: sibling and nested managers share the same StyleSheet.
+        expect(insertSpy).toHaveBeenCalledTimes(2);
+        expect(sharedSheet.cssRules).toHaveLength(2);
+        expect(document.head.querySelector('style[data-styled]')).toBeNull();
+      } finally {
+        insertSpy.mockRestore();
+      }
+    });
+
+    it('preserves pre-existing rules in the target CSSStyleSheet across inserts and Order moves', () => {
+      const targetSheet = new CSSStyleSheet();
+      targetSheet.insertRule(':host { display: block; }', 0);
+
+      const Outer = styled.div`
+        color: crimson;
+      `;
+      const Inner = styled.div`
+        color: teal;
+      `;
+      const Wrap = styled(Inner)`
+        color: navy;
+      `;
+
+      render(
+        <StyleSheetManager target={targetSheet}>
+          <Outer />
+          <Wrap />
+        </StyleSheetManager>
+      );
+
+      expect(targetSheet.cssRules[0].cssText).toContain(':host');
+      expect(targetSheet.cssRules.length).toBeGreaterThanOrEqual(3);
     });
   });
 });

@@ -1,28 +1,9 @@
-/**
- * CSS properties that accept unitless numeric values.
- * Inlined from @emotion/unitless with IE-only entries removed
- * (boxFlex, boxFlexGroup, boxOrdinalGroup, flexPositive, flexNegative,
- * flexOrder, msGridRow, msGridRowSpan, msGridColumn, msGridColumnSpan),
- * plus gridArea and lineClamp, which React's inline styles also leave unitless,
- * as well as fontSizeAdjust, hyphenateLimitChars, initialLetter, mathDepth,
- * shapeImageThreshold, and the maskBorder* aliases of the borderImage* entries.
- */
-const unitless = new Set(
-  'animationIterationCount aspectRatio borderImageOutset borderImageSlice borderImageWidth columnCount columns flex flexGrow flexShrink fontSizeAdjust gridArea gridRow gridRowEnd gridRowSpan gridRowStart gridColumn gridColumnEnd gridColumnSpan gridColumnStart fontWeight hyphenateLimitChars initialLetter lineClamp lineHeight maskBorderOutset maskBorderSlice maskBorderWidth mathDepth opacity order orphans scale shapeImageThreshold tabSize widows zIndex zoom WebkitLineClamp fillOpacity floodOpacity stopOpacity strokeDasharray strokeDashoffset strokeMiterlimit strokeOpacity strokeWidth'.split(
-    ' '
-  )
-);
+const UNITLESS =
+  /^(?:--|(?:(?:borderImage|maskBorder)(?:Outset|Slice|Width)|grid(?:Area|(?:Row|Column)(?:End|Span|Start)?)|flex(?:Grow|Shrink)?|column(?:Count|s)|font(?:SizeAdjust|Weight)|line(?:Clamp|Height)|(?:fill|flood|stop)Opacity|stroke(?:Dash(?:array|offset)|Miterlimit|Opacity|Width)|animationIterationCount|aspectRatio|hyphenateLimitChars|initialLetter|mathDepth|opacity|order|orphans|scale|shapeImageThreshold|tabSize|widows|zIndex|zoom|WebkitLineClamp)$)/;
 
-// Taken from https://github.com/facebook/react/blob/b87aabdfe1b7461e7331abb3601d9e6bb27544bc/packages/react-dom/src/shared/dangerousStyleValue.js
-export default function addUnitIfNeeded(name: string, value: unknown) {
-  // https://github.com/amilajack/eslint-plugin-flowtype-errors/issues/133
-  if (value == null || typeof value === 'boolean' || value === '') {
-    return '';
-  }
-
-  if (typeof value === 'number' && value !== 0 && !unitless.has(name) && !name.startsWith('--')) {
-    return value + 'px'; // Presumes implicit 'px' suffix for unitless numbers except for CSS variables
-  }
-
+/** Append `px` to non-zero numeric values for CSS properties that take a length unit. */
+export default function addUnitIfNeeded(name: string, value: unknown): string {
+  if (value == null || typeof value === 'boolean' || value === '') return '';
+  if (typeof value === 'number' && value !== 0 && !UNITLESS.test(name)) return value + 'px';
   return String(value).trim();
 }

@@ -914,7 +914,7 @@ describe('native', () => {
       });
 
       it("keeps a base's arity-2 callback reading the whole chain when an extension adds only CSS", () => {
-        const Base = styled.View.attrs<{ pad?: string; tint?: string }>((_props, ast) => ({
+        const Base = styled.View.attrs<{ pad?: number | string; tint?: string }>((_props, ast) => ({
           pad: ast.peek('padding'),
           tint: ast.peek('color'),
         }))`
@@ -926,7 +926,7 @@ describe('native', () => {
 
         const view = TestRenderer.create(<Extended />).root.findByType(View);
 
-        expect([view.props.tint, view.props.pad]).toEqual(['blue', '4px']);
+        expect([view.props.tint, view.props.pad]).toEqual(['blue', 4]);
       });
 
       it("reads the extension's value when base and extension declare the same property", () => {
@@ -1007,21 +1007,18 @@ describe('native', () => {
         expect(view.props.style).toEqual({});
       });
 
-      it('static decl + static callback: callback is not invoked at render time', () => {
+      it('static decl + static callback: runs at render time (not at construction)', () => {
         const cb = jest.fn((_p: any, ast: any) => ({
           fill: ast.pop('color'),
         }));
         const Comp = styled.View.attrs<{ fill?: string }>(cb)`
           color: red;
         `;
-        // Construction-time trace called the callback once. Clear, then
-        // assert subsequent renders do NOT invoke it;the plan supplies
-        // the output and the pop side effect without running user code.
-        cb.mockClear();
-        const wrapper = TestRenderer.create(<Comp />);
-        wrapper.update(<Comp />);
-        wrapper.update(<Comp />);
         expect(cb).not.toHaveBeenCalled();
+        const wrapper = TestRenderer.create(<Comp />);
+        expect(cb).toHaveBeenCalledTimes(1);
+        wrapper.update(<Comp />);
+        expect(cb).toHaveBeenCalledTimes(1);
         const view = wrapper.root.findByType(View);
         expect(view.props.fill).toBe('red');
         expect(view.props.style).toEqual({});

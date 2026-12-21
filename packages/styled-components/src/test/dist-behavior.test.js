@@ -235,7 +235,7 @@ describe.each([
     const Box = browser.default.div`
       padding-left: 1px;
       user-select: none;
-      &::placeholder { color: red; }
+      &:read-only { color: red; }
     `;
 
     mount(
@@ -248,11 +248,9 @@ describe.each([
     );
 
     expect(rulesOf(browser.extractCSS())).toEqual([
-      '.c1 {padding-right: 1px; -webkit-user-select: none; -moz-user-select: none; -ms-user-select: none; user-select: none;}',
-      '.c1::-webkit-input-placeholder {color: red;}',
-      '.c1::-moz-placeholder {color: red;}',
-      '.c1:-ms-input-placeholder {color: red;}',
-      '.c1::placeholder {color: red;}',
+      '.c1 {padding-right: 1px; -webkit-user-select: none; user-select: none;}',
+      '.c1:-moz-read-only {color: red;}',
+      '.c1:read-only {color: red;}',
     ]);
   });
 
@@ -283,8 +281,8 @@ describe.each([
     ).toEqual([
       '.c1 {color: red;}',
       '.c2 {container-type: inline-size; container-name: B;}',
-      '.A+.c2 {margin: 1px;}',
-      '.B+.B {margin: 2px;}',
+      '.A + .c2 {margin: 1px;}',
+      '.B + .B {margin: 2px;}',
     ]);
   });
 
@@ -421,7 +419,7 @@ describe('server build (minified)', () => {
     const sheet = new server.ServerStyleSheet();
     const Box = server.default.div`
       padding-left: 1px;
-      &::placeholder { color: red; }
+      &:read-only { color: red; }
     `;
 
     renderToString(
@@ -437,10 +435,8 @@ describe('server build (minified)', () => {
     const [, styleBody] = sheet.getStyleTags().match(/^<style[^>]*>([^<]*)<\/style>$/) ?? [];
     expect(rulesOf(styleBody ?? '')).toEqual([
       '.c1{padding-right:1px;}',
-      '.c1::-webkit-input-placeholder{color:red;}',
-      '.c1::-moz-placeholder{color:red;}',
-      '.c1:-ms-input-placeholder{color:red;}',
-      '.c1::placeholder{color:red;}',
+      '.c1:-moz-read-only{color:red;}',
+      '.c1:read-only{color:red;}',
     ]);
   });
 
@@ -845,8 +841,6 @@ describe('plugin API boundary (minified)', () => {
     expect(Object.keys(plugins.rtlPlugin).sort()).toEqual(['decl', 'name']);
     expect(plugins.prefixPlugin.decl('user-select', 'none')).toEqual([
       { prop: '-webkit-user-select', value: 'none' },
-      { prop: '-moz-user-select', value: 'none' },
-      { prop: '-ms-user-select', value: 'none' },
       { prop: 'user-select', value: 'none' },
     ]);
     expect(plugins.rtlPlugin.decl('padding-left', '1px')).toEqual({

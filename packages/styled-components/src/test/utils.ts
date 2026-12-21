@@ -8,7 +8,6 @@ import { resetIdentifiers } from '../models/StyledComponent';
 import { mainSheet } from '../models/StyleSheetManager';
 import { resetGroupIds } from '../sheet/GroupIDAllocator';
 import { rehydrateSheet } from '../sheet/Rehydration';
-import styledError from '../utils/error';
 
 /* Ignore hashing, just return class names sequentially as .a .b .c etc */
 let mockIndex = 0;
@@ -40,7 +39,7 @@ export const seedNextClassnames = (names: string[]) => (mockSeededClasses = name
 export const resetStyled = (isServer = false) => {
   if (!isServer) {
     if (!document.head) {
-      throw styledError(9);
+      throw new Error('Missing document `<head>`');
     }
 
     document.head.innerHTML = '';
@@ -76,7 +75,10 @@ export const getCSS = (scope: Document | HTMLElement) =>
   Array.from(scope.querySelectorAll('style'))
     .map(tag => {
       // CSSOM-injected rules don't appear in textContent;walk the live sheet.
-      if (tag.sheet && tag.sheet.cssRules.length) {
+      if (
+        tag.sheet &&
+        (tag.sheet.cssRules.length || tag.getAttribute('data-styled') === 'active')
+      ) {
         return Array.from(tag.sheet.cssRules)
           .map(r => r.cssText)
           .join('\n');

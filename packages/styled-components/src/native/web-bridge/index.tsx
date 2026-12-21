@@ -22,24 +22,6 @@
 
 import * as React from 'react';
 
-// Side-effect: opt the document into both color schemes so
-// `light-dark()` resolves to its dark argument under OS preference and
-// `useColorScheme()` reflects the OS choice. Without this opt-in the
-// browser locks the document to light for legacy compatibility, and
-// `matchMedia('(prefers-color-scheme: dark)')` reports false even on
-// dark systems, which propagates through React Native Web's
-// `useColorScheme()` into every theme-aware component. Set as an
-// inline style on `<html>` so it beats anything a host stylesheet
-// declares at lower specificity. The `if (!colorScheme)` guard
-// preserves an explicit author choice (e.g.
-// `style="color-scheme: only light"` to force light).
-if (typeof document !== 'undefined') {
-  const docEl = document.documentElement;
-  if (docEl && !docEl.style.colorScheme) {
-    docEl.style.colorScheme = 'light dark';
-  }
-}
-
 // react-native ships its own types; react-native-web is the runtime
 // substrate when the host bundler maps `react-native` → `react-native-web`.
 // rn-web mirrors RN's component API so the types apply cleanly.
@@ -49,6 +31,7 @@ import type {
   FlatList as RNFlatList,
   Image as RNImage,
   ImageBackground as RNImageBackground,
+  InputAccessoryView as RNInputAccessoryView,
   KeyboardAvoidingView as RNKeyboardAvoidingView,
   Modal as RNModal,
   Pressable as RNPressable,
@@ -61,6 +44,7 @@ import type {
   Text as RNText,
   TextInput as RNTextInput,
   TouchableHighlight as RNTouchableHighlight,
+  TouchableNativeFeedback as RNTouchableNativeFeedback,
   TouchableOpacity as RNTouchableOpacity,
   TouchableWithoutFeedback as RNTouchableWithoutFeedback,
   View as RNView,
@@ -70,7 +54,7 @@ const reactNativeWeb = require('react-native-web') as Record<string, unknown>;
 
 import type { StyledTextInputProps } from '../textInputTypes';
 import styledWeb from '../../constructors/styled';
-import createTheme from '../../constructors/createTheme';
+import rawCreateTheme from '../../constructors/createTheme';
 import RawThemeProvider, {
   ThemeConsumer,
   ThemeContext,
@@ -82,13 +66,34 @@ import createGlobalStyle from '../../constructors/createGlobalStyle';
 import withTheme from '../../hoc/withTheme';
 import isStyledComponent from '../../utils/isStyledComponent';
 import { warnOnce } from '../../utils/warnOnce';
-import { StyleSheetManager } from '../../models/StyleSheetManager';
+import { GLOBAL_ID_PREFIX, IS_BROWSER, SC_VERSION } from '../../constants';
+import { mainSheet, StyleSheetManager } from '../../models/StyleSheetManager';
 import ServerStyleSheet from '../../models/ServerStyleSheet';
+import {
+  forEachTopDecl,
+  hasSlotSentinel,
+  normalize,
+  spliceSentinels,
+  staysOneField,
+} from '../../parser/scan';
 import { camelize } from '../camelize';
 import { useEndEventRef } from './endEvents';
 import type { Styled } from '../../constructors/constructWithOptions';
-import type { WebTarget } from '../../types';
+import type { DefaultTheme, RuleSet, WebTarget } from '../../types';
 import type { SafeAreaInsetsProviderProps } from '../safeArea';
+
+const COLOR_SCHEME_ID = GLOBAL_ID_PREFIX + 'rnw-color-scheme';
+// Opt the document into both color schemes with zero specificity so
+// `light-dark()` and `useColorScheme()` follow the OS without mutating
+// `<html>` inline style or overriding author `:root` declarations.
+if (
+  IS_BROWSER &&
+  typeof document !== 'undefined' &&
+  document.head &&
+  !mainSheet.hasNameForId(COLOR_SCHEME_ID, 'base')
+) {
+  mainSheet.insertRules(COLOR_SCHEME_ID, 'base', [':where(:root){color-scheme:light dark;}']);
+}
 
 type BridgedProps = {
   className?: string;
@@ -142,45 +147,6 @@ function rewrite3dMatrices(style: unknown): unknown {
   return changed ? { ...obj, transform: rewritten } : style;
 }
 
-/**
- * Convert any `data-*` props on the bridge shim into rn-web's
- * `dataSet={{ ... }}` API. rn-web's `createDOMProps` strips raw
- * `data-*` props from its View output and only re-emits them when
- * passed through `dataSet`; without this translation, attribute
- * selectors like `&[data-foo='bar']` in styled CSS never match
- * because the attribute never reaches the DOM.
- *
- * Kebab-case suffixes are camelCased into the dataSet object so the
- * downstream hyphenation in rn-web's createDOMProps produces the
- * original `data-foo-bar` attribute on the DOM node.
- */
-function collectDataProps(rest: Record<string, unknown>): {
-  dataSet: Record<string, unknown> | undefined;
-  other: Record<string, unknown> | null;
-} {
-  let hasData = false;
-  for (const key in rest) {
-    if (key.charCodeAt(0) === 100 /* 'd' */ && key.startsWith('data-')) {
-      hasData = true;
-      break;
-    }
-  }
-  if (!hasData) return { dataSet: undefined, other: null };
-  const dataSet: Record<string, unknown> = {};
-  const other: Record<string, unknown> = {};
-  for (const key in rest) {
-    if (key.charCodeAt(0) === 100 && key.startsWith('data-')) {
-      dataSet[camelize(key.slice(5))] = rest[key];
-    } else {
-      other[key] = rest[key];
-    }
-  }
-  if (rest.dataSet && typeof rest.dataSet === 'object') {
-    Object.assign(dataSet, rest.dataSet);
-  }
-  return { dataSet, other };
-}
-
 /** Per-alias prop fix `bridgePrimitive` applies after the props are built; one value per alias. */
 const PrimitiveFix = {
   DisabledOnRoot: 1,
@@ -219,25 +185,46 @@ function bridgePrimitive(
     // Completion props never reach the DOM through rn-web's allowlist.
     // The hook listens on the host node instead. See endEvents.ts.
     const hostRef = useEndEventRef(props.onAnimationEnd, props.onTransitionEnd, ref);
-    // Build `rest` without object-rest destructuring so the bridge bundle does
-    // not import tslib's `__rest` helper; the package declares no tslib dep.
-    // The container is prototypeless so a prop literally named `__proto__` is
-    // copied as an own data property (matching object-rest) rather than hitting
-    // the `__proto__` setter and reassigning the prototype; `hasOwnProperty`
-    // keeps the copy to own enumerable keys.
-    const rest: Record<string, unknown> = Object.create(null);
+    // Copy props in a single pass without object-rest destructuring (avoids
+    // importing tslib's `__rest`, which is not a declared dep) or `delete`
+    // (keeps the object in fast mode). Raw `data-*` props are camelCased into
+    // rn-web's `dataSet` API so attribute selectors match on the DOM, and
+    // `__proto__` is defined as an own data property to prevent prototype
+    // reassignment.
+    const finalProps: Record<string, unknown> = {};
+    let dataSet: Record<string, unknown> | undefined;
+    const omitReadOnly = fix === PrimitiveFix.ReadOnlyFalseOmitted;
     for (const key in props) {
       if (
-        key !== 'className' &&
-        key !== 'style' &&
-        key !== 'pointerEvents' &&
-        key !== 'ref' &&
-        key !== 'onAnimationEnd' &&
-        key !== 'onTransitionEnd' &&
-        Object.prototype.hasOwnProperty.call(props, key)
+        key === 'className' ||
+        key === 'style' ||
+        key === 'pointerEvents' ||
+        key === 'ref' ||
+        key === 'onAnimationEnd' ||
+        key === 'onTransitionEnd' ||
+        !Object.prototype.hasOwnProperty.call(props, key)
       ) {
-        rest[key] = props[key];
+        continue;
       }
+      if (key.charCodeAt(0) === 100 /* 'd' */ && key.startsWith('data-')) {
+        if (dataSet === undefined) dataSet = {};
+        dataSet[camelize(key.slice(5))] = props[key];
+        continue;
+      }
+      // rn-web makes an input read-only for any non-null `aria-readonly`, `false` included.
+      if (omitReadOnly && key === 'aria-readonly' && props[key] === false) {
+        continue;
+      }
+      if (key === '__proto__') {
+        Object.defineProperty(finalProps, key, {
+          configurable: true,
+          enumerable: true,
+          value: props[key],
+          writable: true,
+        });
+        continue;
+      }
+      finalProps[key] = props[key];
     }
     const fixedStyle = rewrite3dMatrices(style);
     const classLayer = className ? { $$css: true, sc: className } : null;
@@ -251,21 +238,19 @@ function bridgePrimitive(
       if (pointerLayer) layers.push(pointerLayer);
       finalStyle = layers;
     }
-    const { dataSet, other } = collectDataProps(rest);
-    const base = other !== null ? other : rest;
-    const finalProps: Record<string, unknown> = { ...base, ref: hostRef, style: finalStyle };
-    if (dataSet !== undefined) finalProps.dataSet = dataSet;
-    if (fix !== PrimitiveFix.None) {
-      // rn-web gives a Switch's `disabled` to its inner checkbox and writes nothing from a Text's,
-      // so the element that carries the class would otherwise never match `:disabled`.
-      if (fix === PrimitiveFix.DisabledOnRoot && props.disabled === true) {
-        finalProps['aria-disabled'] = true;
+    if (dataSet !== undefined) {
+      if (props.dataSet && typeof props.dataSet === 'object') {
+        Object.assign(dataSet, props.dataSet);
       }
-      // rn-web makes an input read-only for any non-null `aria-readonly`, `false` included.
-      if (fix === PrimitiveFix.ReadOnlyFalseOmitted && finalProps['aria-readonly'] === false) {
-        delete finalProps['aria-readonly'];
-      }
+      finalProps.dataSet = dataSet;
     }
+    // rn-web gives a Switch's `disabled` to its inner checkbox and writes nothing from a Text's,
+    // so the element that carries the class would otherwise never match `:disabled`.
+    if (fix === PrimitiveFix.DisabledOnRoot && props.disabled === true) {
+      finalProps['aria-disabled'] = true;
+    }
+    finalProps.ref = hostRef;
+    finalProps.style = finalStyle;
     return React.createElement(Component, finalProps);
   };
   Bridged.displayName = displayName;
@@ -288,6 +273,7 @@ const aliases = [
   'FlatList',
   'Image',
   'ImageBackground',
+  'InputAccessoryView',
   'KeyboardAvoidingView',
   'Modal',
   'Pressable',
@@ -300,6 +286,7 @@ const aliases = [
   'Text',
   'TextInput',
   'TouchableHighlight',
+  'TouchableNativeFeedback',
   'TouchableOpacity',
   'TouchableWithoutFeedback',
   'View',
@@ -321,6 +308,11 @@ type BridgedNamespace = {
     'web',
     typeof RNImageBackground,
     React.ComponentPropsWithRef<typeof RNImageBackground>
+  >;
+  InputAccessoryView: Styled<
+    'web',
+    typeof RNInputAccessoryView,
+    React.ComponentPropsWithRef<typeof RNInputAccessoryView>
   >;
   KeyboardAvoidingView: Styled<
     'web',
@@ -358,6 +350,11 @@ type BridgedNamespace = {
     typeof RNTouchableHighlight,
     React.ComponentPropsWithRef<typeof RNTouchableHighlight>
   >;
+  TouchableNativeFeedback: Styled<
+    'web',
+    typeof RNTouchableNativeFeedback,
+    React.ComponentPropsWithRef<typeof RNTouchableNativeFeedback>
+  >;
   TouchableOpacity: Styled<
     'web',
     typeof RNTouchableOpacity,
@@ -375,11 +372,6 @@ type BridgedNamespace = {
     React.ComponentPropsWithRef<typeof RNVirtualizedList>
   >;
 };
-
-// `styled` is the bridge's main export. Setup runs further down once
-// `allLifts`, baselines, etc. are defined; we declare the reference
-// here so it can be exported below.
-let styled: typeof styledWeb & BridgedNamespace;
 
 /**
  * Per-alias baseline styles. Pressable renders as `<div>` (or
@@ -413,31 +405,22 @@ const baselineCss: Partial<Record<KnownAlias, string>> = {
  *   color support on a lifted prop need to author with hex / rgb /
  *   hsl until rn-web's color subset catches up to CSS Color 4.
  */
-type CssLiftEntry = { prop: string; re: RegExp; transform?: (v: string) => unknown };
+type CssLiftEntry = { prop: string; transform?: (v: string) => unknown };
 type CssLiftMap = Record<string, CssLiftEntry>;
 
-// `(?:^|[;{\s])` boundary so longer identifiers like `-webkit-object-fit`
-// don't false-match a lift for `object-fit`.
-function liftEntry(
-  cssProp: string,
-  prop: string,
-  transform?: (v: string) => unknown
-): CssLiftEntry {
-  const escaped = cssProp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp('(?:^|[;{\\s])' + escaped + '\\s*:\\s*([^;}\\n]+)', 'i');
-  return transform ? { prop, re, transform } : { prop, re };
-}
-
 const imageLifts: CssLiftMap = {
-  // CSS Images 3 → rn-web Image.resizeMode enum. `fill` → `stretch`
-  // (no aspect preservation); `none` → `center` (no scaling, centered);
-  // `scale-down` collapses to `contain` (nearest analog).
-  'object-fit': liftEntry('object-fit', 'resizeMode', v => {
-    if (v === 'fill') return 'stretch';
-    if (v === 'none') return 'center';
-    if (v === 'scale-down') return 'contain';
-    return v;
-  }),
+  // `fill` maps to `stretch` (no aspect preservation); `none` to `center`;
+  // `scale-down` collapses to `contain` (nearest rn-web analog).
+  'object-fit': {
+    prop: 'resizeMode',
+    transform: v => {
+      const lower = v.toLowerCase();
+      if (lower === 'fill') return 'stretch';
+      if (lower === 'none') return 'center';
+      if (lower === 'scale-down') return 'contain';
+      return lower;
+    },
+  },
 };
 
 /**
@@ -504,14 +487,21 @@ function canonicalizeColor(input: string): string {
 
 const textLifts: CssLiftMap = {
   // rn-web's Text only enables `text-wrap: nowrap` behavior when
-  // `numberOfLines={1}` is set; lift forces the prop on. Map order
-  // matters: `line-clamp` below overwrites `numberOfLines` when both
-  // are authored.
-  'text-wrap': liftEntry('text-wrap', 'numberOfLines', v => (v === 'nowrap' ? 1 : undefined)),
-  'line-clamp': liftEntry('line-clamp', 'numberOfLines', v => {
-    const n = parseInt(v, 10);
-    return Number.isFinite(n) && n > 0 ? n : 1;
-  }),
+  // `numberOfLines={1}` is set; lift forces the prop on. Non-lifting
+  // `text-wrap` values (`wrap`, `balance`, `pretty`) leave any earlier
+  // `line-clamp` intact, while explicit `text-wrap: nowrap` and `line-clamp`
+  // resolve by CSS cascade order (`!important`, then last declaration wins).
+  'text-wrap': {
+    prop: 'numberOfLines',
+    transform: v => (v.toLowerCase() === 'nowrap' ? 1 : undefined),
+  },
+  'line-clamp': {
+    prop: 'numberOfLines',
+    transform: v => {
+      const n = parseInt(v, 10);
+      return Number.isFinite(n) && n > 0 ? n : 1;
+    },
+  },
 };
 
 const textInputLifts: CssLiftMap = {
@@ -519,7 +509,10 @@ const textInputLifts: CssLiftMap = {
   // the browser honors `field-sizing: content` on) when
   // `multiline={true}`. The lift flips it so the authored CSS has a
   // target. `fixed` / `auto` are no-ops.
-  'field-sizing': liftEntry('field-sizing', 'multiline', v => (v === 'content' ? true : undefined)),
+  'field-sizing': {
+    prop: 'multiline',
+    transform: v => (v.toLowerCase() === 'content' ? true : undefined),
+  },
 };
 
 const switchLifts: CssLiftMap = {
@@ -527,10 +520,13 @@ const switchLifts: CssLiftMap = {
   // authored `accent-color` never reaches the custom-rendered control.
   // Canonicalize through canvas2d so oklch / lab / color-mix / system
   // colors fold to the rgba subset rn-web's normalizeColor accepts.
-  'accent-color': liftEntry('accent-color', 'trackColor', v => {
-    const canonical = canonicalizeColor(v);
-    return { true: canonical, false: canonical };
-  }),
+  'accent-color': {
+    prop: 'trackColor',
+    transform: v => {
+      const canonical = canonicalizeColor(v);
+      return { false: canonical, true: canonical };
+    },
+  },
 };
 
 const liftsByAlias: Partial<Record<KnownAlias, CssLiftMap>> = {
@@ -586,7 +582,7 @@ const bridgedShorthands = new Map<string, Factoryish>();
  * web factory's decision, so this asks it rather than repeating the test; the
  * alias getters installed below own every name they define.
  */
-styled = new Proxy(bridgeStyledCall, {
+const styled = new Proxy(bridgeStyledCall, {
   get(target, prop) {
     if (typeof prop === 'string') {
       const cached = bridgedShorthands.get(prop);
@@ -636,30 +632,77 @@ function wrapBridgeFactory(target: Factoryish, lifts?: CssLiftMap): Factoryish {
   return wrapped;
 }
 
+const IMPORTANT_RE = /![ \t\n\r\f]*important$/i;
+
 /**
- * Walk the static string segments of a tagged template and extract
- * any CSS declarations matching the lift map. Dynamic segments
- * (interpolated args) are skipped because we can't statically evaluate
- * them. Returns the lifted prop bag ready to feed `.attrs()`.
+ * Parse the static structure of a tagged template and extract top-level,
+ * non-commented, last-declaration-wins CSS declarations matching `lifts`.
+ * Dynamic interpolation slots use parser sentinels so a slot cannot corrupt
+ * adjacent static declarations; a dynamic declaration clears any earlier
+ * static value for the same property.
  */
 function extractCssLifts(
   strings: TemplateStringsArray,
   lifts: CssLiftMap
 ): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const cssProp in lifts) {
-    const entry = lifts[cssProp];
-    for (const segment of strings) {
-      const m = segment.match(entry.re);
-      if (m === null) continue;
-      const value = m[1]
-        .trim()
-        .replace(/!important$/i, '')
-        .trim();
-      const lifted = entry.transform ? entry.transform(value) : value;
-      if (lifted !== undefined) out[entry.prop] = lifted;
-      break;
+  if (!Array.isArray(strings)) return {};
+  let candidate = false;
+  for (let i = 0; i < strings.length; i++) {
+    const chunk = strings[i];
+    if (typeof chunk !== 'string') continue;
+    const lower = chunk.toLowerCase();
+    for (const cssProp in lifts) {
+      if (lower.includes(cssProp)) {
+        candidate = true;
+        break;
+      }
     }
+    if (candidate) break;
+  }
+  if (!candidate) return {};
+
+  const slotCount = strings.length > 1 ? strings.length - 1 : 0;
+  let css = typeof strings[0] === 'string' ? strings[0] : '';
+  for (let i = 0; i < slotCount; i++) {
+    const next = strings[i + 1];
+    css += '\0' + i + '\0' + (typeof next === 'string' ? next : '');
+  }
+
+  let emptyFilled: string[] | undefined;
+  let lastByTarget:
+    | Map<string, { cssProp: string; important: boolean; lifted: unknown }>
+    | undefined;
+  forEachTopDecl(normalize(css), slotCount, (rawProp, rawValue) => {
+    if (slotCount > 0 && hasSlotSentinel(rawProp, slotCount)) return;
+    const cssProp = rawProp.toLowerCase();
+    if (!Object.prototype.hasOwnProperty.call(lifts, cssProp)) return;
+    const entry = lifts[cssProp];
+    let important: boolean;
+    let lifted: unknown;
+    if (slotCount === 0 || !hasSlotSentinel(rawValue, slotCount)) {
+      const trimmed = rawValue.trim();
+      important = IMPORTANT_RE.test(trimmed);
+      const value = important ? trimmed.replace(IMPORTANT_RE, '').trim() : trimmed;
+      lifted = entry.transform ? entry.transform(value) : value;
+    } else {
+      if (emptyFilled === undefined) emptyFilled = new Array<string>(slotCount).fill('');
+      const stripped = (spliceSentinels(rawValue, emptyFilled, slotCount) ?? rawValue).trim();
+      important = stripped !== '' && staysOneField(stripped) && IMPORTANT_RE.test(stripped);
+      lifted = undefined;
+    }
+    const prev = lastByTarget?.get(entry.prop);
+    if (prev !== undefined) {
+      if (prev.important && !important) return;
+      if (lifted === undefined && prev.cssProp !== cssProp) return;
+    }
+    if (lastByTarget === undefined) lastByTarget = new Map();
+    lastByTarget.set(entry.prop, { cssProp, important, lifted });
+  });
+  if (lastByTarget === undefined) return {};
+
+  const out: Record<string, unknown> = {};
+  for (const [targetProp, winner] of lastByTarget) {
+    if (winner.lifted !== undefined) out[targetProp] = winner.lifted;
   }
   return out;
 }
@@ -716,53 +759,72 @@ aliases.forEach(alias => {
   });
 });
 
+const themePrefixes = new Set<string>(['sc']);
+
+const createTheme: typeof rawCreateTheme = (defaultTheme, options) => {
+  if (options?.prefix) themePrefixes.add(options.prefix);
+  return rawCreateTheme(defaultTheme, options);
+};
+
 /**
- * Walk an override theme object and emit `{ '--<prefix><path>': value }`
+ * Walk an override theme object and emit `{ '<varPrefix><path>': value }`
  * entries for every leaf. `walkTheme` from `createTheme.shared` builds a
  * nested mirror; this flattens to keys suitable for an inline `style`.
  */
-function flattenThemeToVars(theme: unknown, out: Record<string, string>, path?: string): void {
+function flattenThemeToVars(
+  theme: unknown,
+  out: Record<string, string>,
+  varPrefix: string,
+  path?: string
+): void {
   if (theme == null || typeof theme !== 'object') return;
   for (const key in theme as Record<string, unknown>) {
     const val = (theme as Record<string, unknown>)[key];
     const fullPath = path ? path + '-' + key : key;
     if (val != null && typeof val === 'object') {
-      flattenThemeToVars(val, out, fullPath);
+      flattenThemeToVars(val, out, varPrefix, fullPath);
     } else if (val !== undefined && typeof val !== 'function') {
-      out['--sc-' + fullPath] = String(val);
+      out[varPrefix + fullPath] = String(val);
     }
   }
 }
+
+type ThemeFn = (outerTheme?: DefaultTheme | undefined) => DefaultTheme;
+type ThemeArgument = DefaultTheme | ThemeFn;
 
 /**
  * Bridge ThemeProvider: provides the JS theme context like the upstream
  * `ThemeProvider`, and additionally publishes the override as CSS custom
  * properties on a `display: contents` wrapper. createTheme's sentinels
- * (`var(--sc-<path>, fallback)`) then resolve from the closest ancestor,
+ * (`var(--<prefix>-<path>, fallback)`) then resolve from the closest ancestor,
  * giving native-style scoped overrides on rn-web without consumers
  * mounting `theme.GlobalStyle` per subtree.
- *
- * Function-form themes skip the var publish (would need to call the fn
- * with the outer context); the JS-context path still flows through the
- * underlying provider, so function-interpolation reads keep working.
  */
 function BridgeThemeProvider(props: {
-  theme: unknown;
   children?: React.ReactNode;
+  theme: ThemeArgument;
 }): React.JSX.Element | null {
+  const outerTheme = React.useContext(ThemeContext);
+  const prefixCount = themePrefixes.size;
   const wrapperStyle = React.useMemo(() => {
-    if (typeof props.theme !== 'object' || props.theme === null) return null;
+    let resolved: unknown = props.theme;
+    if (typeof resolved === 'function') {
+      try {
+        resolved = (resolved as ThemeFn)(outerTheme);
+      } catch {
+        return null;
+      }
+    }
+    if (typeof resolved !== 'object' || resolved === null || Array.isArray(resolved)) return null;
     const cssVars: Record<string, string> = {};
-    flattenThemeToVars(props.theme, cssVars);
+    for (const prefix of themePrefixes) {
+      flattenThemeToVars(resolved, cssVars, '--' + prefix + '-');
+    }
     if (Object.keys(cssVars).length === 0) return null;
     return { display: 'contents' as const, ...cssVars };
-  }, [props.theme]);
+  }, [props.theme, outerTheme, prefixCount]);
   if (props.children == null) return null;
-  const inner = React.createElement(
-    RawThemeProvider as React.ComponentType<{ theme: unknown; children?: React.ReactNode }>,
-    { theme: props.theme },
-    props.children
-  );
+  const inner = React.createElement(RawThemeProvider, { theme: props.theme }, props.children);
   if (wrapperStyle === null) return inner;
   return React.createElement('div', { style: wrapperStyle }, inner);
 }
@@ -775,7 +837,7 @@ function BridgeThemeProvider(props: {
  * the named symbol exists, matching the native module surface for
  * drop-in replacement.
  */
-function toStyleSheet(): Record<string, unknown> {
+function toStyleSheet(_rules?: RuleSet<object>): Record<string, unknown> {
   if (__DEV__) {
     warnOnce(
       'web-bridge-to-stylesheet',
@@ -809,6 +871,7 @@ export {
   setAnimationDebug,
   toStyleSheet,
   useTheme,
+  SC_VERSION as version,
   StyleSheetManager,
   ServerStyleSheet,
 };
@@ -834,18 +897,20 @@ export type {
   NativeCascadeValues,
   NativeStyleContextValue,
 } from '../NativeStyleContext';
-export { ParentContext, useParentContext } from '../ParentContext';
-export type { ParentContextValue } from '../ParentContext';
 
 export type {
+  Attrs,
   CompiledAst,
   CSSKeyframes,
   CSSObject,
   CSSProperties,
   CSSPseudos,
+  DataAttributes,
   DefaultTheme,
   ExecutionContext,
   ExecutionProps,
+  FastOmit,
+  Interpolation,
   IStyledComponent,
   IStyledComponentFactory,
   IStyledStatics,
@@ -855,9 +920,12 @@ export type {
   PolymorphicComponentProps,
   RuleSet,
   Runtime,
+  ShouldForwardProp,
   StyledObject,
   StyledOptions,
+  StyleFunction,
 } from '../../types';
+export type { Styled };
 
 /**
  * Accepts the native entry's props and renders its children unchanged:

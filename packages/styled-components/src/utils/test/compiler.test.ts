@@ -1,5 +1,4 @@
-import { emitWeb } from '../../parser/emit-web';
-import { parse } from '../../parser/parser';
+import { emitWebCss } from '../../parser/web-compile';
 import { parseSource } from '../../parser/source';
 import prefixPlugin from '../../plugins/prefix';
 import rtl from '../../plugins/rtl';
@@ -523,7 +522,7 @@ background-color: green;`)
       `)
       ).toMatchInlineSnapshot(`
         [
-          ".a{background-image:url(https://example.com/bg.png);cursor:url(https://example.com/cursor.png),auto;list-style-image:url(https://example.com/bullet.png);}",
+          ".a{background-image:url(https://example.com/bg.png);cursor:url(https://example.com/cursor.png), auto;list-style-image:url(https://example.com/bullet.png);}",
         ]
       `);
     });
@@ -554,7 +553,8 @@ background-color: green;`)
       `)
       ).toMatchInlineSnapshot(`
         [
-          "@font-face{font-family:'MyFont';src:url(https://example.com/fonts/myfont.woff2) format('woff2'),url(https://example.com/fonts/myfont.woff) format('woff');}",
+          "@font-face{font-family:'MyFont';src:url(https://example.com/fonts/myfont.woff2) format('woff2'),
+                       url(https://example.com/fonts/myfont.woff) format('woff');}",
         ]
       `);
     });
@@ -662,6 +662,88 @@ background-color: green;`)
           ".a{background-image:url(https://example.com/image.png);}",
         ]
       `);
+    });
+
+    it('returns URL-only comment-free stylesheets unchanged', () => {
+      const multiUrl =
+        'background-image: url(https://example.com/a.png), url(http://example.com/b.png);\n' +
+        'cursor: url(file:///path/to/cur.png), auto;\n' +
+        '--cdn: //cdn.example.com/x.png;\n' +
+        'color: red;';
+      expect(normalize(multiUrl)).toBe(multiUrl);
+    });
+
+    it('strips a trailing line comment after URL-bearing declarations', () => {
+      const css =
+        'background-image: url(https://example.com/a.png); // strip comment\n' +
+        '--cdn: //cdn.example.com/x.png;\n' +
+        'color: red;';
+      expect(normalize(css)).toBe(
+        'background-image: url(https://example.com/a.png); \n' +
+          '--cdn: //cdn.example.com/x.png;\n' +
+          'color: red;'
+      );
+    });
+
+    it('preserves a URL and non-colon // inside a quoted string', () => {
+      const css = 'content: "http://a // b";\ncolor: red;';
+      expect(normalize(css)).toBe(css);
+      expect(runCssCompile(css)).toEqual(['.a{content:"http://a // b";color:red;}']);
+    });
+
+    it('strips a trailing line comment after a quoted string holding a URL and non-colon //', () => {
+      const css = 'content: "http://a // b"; // trailing\ncolor: red;';
+      expect(normalize(css)).toBe('content: "http://a // b"; \ncolor: red;');
+      expect(runCssCompile(css)).toEqual(['.a{content:"http://a // b";color:red;}']);
+    });
+
+    it('handles triple and quadruple slashes after a colon consistently', () => {
+      const triple = '--a: file:///x;\ncolor: red;';
+      expect(normalize(triple)).toBe(triple);
+      expect(normalize('--a: file:////x;\ncolor: red;')).toBe('--a: file://\ncolor: red;');
+    });
+
+    it('keeps raw-newline string termination before // comments when URLs are present', () => {
+      const css =
+        'background: url(https://example.com/a.png);\ncontent: "open\n// note\ncolor: red;';
+      expect(normalize(css)).toBe(
+        'background: url(https://example.com/a.png);\ncontent: "open\n\ncolor: red;'
+      );
+    });
+
+    it.each([
+      ['LF', '\n'],
+      ['CR', '\r'],
+      ['FF', '\f'],
+    ])('ends an unclosed string on raw %s before comments', (_label, nl) => {
+      expect(normalize(`content: "open${nl}// strip\ncolor: red;`)).toBe(
+        `content: "open${nl}\ncolor: red;`
+      );
+      expect(normalize(`content: "open${nl}/* strip */ color: red;`)).toBe(
+        `content: "open${nl}color: red;`
+      );
+    });
+
+    it('keeps a string open across an escaped CRLF before // and /* */', () => {
+      expect(normalize('content: "a\\\r\n// keep"; /* strip */ color: red;')).toBe(
+        'content: "a\\\r\n// keep"; color: red;'
+      );
+      expect(normalize('content: "a\\\r\n/* keep */"; /* strip */ color: red;')).toBe(
+        'content: "a\\\r\n/* keep */"; color: red;'
+      );
+    });
+
+    it.each([
+      ['LF', '\\31\n'],
+      ['CRLF', '\\31\r\n'],
+      ['FF', '\\31\f'],
+    ])('keeps a string open across a hex escape consuming %s', (_label, esc) => {
+      expect(normalize(`content: "${esc}/* keep */"; /* strip */ color: red;`)).toBe(
+        `content: "${esc}/* keep */"; color: red;`
+      );
+      expect(normalize(`content: "${esc}"; /* strip */ color: red;`)).toBe(
+        `content: "${esc}"; color: red;`
+      );
     });
   });
 
@@ -1377,6 +1459,31 @@ background-color: green;`)
     });
   });
 
+  // CSS Syntax 3, "consume a string token": U+000A LINE FEED (also preprocessed
+  // from U+000D CR and U+000C FF) terminates the string as a <bad-string-token>.
+  describe('normalize terminates unclosed strings at raw newlines', () => {
+    test.each([
+      ['LF', 'content: "unclosed\n// note\ncolor: red;', 'content: "unclosed\n\ncolor: red;'],
+      ['CR', 'content: "unclosed\r/* note */color: red;', 'content: "unclosed\rcolor: red;'],
+      ['FF', 'content: "unclosed\f/* note */color: red;', 'content: "unclosed\fcolor: red;'],
+      [
+        'single-quoted LF',
+        "content: 'unclosed\n// note\ncolor: red;",
+        "content: 'unclosed\n\ncolor: red;",
+      ],
+    ])(
+      'ends the string at an unescaped %s so a following comment is stripped',
+      (_label, input, expected) => {
+        expect(normalize(input)).toBe(expected);
+      }
+    );
+
+    it('keeps a string open across an escaped newline', () => {
+      const input = 'content: "a\\\n// not a comment";\ncolor: red;';
+      expect(normalize(input)).toBe(input);
+    });
+  });
+
   it('strips many block comments in linear time', () => {
     const start = performance.now();
 
@@ -1785,7 +1892,7 @@ background-color: green;`)
       [
         'a url holding a bracket',
         'background: url(b[1.png), c; top: 0;',
-        '.a{background:url(b[1.png),c;top:0;}',
+        '.a{background:url(b[1.png), c;top:0;}',
       ],
       ['an escaped space ending a value', 'color: red\\ ; top: 0;', '.a{color:red\\ ;top:0;}'],
       [
@@ -1961,7 +2068,7 @@ background-color: green;`)
       const css = `color: red;\nbackground: blue;`;
       const fromInstance = runCssCompile(css);
       const flatCSS = normalize(css);
-      const viaFull = emitWeb(parse('.a{' + flatCSS + '}'), '', {
+      const viaFull = emitWebCss('.a{' + flatCSS + '}', '', {
         selfRefSelector: '.a',
         componentId: 'a',
       });
@@ -2044,14 +2151,10 @@ background-color: green;`)
             plugins: [prefixPlugin],
           });
 
-          expect(prefixed.compile('&::placeholder { color: gray; }', '.a', undefined, 'a')).toEqual(
-            [
-              '#app .a::-webkit-input-placeholder{color:gray;}',
-              '#app .a::-moz-placeholder{color:gray;}',
-              '#app .a:-ms-input-placeholder{color:gray;}',
-              '#app .a::placeholder{color:gray;}',
-            ]
-          );
+          expect(prefixed.compile('&:read-only { color: gray; }', '.a', undefined, 'a')).toEqual([
+            '#app .a:-moz-read-only{color:gray;}',
+            '#app .a:read-only{color:gray;}',
+          ]);
 
           const seen: string[] = [];
           const custom = createCompiler({

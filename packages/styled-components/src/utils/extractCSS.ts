@@ -23,7 +23,7 @@ import { escapeCssForStyleTag } from './escapeStyleSink';
 export default function extractCSS(sheet: StyleSheet = mainSheet): string {
   const tag = sheet.getTag();
   const sizes = tag.groupSizes;
-  const { posList } = sheet.order;
+  const { posList } = sheet._order;
   let css = '';
   for (let i = 0; i < posList.length; i++) {
     const group = posList[i];

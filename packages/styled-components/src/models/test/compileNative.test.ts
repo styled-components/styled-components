@@ -12,7 +12,7 @@ import {
 import { resetWarningsForTest } from '../../native/transform/dev';
 import { fillAst } from '../../parser/compile';
 import * as nativePlan from '../../parser/nativePlan';
-import { parse } from '../../parser/parser';
+import { ensureAst, parse } from '../../parser/parser';
 import { parseSource } from '../../parser/source';
 import * as transform from '../../native/transform';
 import {
@@ -1251,7 +1251,8 @@ describe('compiling a filled AST', () => {
       strings,
       Array.from({ length: strings.length - 1 }, () => () => '')
     );
-    return (values: string[]) => astToNativeStyles(fillAst(source.ast, values), stubStyleSheet);
+    return (values: string[]) =>
+      astToNativeStyles(fillAst(ensureAst(source), values), stubStyleSheet);
   }
 
   it('keeps a dynamic declaration out of the static-declaration cache, so equal renders share a transform', () => {

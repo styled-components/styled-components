@@ -1,61 +1,44 @@
 import React from 'react';
 import type { AnyComponent } from '../types';
 
-/**
- * Adapted from hoist-non-react-statics to avoid the react-is dependency.
- * Plain objects (not null-prototype) so `key in KNOWN_STATICS` also filters
- * `Object.prototype` keys like `toString` without coercing symbols.
- */
-const COMMON_STATICS = {
-  defaultProps: true,
-  displayName: true,
-  propTypes: true,
-};
+const REACT_FORWARD_REF_TYPE = Symbol.for('react.forward_ref');
+const REACT_MEMO_TYPE = Symbol.for('react.memo');
 
-const REACT_STATICS = {
-  ...COMMON_STATICS,
-  contextType: true,
-  getDerivedStateFromError: true,
-  getDerivedStateFromProps: true,
-  type: true,
-};
+const KNOWN_STATICS_RE =
+  /^(\$\$(async|bound|id|typeof)|arguments|arity|calle[er]|defaultProps|displayName|length|name|propTypes|prototype)$/;
+const REACT_STATICS_RE = /^(contextType|getDerivedStateFrom(Error|Props)|type)$/;
 
-const KNOWN_STATICS = {
-  // React identity markers; hoisting from an RSC reference target makes
-  // the wrapper look like the reference and React skips its body (#5672).
-  $$async: true,
-  $$bound: true,
-  $$id: true,
-  $$typeof: true,
-  arguments: true,
-  arity: true,
-  callee: true,
-  caller: true,
-  length: true,
-  name: true,
-  prototype: true,
-};
-
-const FORWARD_REF_STATICS = {
-  ...COMMON_STATICS,
-  render: true,
-};
-
-const MEMO_STATICS = {
-  ...COMMON_STATICS,
-  compare: true,
-  type: true,
-};
-
-const TYPE_STATICS: Record<symbol, Record<string, boolean>> = {
-  [Symbol.for('react.forward_ref')]: FORWARD_REF_STATICS,
-  [Symbol.for('react.memo')]: MEMO_STATICS,
-};
+type CommonStatics = 'defaultProps' | 'displayName' | 'propTypes';
+type ReactStatics =
+  | CommonStatics
+  | 'contextType'
+  | 'getDerivedStateFromError'
+  | 'getDerivedStateFromProps'
+  | 'type';
+type KnownStatics =
+  | '$$async'
+  | '$$bound'
+  | '$$id'
+  | '$$typeof'
+  | 'arguments'
+  | 'arity'
+  | 'callee'
+  | 'caller'
+  | 'length'
+  | 'name'
+  | 'prototype';
+type ForwardRefStatics = CommonStatics | 'render';
+type MemoStatics = CommonStatics | 'compare' | 'type';
 
 type OmniComponent = AnyComponent;
 
-function getStatics(component: OmniComponent) {
-  return '$$typeof' in component ? TYPE_STATICS[component.$$typeof] : REACT_STATICS;
+function isComponentStatic(component: OmniComponent, key: string): boolean {
+  const type = (component as { $$typeof?: symbol }).$$typeof;
+  return !type
+    ? REACT_STATICS_RE.test(key)
+    : type === REACT_FORWARD_REF_TYPE
+      ? key === 'render'
+      : type === REACT_MEMO_TYPE && (key === 'compare' || key === 'type');
 }
 
 type ExcludeList = {
@@ -67,11 +50,11 @@ export type NonReactStatics<S extends OmniComponent, C extends ExcludeList = {}>
     keyof S,
     // biome-ignore lint/suspicious/noExplicitAny: public through `withTheme`'s return type; `MemoExoticComponent<ComponentType<never>>` fails with "Type 'ComponentType<never>' does not satisfy the constraint 'ComponentType<any>'"
     S extends React.MemoExoticComponent<any>
-      ? keyof typeof MEMO_STATICS | '$$typeof' | keyof C
+      ? MemoStatics | '$$typeof' | keyof C
       : // biome-ignore lint/suspicious/noExplicitAny: same probe as above for forwardRef components; `never` compiles but changes the emitted .d.ts of the public `NonReactStatics`
         S extends React.ForwardRefExoticComponent<any>
-        ? keyof typeof FORWARD_REF_STATICS | '$$typeof' | keyof C
-        : keyof typeof REACT_STATICS | keyof typeof KNOWN_STATICS | keyof C
+        ? ForwardRefStatics | '$$typeof' | keyof C
+        : ReactStatics | KnownStatics | keyof C
   >]: S[key];
 };
 
@@ -81,12 +64,6 @@ export default function hoistNonReactStatics<
   C extends ExcludeList = {},
 >(targetComponent: T, sourceComponent: S, excludelist?: C | undefined) {
   if (typeof sourceComponent !== 'string') {
-    // don't hoist over string (html) components
-
-    // React 19 ref-as-prop means styled components are plain functions;
-    // `getPrototypeOf(fn)` returns Function.prototype, which has no statics
-    // worth hoisting (`length`/`name`/`apply`/`bind`/…). Skipping it avoids
-    // an extra pass through KNOWN_STATICS per styled-component creation.
     const inheritedComponent = Object.getPrototypeOf(sourceComponent);
     if (
       inheritedComponent &&
@@ -98,26 +75,26 @@ export default function hoistNonReactStatics<
 
     const keys = Reflect.ownKeys(sourceComponent);
 
-    const targetStatics = getStatics(targetComponent);
-    const sourceStatics = getStatics(sourceComponent);
-
     for (let i = 0; i < keys.length; ++i) {
       const key = keys[i];
       if (
-        !(key in KNOWN_STATICS) &&
-        !(excludelist && typeof key === 'string' && excludelist[key]) &&
-        !(sourceStatics && key in sourceStatics) &&
-        !(targetStatics && key in targetStatics)
+        typeof key === 'string' &&
+        (excludelist?.[key] ||
+          key in Object.prototype ||
+          KNOWN_STATICS_RE.test(key) ||
+          isComponentStatic(sourceComponent, key) ||
+          isComponentStatic(targetComponent, key))
       ) {
-        const descriptor = Object.getOwnPropertyDescriptor(sourceComponent, key);
+        continue;
+      }
 
-        if (descriptor !== undefined) {
-          try {
-            // Avoid failures from read-only properties
-            Object.defineProperty(targetComponent, key, descriptor);
-          } catch (e) {
-            /* ignore */
-          }
+      const descriptor = Object.getOwnPropertyDescriptor(sourceComponent, key);
+
+      if (descriptor !== undefined) {
+        try {
+          Object.defineProperty(targetComponent, key, descriptor);
+        } catch {
+          /* ignore */
         }
       }
     }

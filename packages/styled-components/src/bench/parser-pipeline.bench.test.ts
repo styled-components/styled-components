@@ -4,10 +4,11 @@
  * Run: pnpm --filter styled-components bench:web -- parser-pipeline
  */
 
-import { emitWeb } from '../parser/emit-web';
-import { parse } from '../parser/parser';
+import { compileWebFilled } from '../parser/compile';
+import { parseSource } from '../parser/source';
+import { emitWebCss } from '../parser/web-compile';
 import { normalize } from '../utils/compiler';
-import { bench as _bench } from './bench-utils';
+import { bench as _bench, COLORS, consume } from './bench-utils';
 
 const opts = { runs: 7, precision: 2, nameWidth: 50 };
 const bench = (name: string, iterations: number, fn: (i: number) => void) =>
@@ -195,57 +196,82 @@ font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'He
 animation: slide 0.3s ease-out, fade 0.5s linear, bounce 0.8s cubic-bezier(0.2, 0, 0, 1);
 `;
 
+const DYNAMIC_TOKEN_STRINGS = ['display: flex; color: ', '; font-size: 14px; padding: 8px 16px;'];
+const DYNAMIC_TOKEN_INTERPS: unknown[] = ['var(--sc-color, #333)'];
+const DYNAMIC_TOKEN_SOURCE = parseSource(DYNAMIC_TOKEN_STRINGS, DYNAMIC_TOKEN_INTERPS);
+const DYNAMIC_TOKEN_FILLED = ['var(--sc-color, #333)'];
+
+const DYNAMIC_FN_STRINGS = ['display: flex; color: ', '; font-size: 14px; padding: 8px 16px;'];
+const DYNAMIC_FN_INTERPS: unknown[] = [(p: { $color: string }) => p.$color];
+const DYNAMIC_FN_SOURCE = parseSource(DYNAMIC_FN_STRINGS, DYNAMIC_FN_INTERPS);
+const DYNAMIC_FN_FILLED_POOL = COLORS.map(c => [c]);
+
+const LARGE_COLOR_IDX = CSS_LARGE.indexOf('#1a1a1a');
+const DYNAMIC_LARGE_STRINGS = [
+  CSS_LARGE.slice(0, LARGE_COLOR_IDX),
+  CSS_LARGE.slice(LARGE_COLOR_IDX + '#1a1a1a'.length),
+];
+const DYNAMIC_LARGE_INTERPS: unknown[] = [(p: { $color: string }) => p.$color];
+const DYNAMIC_LARGE_SOURCE = parseSource(DYNAMIC_LARGE_STRINGS, DYNAMIC_LARGE_INTERPS);
+
 function parserFull(css: string): string[] {
-  return emitWeb(parse(normalize(css)), '.a');
+  return emitWebCss(normalize(css), '.a');
+}
+
+function parserDynamic(
+  source: ReturnType<typeof parseSource>,
+  filled: ReadonlyArray<string>
+): string[] {
+  return compileWebFilled(source, filled, '.a');
 }
 
 describe('parser pipeline (parse + emit)', () => {
   it('parses + emits CSS_TINY', () => {
     console.log('\n--- CSS_TINY ---');
     bench('parser AST path', 50000, () => {
-      parserFull(CSS_TINY);
+      consume(parserFull(CSS_TINY));
     });
   });
 
   it('parses + emits CSS_SMALL', () => {
     console.log('\n--- CSS_SMALL ---');
     bench('parser AST path', 30000, () => {
-      parserFull(CSS_SMALL);
+      consume(parserFull(CSS_SMALL));
     });
   });
 
   it('parses + emits CSS_MEDIUM', () => {
     console.log('\n--- CSS_MEDIUM ---');
     bench('parser AST path', 10000, () => {
-      parserFull(CSS_MEDIUM);
+      consume(parserFull(CSS_MEDIUM));
     });
   });
 
   it('parses + emits CSS_MEDIA_NESTED', () => {
     console.log('\n--- CSS_MEDIA_NESTED ---');
     bench('parser AST path', 10000, () => {
-      parserFull(CSS_MEDIA_NESTED);
+      consume(parserFull(CSS_MEDIA_NESTED));
     });
   });
 
   it('parses + emits CSS_KEYFRAMES', () => {
     console.log('\n--- CSS_KEYFRAMES ---');
     bench('parser AST path', 10000, () => {
-      parserFull(CSS_KEYFRAMES);
+      consume(parserFull(CSS_KEYFRAMES));
     });
   });
 
   it('parses + emits CSS_LARGE', () => {
     console.log(`\n--- CSS_LARGE (${CSS_LARGE.length}B, real-world component) ---`);
     bench('parser AST path', 2000, () => {
-      parserFull(CSS_LARGE);
+      consume(parserFull(CSS_LARGE));
     });
   });
 
   it('parses + emits CSS_HUGE', () => {
     console.log(`\n--- CSS_HUGE (${CSS_HUGE.length}B, library-scale bundle) ---`);
     bench('parser AST path', 500, () => {
-      parserFull(CSS_HUGE);
+      consume(parserFull(CSS_HUGE));
     });
   });
 
@@ -254,7 +280,27 @@ describe('parser pipeline (parse + emit)', () => {
       `\n--- CSS_COMMA_HEAVY (${CSS_COMMA_HEAVY.length}B, stresses comma normalization) ---`
     );
     bench('parser AST path', 10000, () => {
-      parserFull(CSS_COMMA_HEAVY);
+      consume(parserFull(CSS_COMMA_HEAVY));
+    });
+  });
+
+  it('fills + emits dynamic templates', () => {
+    console.log('\n--- Dynamic (compileWebFilled) ---');
+    bench('dynamic token var(--sc-color, #333)', 20000, () => {
+      consume(parserDynamic(DYNAMIC_TOKEN_SOURCE, DYNAMIC_TOKEN_FILLED));
+    });
+    bench('dynamic interpolation p => p.$color', 20000, i => {
+      consume(
+        parserDynamic(DYNAMIC_FN_SOURCE, DYNAMIC_FN_FILLED_POOL[i % DYNAMIC_FN_FILLED_POOL.length])
+      );
+    });
+    bench('dynamic CSS_LARGE + p => p.$color (cold miss)', 2000, i => {
+      consume(
+        parserDynamic(
+          DYNAMIC_LARGE_SOURCE,
+          DYNAMIC_FN_FILLED_POOL[i % DYNAMIC_FN_FILLED_POOL.length]
+        )
+      );
     });
   });
 
@@ -270,6 +316,15 @@ describe('parser pipeline (parse + emit)', () => {
       CSS_COMMA_HEAVY,
     ]) {
       const out = parserFull(css);
+      expect(out.length).toBeGreaterThan(0);
+      expect(out.every(r => r.length > 0)).toBe(true);
+    }
+
+    for (const out of [
+      parserDynamic(DYNAMIC_TOKEN_SOURCE, DYNAMIC_TOKEN_FILLED),
+      parserDynamic(DYNAMIC_FN_SOURCE, DYNAMIC_FN_FILLED_POOL[0]),
+      parserDynamic(DYNAMIC_LARGE_SOURCE, DYNAMIC_FN_FILLED_POOL[0]),
+    ]) {
       expect(out.length).toBeGreaterThan(0);
       expect(out.every(r => r.length > 0)).toBe(true);
     }

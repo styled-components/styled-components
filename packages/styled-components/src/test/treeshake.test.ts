@@ -423,18 +423,15 @@ describe('native subpath platform-extension entries', () => {
   });
 
   it('the .web.js and .js entries are the rn-web bridge', () => {
-    // A web-side fallback must never land on the Hermes engine; both carry the
-    // styleq `$$css` escape hatch and drop the native Animated bridge.
+    // A web-side fallback must never land on the Hermes engine; `.web.js` carries
+    // the styleq `$$css` escape hatch and drops the native Animated bridge, and
+    // `.js` is a 1-line CJS shim re-exporting `.web.js`.
     const webJS = readNative('styled-components.web.js');
     const fallbackJS = readNative('styled-components.js');
     expect(webJS).toContain('$$css');
-    expect(fallbackJS).toContain('$$css');
     expect(webJS).not.toContain('createAnimatedComponent');
-    expect(fallbackJS).not.toContain('createAnimatedComponent');
-    // `.js` is the extensionless-main fallback: the same bridge bundle, differing
-    // only in its trailing sourceMappingURL comment.
-    const stripSourceMap = (s: string) => s.replace(/\/\/# sourceMappingURL=\S+/g, '');
-    expect(stripSourceMap(fallbackJS)).toBe(stripSourceMap(webJS));
+    expect(fallbackJS).toBe("module.exports = require('./styled-components.web.js');\n");
+    expect(fs.existsSync(path.join(nativeDistDir, 'styled-components.js.map'))).toBe(false);
   });
 
   it('every native subpath package.json resolves main/module/types to real files', () => {
@@ -547,7 +544,7 @@ describe('plugins tree-shaking', () => {
     });
 
     expect(bundle).not.toContain('prefixPlugin');
-    expect(bundle).not.toContain('::-webkit-input-placeholder');
+    expect(bundle).not.toContain(':-moz-read-only');
     expect(bundle).not.toContain('backdrop-filter');
 
     // Sanity: core styled-components code IS present
@@ -558,7 +555,7 @@ describe('plugins tree-shaking', () => {
 describe('per-plugin DCE from plugins subpath', () => {
   // Unique needles that survive minification. Exercise the hooks so terser
   // cannot constant-fold `.name` and drop the plugin body.
-  const PREFIX_NEEDLE = '::-webkit-input-placeholder';
+  const PREFIX_NEEDLE = ':-moz-read-only';
   const PREFIX_NEEDLE_B = 'backdrop-filter';
   const RTL_NEEDLE = 'border-top-left-radius';
 
@@ -584,7 +581,7 @@ describe('per-plugin DCE from plugins subpath', () => {
     const bundle = await webpackBundle(
       [
         `import { prefixPlugin } from '${distDir}/plugins.esm.js';`,
-        `console.log(prefixPlugin.name, prefixPlugin.decl && prefixPlugin.decl('backdrop-filter','blur(1px)'), prefixPlugin.rw && prefixPlugin.rw('a::placeholder'));`,
+        `console.log(prefixPlugin.name, prefixPlugin.decl && prefixPlugin.decl('backdrop-filter','blur(1px)'), prefixPlugin.rw && prefixPlugin.rw('a:read-only'));`,
       ].join('\n')
     );
     expect(bundle).toContain(PREFIX_NEEDLE);
@@ -670,17 +667,18 @@ describe('sheet streaming and reconstruction tree-shaking', () => {
     return sources;
   };
 
-  it('drops serverOrder.ts, reconstructSheet.ts, ScStyle.ts, and ServerStyleSheet.tsx from a default consumer bundle', async () => {
+  it('drops Tag.ts, serverOrder.ts, reconstructSheet.ts, ScStyle.ts, and ServerStyleSheet.tsx from a default consumer bundle', async () => {
     const sources = await mappedSources();
 
     expect(sources.has('src/sheet/Order.ts')).toBe(true);
+    expect(sources.has('src/sheet/Tag.ts')).toBe(false);
     expect(sources.has('src/sheet/serverOrder.ts')).toBe(false);
     expect(sources.has('src/sheet/reconstructSheet.ts')).toBe(false);
     expect(sources.has('src/models/ScStyle.ts')).toBe(false);
     expect(sources.has('src/models/ServerStyleSheet.tsx')).toBe(false);
   }, 30000);
 
-  it('retains serverOrder.ts, reconstructSheet.ts, and ServerStyleSheet.tsx when ServerStyleSheet and StyleSheetManager are imported', async () => {
+  it('drops serverOrder.ts and retains reconstructSheet.ts and ServerStyleSheet.tsx when ServerStyleSheet and StyleSheetManager are imported', async () => {
     const sources = await mappedSources(
       [
         `import React from 'react';`,
@@ -690,7 +688,7 @@ describe('sheet streaming and reconstruction tree-shaking', () => {
       ].join('\n')
     );
 
-    expect(sources.has('src/sheet/serverOrder.ts')).toBe(true);
+    expect(sources.has('src/sheet/serverOrder.ts')).toBe(false);
     expect(sources.has('src/sheet/reconstructSheet.ts')).toBe(true);
     expect(sources.has('src/models/ServerStyleSheet.tsx')).toBe(true);
   }, 30000);
@@ -732,7 +730,7 @@ describe('built bundles reach only declared packages', () => {
     'styled-components.esm.js',
   ]);
   const bareSpecifier =
-    /\brequire\(["']([^"'./][^"']*)["']\)|(?:^|;)(?:import|export)\b[^;]*?\bfrom\s*["']([^"'./][^"']*)["']|(?:^|;)import\s*["']([^"'./][^"']*)["']/gm;
+    /\brequire\(["']([^"'./][^"']*)["']\)|(?:^|[;}])(?:import|export)\b[^;]*?\bfrom\s*["']([^"'./][^"']*)["']|(?:^|[;}])import\s*["']([^"'./][^"']*)["']/gm;
   const packageName = (id: string) =>
     id
       .replace(/^node:/, '')
@@ -749,7 +747,7 @@ describe('built bundles reach only declared packages', () => {
     'server-styles.esm.js': [ownName],
     'styled-components.cjs.js': ['react', ownName],
     'styled-components.esm.js': ['react', ownName],
-    'native/styled-components.js': ['react', 'react-native', 'react-native-web'],
+    'native/styled-components.js': [],
     'native/styled-components.native.esm.js': ['react', 'react-native'],
     'native/styled-components.native.js': ['react', 'react-native'],
     'native/styled-components.native.reanimated.cjs.js': ['react', 'react-native-reanimated'],
@@ -800,8 +798,8 @@ describe('bundle size', () => {
     // the automatic `view-transition-class` and chain-wide `container-name`, a namespace
     // joined onto root-anchored selectors, `keyframes` reading fragments and style objects the
     // way a styled template does, and the sheet's cascade order (wrappers after what they wrap,
-    // tiers, contested pairs).
-    expect(sizeKB).toBeLessThan(20.3);
+    // tiers, cycle refusal).
+    expect(sizeKB).toBeLessThan(17.9);
   });
   it('production bundle size with real bundler tree-shaking', async () => {
     const zlib = require('zlib');
@@ -819,6 +817,8 @@ describe('bundle size', () => {
     // since minified identifiers disappear whether retained or dropped).
     expect(bundle).not.toContain('WithTheme');
     expect(bundle).not.toContain('isStyledComponent');
+    // Sheet serialization (`outputSheet`) is gated to `__SERVER__ || __DEV__` and dropped from prod browser bundles.
+    expect(bundle).not.toContain('{content:"');
     // Plugins live on the `styled-components/plugins` subpath;no plugin
     // module code should leak into a main-entry import.
     expect(bundle).not.toContain('border-top-left-radius');
@@ -834,17 +834,17 @@ describe('bundle size', () => {
     // the probe reads a bundle it can actually match against.
     expect(bundle).toContain('sc-');
 
-    // The in-house parser (Source, AST-direct emit, fragment splicing,
+    // The in-house parser (Source, zero-AST push-grammar emit, fragment splicing,
     // interpolation-sentinel gating) is reachable from any styled call, so it
     // dominates what survives here and cannot shake away. The ceiling includes
     // the global-style instance registry shared across colliding ids.
-    // v6.4.1 for this same entry is 11.44kB gzip. Holds the security fix that keeps
+    // v6.7.0 for this same entry is 11.67kB gzip. Holds the security fix that keeps
     // malformed CSS inside its statement, `createGlobalStyle` interpolations in render,
     // at-rules whose bodies are declaration blocks (`@view-transition`, `@page` margin boxes),
     // the automatic `view-transition-class` and chain-wide `container-name`, `keyframes`
     // reading fragments and style objects the way a styled template does, and the sheet's
     // cascade order, which every client sheet runs.
-    expect(sizeKB).toBeLessThan(17.8);
+    expect(sizeKB).toBeLessThan(15.75);
   }, 30000);
 });
 

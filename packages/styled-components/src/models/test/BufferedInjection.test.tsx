@@ -4,7 +4,9 @@ import { act, render } from '@testing-library/react';
 import keyframes from '../../constructors/keyframes';
 import { resetStyled, getCSS } from '../../test/utils';
 import StyleSheet from '../../sheet/Sheet';
+import createCompiler, { mainCompiler } from '../../utils/compiler';
 import ServerStyleSheet from '../ServerStyleSheet';
+import { StyleSheetManager, useStyleSheetContext } from '../StyleSheetManager';
 
 let styled: ReturnType<typeof resetStyled>;
 
@@ -158,23 +160,30 @@ describe('buffered style injection (useInsertionEffect)', () => {
     }
   });
 
-  it('claims a shared class only once among same-class siblings', () => {
+  it('compiles a shared class only once among same-class siblings via tupleCache', () => {
     const Box = styled.div`
       color: rgb(6, 6, 6);
     `;
-    const claimSpy = jest.spyOn(StyleSheet.prototype, 'claimNameForId');
+    const DynBox = styled.div<{ $c: string }>`
+      @media screen {
+        color: ${p => p.$c};
+      }
+    `;
+    const emitSpy = jest.spyOn(mainCompiler, 'emit');
     try {
       render(
         <React.Fragment>
           <Box />
           <Box />
           <Box />
+          <DynBox $c="rgb(6, 6, 6)" />
+          <DynBox $c="rgb(6, 6, 6)" />
+          <DynBox $c="rgb(6, 6, 6)" />
         </React.Fragment>
       );
-      expect(claimSpy.mock.results.filter(r => r.value === true)).toHaveLength(1);
-      expect(claimSpy.mock.results.filter(r => r.value === false)).toHaveLength(2);
+      expect(emitSpy).toHaveBeenCalledTimes(2);
     } finally {
-      claimSpy.mockRestore();
+      emitSpy.mockRestore();
     }
   });
 
@@ -307,8 +316,8 @@ describe('buffered style injection (useInsertionEffect)', () => {
 
   it('writes base rules when a discarded claimer held the base of an inheritance chain', () => {
     // Base wins the claim inside a throwing boundary; the extension outside
-    // commits. inject walks every level, so the extension's StyleInjector
-    // writes the base bytes it carried as a follower.
+    // commits. inject walks every level, so the extension's insertion effect
+    // writes the base rules it carried as a follower.
     class Boundary extends React.Component<{ children: React.ReactNode }, { failed: boolean }> {
       state = { failed: false };
       static getDerivedStateFromError() {
@@ -412,6 +421,164 @@ describe('buffered style injection (useInsertionEffect)', () => {
     } finally {
       warnSpy.mockRestore();
       resetWarnOnce();
+    }
+  });
+
+  it('returns the cached GeneratedStyle by reference for warm static chains across sheets and re-injects after resets', () => {
+    const Base = styled.div`
+      display: flex;
+    `;
+    const Box = styled(Base)`
+      color: rgb(31, 32, 33);
+    `;
+    const sheet = new StyleSheet({ isServer: true });
+    const first = Box.webStyle.generate({ theme: {} }, sheet, mainCompiler);
+    Box.webStyle.inject(sheet, first);
+    const second = Box.webStyle.generate({ theme: {} }, sheet, mainCompiler);
+    expect(second).toBe(first);
+
+    // clearRules() clears both tag and names; cached GeneratedStyle still carries compiled rules for re-injection
+    sheet.clearRules(Box.webStyle.componentId);
+    const afterClearRules = Box.webStyle.generate({ theme: {} }, sheet, mainCompiler);
+    expect(afterClearRules).toBe(first);
+    Box.webStyle.inject(sheet, afterClearRules);
+    expect(sheet.toString()).toContain('rgb(31, 32, 33)');
+
+    // Replacing sheet.names (jest-styled-components pattern) -> cached result still re-injects
+    sheet.clearTag();
+    sheet.names = new Map();
+    const afterNamesReset = Box.webStyle.generate({ theme: {} }, sheet, mainCompiler);
+    expect(afterNamesReset).toBe(first);
+    Box.webStyle.inject(sheet, afterNamesReset);
+    expect(sheet.toString()).toContain('rgb(31, 32, 33)');
+    expect(afterNamesReset.levels[1].rules).toEqual([
+      `.${afterNamesReset.levels[1].name}{color:rgb(31, 32, 33);}`,
+    ]);
+
+    // Fresh SSR sheet with same compiler reuses staticResult directly
+    const freshSheet = new StyleSheet({ isServer: true });
+    const onFreshSheet = Box.webStyle.generate({ theme: {} }, freshSheet, mainCompiler);
+    expect(onFreshSheet).toBe(first);
+    Box.webStyle.inject(freshSheet, onFreshSheet);
+    expect(freshSheet.toString()).toContain('rgb(31, 32, 33)');
+
+    // Different compiler -> invalidates cached result
+    const nsCompiler = createCompiler({ options: { namespace: '#app' } });
+    const withNs = Box.webStyle.generate({ theme: {} }, sheet, nsCompiler);
+    expect(withNs).not.toBe(first);
+    expect(withNs.className).not.toBe(first.className);
+  });
+
+  it('emits AUTO_PROPS, self-reference combinators, and namespaces through compiler.emit', () => {
+    const ContainerBox = styled.div<{ $t: string }>`
+      container-type: ${p => p.$t};
+    `;
+    const SelfRefBox = styled.div<{ $c: string }>`
+      & + & {
+        color: ${p => p.$c};
+      }
+    `;
+    const sheet = new StyleSheet({ isServer: true });
+    const containerGen = ContainerBox.webStyle.generate(
+      { $t: 'inline-size', theme: {} },
+      sheet,
+      mainCompiler
+    );
+    expect(containerGen.levels[0].rules[0]).toContain(
+      `container-name:${ContainerBox.webStyle.ids};`
+    );
+
+    const selfRefGen = SelfRefBox.webStyle.generate({ $c: 'red', theme: {} }, sheet, mainCompiler);
+    expect(selfRefGen.levels[0].rules).toEqual([
+      `.${SelfRefBox.webStyle.componentId} + .${SelfRefBox.webStyle.componentId}{color:red;}`,
+    ]);
+
+    const Simple = styled.div<{ $c: string }>`
+      color: ${p => p.$c};
+    `;
+    const nsCompiler = createCompiler({ options: { namespace: '#root' } });
+    const nsGen = Simple.webStyle.generate({ $c: 'green', theme: {} }, sheet, nsCompiler);
+    expect(nsGen.levels[0].rules).toEqual([`#root .${nsGen.className}{color:green;}`]);
+  });
+
+  it('reuses compiled rules across fresh ServerStyleSheets via tupleCache', () => {
+    const Box = styled.div<{ $c: string }>`
+      @media screen {
+        color: ${p => p.$c};
+      }
+    `;
+    const emitSpy = jest.spyOn(mainCompiler, 'emit');
+    try {
+      const sheet1 = new ServerStyleSheet();
+      const sheet2 = new ServerStyleSheet();
+      try {
+        renderToString(sheet1.collectStyles(<Box $c="navy" />));
+        renderToString(sheet2.collectStyles(<Box $c="navy" />));
+        expect(sheet1.getStyleTags()).toMatch(/color:\s*navy/);
+        expect(sheet2.getStyleTags()).toMatch(/color:\s*navy/);
+        expect(emitSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        sheet1.seal();
+        sheet2.seal();
+      }
+    } finally {
+      emitSpy.mockRestore();
+    }
+  });
+
+  it('reuses one Compiler across repeated StyleSheetManagers with identical namespace and plugins', () => {
+    const compilers: unknown[] = [];
+    const Probe = () => {
+      compilers.push(useStyleSheetContext().compiler);
+      return null;
+    };
+
+    const sheet1 = new ServerStyleSheet();
+    const sheet2 = new ServerStyleSheet();
+    try {
+      renderToString(
+        sheet1.collectStyles(
+          <StyleSheetManager namespace="#app">
+            <Probe />
+          </StyleSheetManager>
+        )
+      );
+      renderToString(
+        sheet2.collectStyles(
+          <StyleSheetManager namespace="#app">
+            <Probe />
+          </StyleSheetManager>
+        )
+      );
+    } finally {
+      sheet1.seal();
+      sheet2.seal();
+    }
+
+    expect(compilers).toHaveLength(2);
+    expect(compilers[1]).toBe(compilers[0]);
+  });
+
+  it('hits tupleCache when a static component alternates across two compilers', () => {
+    const Box = styled.div`
+      color: rgb(31, 32, 33);
+    `;
+    const sheet = new StyleSheet({ isServer: true });
+    const nsCompiler = createCompiler({ options: { namespace: '#app' } });
+    const mainEmitSpy = jest.spyOn(mainCompiler, 'emit');
+    const nsEmitSpy = jest.spyOn(nsCompiler, 'emit');
+
+    try {
+      for (let i = 0; i < 4; i++) {
+        Box.webStyle.generate({ theme: {} }, sheet, mainCompiler);
+        Box.webStyle.generate({ theme: {} }, sheet, nsCompiler);
+      }
+
+      expect(nsEmitSpy).toHaveBeenCalledTimes(1);
+      expect(mainEmitSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      mainEmitSpy.mockRestore();
+      nsEmitSpy.mockRestore();
     }
   });
 });

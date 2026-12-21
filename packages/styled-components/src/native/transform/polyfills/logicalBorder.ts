@@ -1,5 +1,6 @@
 import { Dict } from '../../../types';
 import { warnOnce } from '../dev';
+import { CSS_LINE_STYLES, RN_OUTLINE_STYLES, WEB_ONLY_OUTLINE_STYLES } from '../handlers/border';
 import { register } from '../shorthands';
 import {
   colorTokenToRnStyleValue,
@@ -23,19 +24,6 @@ import { TokenStream } from '../tokenStream';
  * RN 0.85 has no per-edge `borderStyle`; the whole-element `borderStyle`
  * is the only surface. Style longhands warn and drop.
  */
-
-const CSS_LINE_STYLES = new Set([
-  'none',
-  'hidden',
-  'dotted',
-  'dashed',
-  'solid',
-  'double',
-  'groove',
-  'ridge',
-  'inset',
-  'outset',
-]);
 
 interface EdgeMapping {
   width: string;
@@ -244,9 +232,6 @@ function modeSpanning(tokens: Token[], axis: 'inline' | 'block'): Dict<unknown> 
 }
 
 /* ─────────── outline-style: hidden targeted warn ─────────── */
-
-const RN_OUTLINE_STYLES = new Set(['solid', 'dotted', 'dashed']);
-const WEB_ONLY_OUTLINE_STYLES = new Set(['auto', 'double', 'groove', 'ridge', 'inset', 'outset']);
 
 function outlineStyleHandler(tokens: Token[]): Dict<unknown> | null {
   const stream = new TokenStream(withoutSlashes(tokens));

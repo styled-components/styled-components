@@ -51,12 +51,35 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
   return isObject(value) && 'then' in value && typeof value.then === 'function';
 }
 
-function create(type: unknown, props: object): unknown {
-  return Reflect.apply(React.createElement, React, [type, props]);
+interface ElementWithStore {
+  _store?: { validated?: unknown };
 }
 
-function clone(element: object, props: object): unknown {
-  return Reflect.apply(React.cloneElement, React, [element, props]);
+interface IterableLike {
+  [Symbol.asyncIterator]?: unknown;
+  [Symbol.iterator]?: unknown;
+}
+
+interface ReactTypeLike {
+  $$typeof?: symbol;
+  _init?: (payload: unknown) => unknown;
+  _payload?: unknown;
+  displayName?: unknown;
+  render?: (props: object, ref: unknown) => unknown;
+  type?: unknown;
+}
+
+interface ThenableLike {
+  status?: unknown;
+  value?: unknown;
+}
+
+function create(type: unknown, props: object): unknown {
+  return React.createElement(type as React.FunctionComponent<object>, props as React.Attributes);
+}
+
+function clone(element: React.ReactElement<object>, props: object): unknown {
+  return React.cloneElement(element, props as React.Attributes);
 }
 
 /**
@@ -69,10 +92,10 @@ const IS_DEV = __DEV__;
 function copyValidation(from: object, to: unknown): void {
   if (!IS_DEV || !isObject(to)) return;
 
-  const fromStore = Reflect.get(from, '_store');
-  const toStore = Reflect.get(to, '_store');
+  const fromStore = (from as ElementWithStore)._store;
+  const toStore = (to as ElementWithStore)._store;
   if (isObject(fromStore) && isObject(toStore)) {
-    Reflect.set(toStore, 'validated', Reflect.get(fromStore, 'validated'));
+    Reflect.set(toStore, 'validated', fromStore.validated);
   }
 }
 
@@ -80,7 +103,7 @@ function copyValidation(from: object, to: unknown): void {
 function isClientReference(type: unknown): boolean {
   if (typeof type !== 'function') return false;
 
-  const tag = Reflect.get(type, '$$typeof');
+  const tag = (type as ReactTypeLike).$$typeof;
 
   return tag === CLIENT_REFERENCE || tag === TEMPORARY_REFERENCE;
 }
@@ -90,7 +113,7 @@ function isServerComponentType(type: unknown): boolean {
   if (typeof type === 'function') return !isClientReference(type);
   if (!isObject(type)) return false;
 
-  const tag = Reflect.get(type, '$$typeof');
+  const tag = (type as ReactTypeLike).$$typeof;
 
   return tag === MEMO || tag === FORWARD_REF || tag === LAZY;
 }
@@ -98,17 +121,18 @@ function isServerComponentType(type: unknown): boolean {
 function nameOf(type: unknown): string {
   if (!isObject(type)) return 'Component';
   if (typeof type === 'function') {
-    const displayName = Reflect.get(type, 'displayName');
+    const { displayName } = type as ReactTypeLike;
 
     return (typeof displayName === 'string' && displayName) || type.name || 'Component';
   }
 
-  const tag = Reflect.get(type, '$$typeof');
-  if (tag === MEMO) return nameOf(Reflect.get(type, 'type'));
+  const typed = type as ReactTypeLike;
+  const tag = typed.$$typeof;
+  if (tag === MEMO) return nameOf(typed.type);
   if (tag === FORWARD_REF) {
-    const displayName = Reflect.get(type, 'displayName');
+    const { displayName } = typed;
 
-    return typeof displayName === 'string' ? displayName : nameOf(Reflect.get(type, 'render'));
+    return typeof displayName === 'string' ? displayName : nameOf(typed.render);
   }
 
   return 'Lazy';
@@ -122,17 +146,18 @@ function render(type: unknown, props: object): unknown {
   // A host string or a symbol type (Fragment) a lazy type resolved to renders as the element Flight would build.
   if (!isObject(type)) return create(type, props);
 
-  const tag = Reflect.get(type, '$$typeof');
-  if (tag === MEMO) return render(Reflect.get(type, 'type'), props);
+  const typed = type as ReactTypeLike;
+  const tag = typed.$$typeof;
+  if (tag === MEMO) return render(typed.type, props);
   if (tag === FORWARD_REF) {
-    const forwarded = Reflect.get(type, 'render');
+    const forwarded = typed.render;
 
     return typeof forwarded === 'function' ? forwarded(props, undefined) : null;
   }
   if (tag === LAZY) {
-    const init = Reflect.get(type, '_init');
+    const init = typed._init;
 
-    return typeof init === 'function' ? render(init(Reflect.get(type, '_payload')), props) : null;
+    return typeof init === 'function' ? render(init(typed._payload), props) : null;
   }
 
   return create(type, props);
@@ -207,7 +232,7 @@ function walkArray(original: unknown[], state: Walk): unknown {
 }
 
 /** Writes an own data field; assigning an own `__proto__` key (as `JSON.parse` makes) would set the copy's prototype instead. */
-function copyField(target: object, key: string, value: unknown): void {
+function copyField(target: Record<string, unknown>, key: string, value: unknown): void {
   if (key === '__proto__') {
     Object.defineProperty(target, key, {
       configurable: true,
@@ -216,20 +241,21 @@ function copyField(target: object, key: string, value: unknown): void {
       writable: true,
     });
   } else {
-    Reflect.set(target, key, value);
+    target[key] = value;
   }
 }
 
 /** Like `walkArray`: opened at the first object field; the clone exists from the first changed field, or from a cycle's back-edge. */
 function walkContainer(original: object, state: Walk) {
   const { memo } = state;
-  const keys = Object.keys(original);
+  const source = original as Record<string, unknown>;
+  const keys = Object.keys(source);
 
   let open = false;
-  let copy: object | undefined;
+  let copy: Record<string, unknown> | undefined;
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
-    const before = Reflect.get(original, key);
+    const before = source[key];
     if (!isObject(before)) {
       if (copy) copyField(copy, key, before);
       continue;
@@ -244,11 +270,15 @@ function walkContainer(original: object, state: Walk) {
       copyField(copy, key, after);
     } else if (after !== before) {
       const shell = memo.get(original);
-      const target: object =
-        shell === OPEN || !isObject(shell) ? Object.create(Object.getPrototypeOf(original)) : shell;
+      const target = (
+        shell === OPEN || !isObject(shell) ? Object.create(Object.getPrototypeOf(original)) : shell
+      ) as Record<string, unknown>;
       copy = target;
       memo.set(original, target);
-      for (let j = 0; j < i; j++) copyField(target, keys[j], Reflect.get(original, keys[j]));
+      for (let j = 0; j < i; j++) {
+        const prevKey = keys[j];
+        copyField(target, prevKey, source[prevKey]);
+      }
       copyField(target, key, after);
     }
   }
@@ -329,7 +359,7 @@ function walkInPlace(node: React.ReactElement<Record<string, unknown>>, state: W
 /** An iterable that is not an array and that Flight renders as children; a Map and binary data are data, not children. */
 function isChildIterable(node: object): node is Iterable<unknown> {
   return (
-    typeof Reflect.get(node, Symbol.iterator) === 'function' &&
+    typeof (node as IterableLike)[Symbol.iterator] === 'function' &&
     !Array.isArray(node) &&
     !(node instanceof Map) &&
     !ArrayBuffer.isView(node)
@@ -337,7 +367,7 @@ function isChildIterable(node: object): node is Iterable<unknown> {
 }
 
 function isAsyncIterable(node: object): node is AsyncIterable<unknown> {
-  return typeof Reflect.get(node, Symbol.asyncIterator) === 'function';
+  return typeof (node as IterableLike)[Symbol.asyncIterator] === 'function';
 }
 
 async function* walkAsync(source: AsyncIterable<unknown>, state: Walk) {
@@ -401,11 +431,12 @@ function walkIn(node: unknown, state: Walk): unknown {
   }
 
   if (isThenable(node)) {
-    const status = Reflect.get(node, 'status');
+    const thenable = node as ThenableLike;
+    const status = thenable.status;
     if (status === 'rejected') return node;
 
     if (status === 'fulfilled') {
-      const value = Reflect.get(node, 'value');
+      const value = thenable.value;
       const walked = walkIn(value, state);
       const result = walked === value ? node : fulfilledThenable(walked);
       memo.set(node, result);
@@ -421,12 +452,13 @@ function walkIn(node: unknown, state: Walk): unknown {
     return derived;
   }
 
-  if (Reflect.get(node, '$$typeof') === LAZY) {
-    const init = Reflect.get(node, '_init');
+  const lazyNode = node as ReactTypeLike;
+  if (lazyNode.$$typeof === LAZY) {
+    const init = lazyNode._init;
     const result = {
       $$typeof: LAZY,
       _init: (payload: unknown) => walkIn(typeof init === 'function' ? init(payload) : null, state),
-      _payload: Reflect.get(node, '_payload'),
+      _payload: lazyNode._payload,
     };
     memo.set(node, result);
 

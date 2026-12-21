@@ -18,10 +18,11 @@
  * that commits no DOM throws, so a row that did no work fails the file.
  *
  * Sections:
- *   - creation at scale: cost of styled() / attrs / extension factories
- *   - render at scale: mount/unmount, siblings, parent re-renders, attrs at 1K–10K children
- *   - 10K decomposition: isolate createElement vs reconcile vs SC render vs forwardRef baseline
+ *   - render at scale: mount/unmount, siblings, parent re-renders, attrs at 1K–10K children (warm, FIFO miss, unseen)
+ *   - 10K decomposition: isolate createElement vs reconcile vs SC render vs React memo+contexts baseline
+ *   - runtime hot path: direct webStyle.flush without React
  *   - arity-2 attrs render: a statically planned callback vs one that reads props
+ *   - creation at scale: cost of styled() / attrs / extension factories (kept last so GroupIDAllocator stays clean for render rows)
  *
  * A row reads slower the more benches ran before it in the same process, so
  * compare a row across trees only when both run the same copy of this file in
@@ -33,7 +34,24 @@ const { flushSync } = require('react-dom');
 const { createRoot } = require('react-dom/client');
 const styledMod = require('../../src');
 const styled = styledMod.default || styledMod;
-const { bench: _bench, COLORS } = require('./bench-utils');
+const { bench: _bench, COLORS, consume, scaleIterations } = require('./bench-utils');
+
+const COLORS_256 = Array.from({ length: 256 }, (_, i) => '#' + i.toString(16).padStart(6, '0'));
+let unseenColorSeq = 0x100000;
+const nextUnseenColor = () => '#' + (unseenColorSeq++).toString(16).padStart(6, '0');
+const noop = () => {};
+const NO_PENDING_DEPS = [0];
+
+/** Builds `size` distinct `TemplateStringsArray` objects so creation benches avoid reusing one callsite. */
+function makeTemplatePool(size, buildParts) {
+  const pool = new Array(size);
+  for (let i = 0; i < size; i++) {
+    const cooked = buildParts(i);
+    Object.defineProperty(cooked, 'raw', { value: cooked.slice() });
+    pool[i] = cooked;
+  }
+  return pool;
+}
 
 const webOpts = { runs: 3, nameWidth: 50 };
 const bench = (name, iterations, fn) => _bench(name, iterations, fn, webOpts);
@@ -55,13 +73,13 @@ const benchRender = (name, iterations, fn, { interpolates = false } = {}) => {
   const callsBefore = interpolationCalls;
 
   try {
-    bench(name, iterations, fn);
+    const median = bench(name, iterations, fn);
+    if (interpolates && interpolationCalls === callsBefore) {
+      throw new Error(`bench row "${name}" ran no interpolations; its renders did not execute`);
+    }
+    return median;
   } catch (cause) {
     throw new Error(`bench row "${name}" failed: ${cause.message}`, { cause });
-  }
-
-  if (interpolates && interpolationCalls === callsBefore) {
-    throw new Error(`bench row "${name}" ran no interpolations; its renders did not execute`);
   }
 };
 
@@ -94,42 +112,6 @@ const mountAndUnmount = element => {
 };
 
 describe('stress benchmarks', () => {
-  it('creation at scale', () => {
-    console.log('\n--- Creation (100K iterations, median of 3) ---');
-    // Reduced from 500K to avoid Map maximum size with 3 runs + warmup
-    bench('styled.div static', 100_000, () => {
-      r = styled.div`
-        color: red;
-        font-size: 14px;
-      `;
-    });
-    bench('styled.div with interpolation', 100_000, i => {
-      r = styled.div`
-        color: ${i % 2 ? 'red' : 'blue'};
-        font-size: 14px;
-      `;
-    });
-    bench('styled.div with attrs', 100_000, () => {
-      r = styled.div.attrs({ role: 'button' })`
-        color: red;
-      `;
-    });
-    bench('styled(Component) extension', 100_000, () => {
-      const Base = styled.div`
-        color: red;
-      `;
-      r = styled(Base)`
-        font-weight: bold;
-      `;
-    });
-    bench('3-level attrs chain', 100_000, () => {
-      r = styled.div
-        .attrs({ role: 'button' })
-        .attrs({ tabIndex: 0 })
-        .attrs({ 'aria-label': 'test' })`color: red;`;
-    });
-  });
-
   it('render at scale', () => {
     const Simple = styled.div`
       color: red;
@@ -321,7 +303,7 @@ describe('stress benchmarks', () => {
     );
     unmount(mounted);
 
-    console.log('\n--- Attrs overhead at scale (cycling colors, cache miss) ---');
+    console.log('\n--- Attrs overhead at scale (warm cache, 30 colors) ---');
     const NoAttrs = styled.div`
       color: ${counted(p => p.$color || 'red')};
     `;
@@ -338,19 +320,34 @@ describe('stress benchmarks', () => {
       color: ${counted(p => p.$color || 'red')};
     `;
 
-    function AttrsParent({ count, n, Comp }) {
+    function AttrsParent({ count, n, Comp, palette = COLORS }) {
       const children = [];
+      const len = palette.length;
       for (let i = 0; i < n; i++) {
         children.push(
           React.createElement(Comp, {
             key: i,
-            $color: COLORS[(i + count) % 30],
+            $color: palette[(i + count) % len],
           })
         );
       }
       return React.createElement('div', null, ...children);
     }
 
+    function UnseenAttrsParent({ n, Comp }) {
+      const children = [];
+      for (let i = 0; i < n; i++) {
+        children.push(
+          React.createElement(Comp, {
+            key: i,
+            $color: nextUnseenColor(),
+          })
+        );
+      }
+      return React.createElement('div', null, ...children);
+    }
+
+    let attrsRenderSeq = 0;
     for (const [label, Comp] of [
       ['no attrs', NoAttrs],
       ['static attrs', StaticAttrs],
@@ -359,10 +356,13 @@ describe('stress benchmarks', () => {
     ]) {
       mounted = mount(React.createElement(AttrsParent, { count: 0, n: 1000, Comp }));
       benchRender(
-        `1K children, ${label}, cycling colors`,
+        `1K, ${label}, warm cache (30 colors)`,
         100,
-        i => {
-          update(mounted, React.createElement(AttrsParent, { count: i, n: 1000, Comp }));
+        () => {
+          update(
+            mounted,
+            React.createElement(AttrsParent, { count: ++attrsRenderSeq, n: 1000, Comp })
+          );
         },
         { interpolates: true }
       );
@@ -375,10 +375,13 @@ describe('stress benchmarks', () => {
     ]) {
       mounted = mount(React.createElement(AttrsParent, { count: 0, n: 5000, Comp }));
       benchRender(
-        `5K children, ${label}, cycling colors`,
+        `5K, ${label}, warm cache (30 colors)`,
         20,
-        i => {
-          update(mounted, React.createElement(AttrsParent, { count: i, n: 5000, Comp }));
+        () => {
+          update(
+            mounted,
+            React.createElement(AttrsParent, { count: ++attrsRenderSeq, n: 5000, Comp })
+          );
         },
         { interpolates: true }
       );
@@ -387,10 +390,13 @@ describe('stress benchmarks', () => {
 
     mounted = mount(React.createElement(AttrsParent, { count: 0, n: 10000, Comp: NoAttrs }));
     benchRender(
-      '10K children, no attrs, cycling colors',
+      '10K, no attrs, warm cache (30 colors)',
       10,
-      i => {
-        update(mounted, React.createElement(AttrsParent, { count: i, n: 10000, Comp: NoAttrs }));
+      () => {
+        update(
+          mounted,
+          React.createElement(AttrsParent, { count: ++attrsRenderSeq, n: 10000, Comp: NoAttrs })
+        );
       },
       { interpolates: true }
     );
@@ -400,17 +406,64 @@ describe('stress benchmarks', () => {
       React.createElement(AttrsParent, { count: 0, n: 10000, Comp: ThreeLevelAttrs })
     );
     benchRender(
-      '10K children, 3-level attrs, cycling colors',
+      '10K, 3-level attrs, warm cache (30 colors)',
       10,
-      i => {
+      () => {
         update(
           mounted,
-          React.createElement(AttrsParent, { count: i, n: 10000, Comp: ThreeLevelAttrs })
+          React.createElement(AttrsParent, {
+            count: ++attrsRenderSeq,
+            n: 10000,
+            Comp: ThreeLevelAttrs,
+          })
         );
       },
       { interpolates: true }
     );
     unmount(mounted);
+
+    console.log('\n--- Attrs overhead at scale (cache miss) ---');
+    for (const [label, Comp] of [
+      ['no attrs', NoAttrs],
+      ['3-level attrs', ThreeLevelAttrs],
+    ]) {
+      mounted = mount(
+        React.createElement(AttrsParent, { count: 0, n: 1000, Comp, palette: COLORS_256 })
+      );
+      benchRender(
+        `1K, ${label}, 256 colors (FIFO miss, warm sheet)`,
+        20,
+        () => {
+          update(
+            mounted,
+            React.createElement(AttrsParent, {
+              count: ++attrsRenderSeq,
+              n: 1000,
+              Comp,
+              palette: COLORS_256,
+            })
+          );
+        },
+        { interpolates: true }
+      );
+      unmount(mounted);
+    }
+
+    for (const [label, Comp] of [
+      ['no attrs', NoAttrs],
+      ['3-level attrs', ThreeLevelAttrs],
+    ]) {
+      mounted = mount(React.createElement(UnseenAttrsParent, { n: 100, Comp }));
+      benchRender(
+        `100, ${label}, unseen colors (emit + insert)`,
+        10,
+        () => {
+          update(mounted, React.createElement(UnseenAttrsParent, { n: 100, Comp }));
+        },
+        { interpolates: true }
+      );
+      unmount(mounted);
+    }
 
     console.log('\n--- Deep nesting ---');
     benchRender('5-level nesting', 500, () => {
@@ -485,21 +538,26 @@ describe('stress benchmarks', () => {
     unmount(mounted);
   });
 
-  it('10K decomposition (cache-miss cycling colors)', () => {
+  it('10K decomposition (warm cache, 30 colors + cache misses)', () => {
     const N = 10_000;
     // Rendered rows are slow; the pure-JS rows take more iterations to read above timer noise.
     const ITERS = 10;
+    const MISS_ITERS = 5;
+    const UNSEEN_N = 200;
+    const UNSEEN_ITERS = 5;
     const JS_ITERS = 500;
 
-    console.log('\n--- 10K decomposition (cache-miss, cycling 30 colors) ---');
+    console.log('\n--- 10K decomposition (warm cache, 30 colors) ---');
 
     // 1. React.createElement cost alone (no rendering)
-    bench('createElement 10K elements', JS_ITERS, count => {
+    const tCreateElement = bench('createElement 10K elements', JS_ITERS, count => {
       for (let i = 0; i < N; i++) {
-        React.createElement('div', {
-          key: i,
-          style: { color: COLORS[(i + count) % 30] },
-        });
+        consume(
+          React.createElement('div', {
+            key: i,
+            style: { color: COLORS[(i + count) % 30] },
+          })
+        );
       }
     });
 
@@ -516,49 +574,92 @@ describe('stress benchmarks', () => {
       }
       return React.createElement('div', null, ...children);
     }
+    let decompSeq = 0;
     let mounted = mount(React.createElement(PlainParent, { count: 0 }));
-    bench('React reconcile 10K plain divs', ITERS, i => {
-      update(mounted, React.createElement(PlainParent, { count: i }));
+    const tPlain = bench('React reconcile 10K plain divs', ITERS, () => {
+      update(mounted, React.createElement(PlainParent, { count: ++decompSeq }));
     });
     unmount(mounted);
 
-    // 3. styled-components: full render (the number we're decomposing)
+    // 3. styled-components: full render (warm cache, 30 colors fits in tupleCache)
     const SCDiv = styled.div`
       color: ${counted(p => p.$color || 'red')};
     `;
-    function SCParent({ count }) {
+    function SCParent({ count, n = N, palette = COLORS }) {
       const children = [];
-      for (let i = 0; i < N; i++) {
+      const len = palette.length;
+      for (let i = 0; i < n; i++) {
         children.push(
           React.createElement(SCDiv, {
             key: i,
-            $color: COLORS[(i + count) % 30],
+            $color: palette[(i + count) % len],
           })
         );
       }
       return React.createElement('div', null, ...children);
     }
     mounted = mount(React.createElement(SCParent, { count: 0 }));
-    benchRender(
-      'SC full render 10K cycling',
+    const tSCWarm = benchRender(
+      'SC full render 10K (warm cache, 30 colors)',
       ITERS,
-      i => {
-        update(mounted, React.createElement(SCParent, { count: i }));
+      () => {
+        update(mounted, React.createElement(SCParent, { count: ++decompSeq }));
       },
       { interpolates: true }
     );
     unmount(mounted);
 
-    // 4. Isolate SC overhead: styled(ForwardRef) wrapper that does nothing
-    // (measures React.forwardRef + hook overhead without style computation)
-    const NoopStyled = React.forwardRef(function NoopStyled(props, ref) {
-      React.useContext(styledMod.ThemeContext || React.createContext({}));
+    // 3b. tupleCache FIFO miss (256 colors, warm sheet)
+    mounted = mount(React.createElement(SCParent, { count: 0, palette: COLORS_256 }));
+    benchRender(
+      'SC full render 10K (256 colors, FIFO miss)',
+      MISS_ITERS,
+      () => {
+        update(mounted, React.createElement(SCParent, { count: ++decompSeq, palette: COLORS_256 }));
+      },
+      { interpolates: true }
+    );
+    unmount(mounted);
+
+    // 3c. Truly unseen colors (compiler.emit + sheet.insertRules)
+    function SCUnseenParent({ n }) {
+      const children = [];
+      for (let i = 0; i < n; i++) {
+        children.push(
+          React.createElement(SCDiv, {
+            key: i,
+            $color: nextUnseenColor(),
+          })
+        );
+      }
+      return React.createElement('div', null, ...children);
+    }
+    mounted = mount(React.createElement(SCUnseenParent, { n: UNSEEN_N }));
+    benchRender(
+      'SC full render 200 (unseen colors, emit+insert)',
+      UNSEEN_ITERS,
+      () => {
+        update(mounted, React.createElement(SCUnseenParent, { n: UNSEEN_N }));
+      },
+      { interpolates: true }
+    );
+    unmount(mounted);
+
+    // 4. Isolate SC overhead: React.memo wrapper mirroring v7 (no style computation)
+    const ThemeContext = styledMod.ThemeContext;
+    const StyleSheetContext = styledMod.StyleSheetContext;
+    const NoopStyled = React.memo(function NoopStyled(props) {
+      React.useContext(ThemeContext);
+      React.useContext(StyleSheetContext);
       React.useRef(null);
+      React.useInsertionEffect(noop, NO_PENDING_DEPS);
       const out = {};
       for (const key in props) {
-        if (key[0] !== '$' && key !== 'as' && key !== 'theme') out[key] = props[key];
+        if (key[0] !== '$' && key !== 'as' && key !== 'theme' && key !== 'ref') {
+          out[key] = props[key];
+        }
       }
-      if (ref) out.ref = ref;
+      if (props.ref) out.ref = props.ref;
       out.className = 'sc-noop sc-abc';
       return React.createElement('div', out);
     });
@@ -575,31 +676,31 @@ describe('stress benchmarks', () => {
       return React.createElement('div', null, ...children);
     }
     mounted = mount(React.createElement(NoopParent, { count: 0 }));
-    bench('React forwardRef+hooks 10K (no style)', ITERS, i => {
-      update(mounted, React.createElement(NoopParent, { count: i }));
+    const tNoop = bench('React memo+contexts 10K (no style)', ITERS, () => {
+      update(mounted, React.createElement(NoopParent, { count: ++decompSeq }));
     });
     unmount(mounted);
 
     // 5. Just the interpolation function calls (the irreducible minimum)
     const interpolationFn = p => p.$color || 'red';
-    bench('interpolation fn 10K calls', JS_ITERS, count => {
+    const tInterp = bench('interpolation fn 10K calls', JS_ITERS, count => {
       for (let i = 0; i < N; i++) {
-        interpolationFn({ $color: COLORS[(i + count) % 30] });
+        consume(interpolationFn({ $color: COLORS[(i + count) % 30] }));
       }
     });
 
     // 6. resolveContext equivalent: object spread + theme
-    bench('object spread (props+theme) 10K', JS_ITERS, count => {
+    const tCtxSpread = bench('object spread (props+theme) 10K', JS_ITERS, count => {
       for (let i = 0; i < N; i++) {
         const props = { $color: COLORS[(i + count) % 30] };
         const ctx = { ...props, className: undefined, theme: {} };
-        r = ctx;
+        consume(ctx);
       }
     });
 
     // 7. buildPropsForElement equivalent: iterate+filter context keys
     const sampleCtx = { $color: 'red', theme: {}, className: undefined };
-    bench('props filtering 10K iterations', JS_ITERS, () => {
+    const tPropsFilter = bench('props filtering 10K iterations', JS_ITERS, () => {
       for (let i = 0; i < N; i++) {
         const out = {};
         for (const key in sampleCtx) {
@@ -607,14 +708,33 @@ describe('stress benchmarks', () => {
           if (key[0] === '$' || key === 'as' || key === 'theme') continue;
           out[key] = sampleCtx[key];
         }
-        r = out;
+        consume(out);
       }
     });
 
-    console.log('\n  Budget breakdown (subtract bottom-up to find where time goes):');
-    console.log('  SC total - forwardRef baseline = SC style overhead');
-    console.log('  forwardRef baseline - plain divs = React component wrapper cost');
-    console.log('  plain divs - createElement = React reconciliation cost');
+    const renderIters = scaleIterations(ITERS);
+    const jsIters = scaleIterations(JS_ITERS);
+    const createElementPerIter = tCreateElement / jsIters;
+    const plainPerIter = tPlain / renderIters;
+    const scWarmPerIter = tSCWarm / renderIters;
+    const noopPerIter = tNoop / renderIters;
+    const interpPerIter = tInterp / jsIters;
+    const ctxSpreadPerIter = tCtxSpread / jsIters;
+    const propsFilterPerIter = tPropsFilter / jsIters;
+
+    console.log('\n  Budget breakdown (normalized to ms/iter):');
+    console.log(
+      `  SC warm - NoopStyled (style overhead):        ${(scWarmPerIter - noopPerIter).toFixed(2)}ms/iter`
+    );
+    console.log(
+      `  NoopStyled - plain divs (wrapper cost):       ${(noopPerIter - plainPerIter).toFixed(2)}ms/iter`
+    );
+    console.log(
+      `  plain divs - createElement (reconciliation):  ${(plainPerIter - createElementPerIter).toFixed(2)}ms/iter`
+    );
+    console.log(
+      `  pure JS (interp / spread / filter):           ${interpPerIter.toFixed(3)} / ${ctxSpreadPerIter.toFixed(3)} / ${propsFilterPerIter.toFixed(3)} ms/iter`
+    );
   });
 
   it('runtime hot path (no React)', () => {
@@ -643,16 +763,16 @@ describe('stress benchmarks', () => {
       'static, repeat call',
       200_000,
       () => {
-        Static.webStyle.flush(staticCtx, mainSheet, mainCompiler);
+        consume(Static.webStyle.flush(staticCtx, mainSheet, mainCompiler));
       },
       flushOpts
     );
 
     _bench(
-      'dynamic prop, stable value (interpKeyCache hit)',
+      'dynamic prop, stable value (tupleCache hit)',
       200_000,
       () => {
-        Dynamic.webStyle.flush(stableCtx, mainSheet, mainCompiler);
+        consume(Dynamic.webStyle.flush(stableCtx, mainSheet, mainCompiler));
       },
       flushOpts
     );
@@ -661,7 +781,7 @@ describe('stress benchmarks', () => {
       'dynamic prop, cycling 30 values (warm cache)',
       100_000,
       i => {
-        Dynamic.webStyle.flush(cyclingCtxs[i % 30], mainSheet, mainCompiler);
+        consume(Dynamic.webStyle.flush(cyclingCtxs[i % 30], mainSheet, mainCompiler));
       },
       flushOpts
     );
@@ -695,5 +815,52 @@ describe('stress benchmarks', () => {
       },
       { interpolates: true }
     );
+  });
+
+  // Kept last so creating 100K+ components does not bloat GroupIDAllocator ahead of render rows.
+  it('creation at scale', () => {
+    const POOL_SIZE = 1024;
+    const POOL_MASK = POOL_SIZE - 1;
+    const staticTemplates = makeTemplatePool(POOL_SIZE, i => [
+      `color: #${i.toString(16).padStart(6, '0')}; font-size: 14px;`,
+    ]);
+    const interpTemplates = makeTemplatePool(POOL_SIZE, i => [
+      'color: ',
+      `; font-size: ${12 + (i % 8)}px;`,
+    ]);
+    const colorInterp = p => p.$color;
+
+    console.log('\n--- Creation (100K iterations, median of 3) ---');
+    // Reduced from 500K to avoid Map maximum size with 3 runs + warmup
+    bench('styled.div static (1024 template pool)', 100_000, i => {
+      r = styled.div(staticTemplates[i & POOL_MASK]);
+      consume(r);
+    });
+    bench('styled.div fn interpolation (1024 template pool)', 100_000, i => {
+      r = styled.div(interpTemplates[i & POOL_MASK], colorInterp);
+      consume(r);
+    });
+    bench('styled.div with attrs', 100_000, () => {
+      r = styled.div.attrs({ role: 'button' })`
+        color: red;
+      `;
+      consume(r);
+    });
+    bench('styled(Component) extension', 100_000, () => {
+      const Base = styled.div`
+        color: red;
+      `;
+      r = styled(Base)`
+        font-weight: bold;
+      `;
+      consume(r);
+    });
+    bench('3-level attrs chain', 100_000, () => {
+      r = styled.div
+        .attrs({ role: 'button' })
+        .attrs({ tabIndex: 0 })
+        .attrs({ 'aria-label': 'test' })`color: red;`;
+      consume(r);
+    });
   });
 });

@@ -20,13 +20,11 @@ export default function getNonce(): string | undefined {
   if (cached !== false) return cached;
 
   if (typeof document !== 'undefined') {
-    // Vite sets the nonce in the `nonce` attribute. Browsers expose this via
-    // the .nonce DOM property but return "" from getAttribute('nonce').
-    const viteMeta = document.head.querySelector<HTMLMetaElement>('meta[property="csp-nonce"]');
-    if (viteMeta) return (cached = viteMeta.nonce || viteMeta.getAttribute('content') || undefined);
-
-    const scMeta = document.head.querySelector<HTMLMetaElement>('meta[name="sc-nonce"]');
-    if (scMeta) return (cached = scMeta.getAttribute('content') || undefined);
+    const { head } = document;
+    const meta =
+      head.querySelector<HTMLMetaElement>('meta[property="csp-nonce"]') ||
+      head.querySelector<HTMLMetaElement>('meta[name="sc-nonce"]');
+    if (meta) return (cached = meta.nonce || meta.getAttribute('content') || undefined);
   }
 
   return (cached = typeof __webpack_nonce__ !== 'undefined' ? __webpack_nonce__ : undefined);

@@ -47,6 +47,84 @@ describe('dynamic creation warnings', () => {
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
+  it('warns without corrupting hooks when created inside useMemo and re-rendered', () => {
+    const Outer = ({ label }: { label: string }) => {
+      const Inner = React.useMemo(
+        () => styled.div.withConfig({ componentId: 'MemoInner', displayName: 'MemoInner' })`
+          color: palevioletred;
+        `,
+        []
+      );
+
+      return <Inner>{label}</Inner>;
+    };
+
+    const { container, rerender } = render(<Outer label="first" />);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toMatch(/has been created dynamically/i);
+    expect(container.textContent).toBe('first');
+
+    expect(() => rerender(<Outer label="second" />)).not.toThrow();
+    expect(container.textContent).toBe('second');
+  });
+
+  it('warns without corrupting hooks when created conditionally during render and toggled off', () => {
+    const Outer = ({ dynamic }: { dynamic: boolean }) => {
+      const [label] = React.useState('static');
+      if (dynamic) {
+        const Dynamic = styled.div.withConfig({
+          componentId: 'ConditionalInner',
+          displayName: 'ConditionalInner',
+        })`
+          color: palevioletred;
+        `;
+
+        return <Dynamic>dynamic</Dynamic>;
+      }
+
+      return <div>{label}</div>;
+    };
+
+    const { container, rerender } = render(<Outer dynamic={true} />);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toMatch(/has been created dynamically/i);
+    expect(container.textContent).toBe('dynamic');
+
+    expect(() => rerender(<Outer dynamic={false} />)).not.toThrow();
+    expect(container.textContent).toBe('static');
+  });
+
+  it('skips warning and probe when an idle dispatcher shares one minified throw handler across hooks', () => {
+    const internals = (
+      React as {
+        __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE?: { H?: unknown };
+      }
+    ).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+    const savedH = internals?.H;
+
+    try {
+      const minifiedThrow = jest.fn(() => {
+        throw new Error('Invalid hook call.');
+      });
+      if (internals && 'H' in internals) {
+        internals.H = { useEffect: minifiedThrow, useState: minifiedThrow };
+      }
+
+      const Box = styled.div.withConfig({
+        componentId: 'MinifiedIdle',
+        displayName: 'MinifiedIdle',
+      })`
+        color: palevioletred;
+      `;
+
+      expect(Box).toBeDefined();
+      expect(minifiedThrow).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledTimes(0);
+    } finally {
+      if (internals && 'H' in internals) internals.H = savedH;
+    }
+  });
+
   it('should not warn in any other case', () => {
     const Inner = styled.div`
       color: palevioletred;
@@ -56,6 +134,56 @@ describe('dynamic creation warnings', () => {
     render(<Outer />);
 
     expect(warn).toHaveBeenCalledTimes(0);
+  });
+
+  it('does not touch console.error when creating a component outside render', () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(console, 'error');
+    const internals = (
+      React as {
+        __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE?: { H?: unknown };
+      }
+    ).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+    const savedH = internals?.H;
+    let current = console.error;
+    let writes = 0;
+
+    Object.defineProperty(console, 'error', {
+      configurable: true,
+      enumerable: true,
+      get: () => current,
+      set: next => {
+        writes += 1;
+        current = next;
+      },
+    });
+
+    try {
+      // Between renders (ContextOnlyDispatcher in React 19).
+      const BetweenRenders = styled.div`
+        color: palevioletred;
+      `;
+
+      // Startup state (null dispatcher before the first render).
+      if (internals && 'H' in internals) internals.H = null;
+      const AtStartup = styled.div`
+        color: papayawhip;
+      `;
+
+      expect(writes).toBe(0);
+      expect(warn).toHaveBeenCalledTimes(0);
+
+      const Outer = () => (
+        <>
+          <BetweenRenders />
+          <AtStartup />
+        </>
+      );
+      render(<Outer />);
+      expect(warn).toHaveBeenCalledTimes(0);
+    } finally {
+      if (internals && 'H' in internals) internals.H = savedH;
+      if (originalDescriptor) Object.defineProperty(console, 'error', originalDescriptor);
+    }
   });
 
   it('should not warn in RSC environment even when called in what would be a render context', () => {
@@ -85,8 +213,7 @@ describe('dynamic creation warnings', () => {
 
       jest.isolateModules(() => {
         const ReactDOMServer = require('react-dom/server');
-        const styledMod = require('../constructors/styled');
-        const styledFn = styledMod.default || styledMod;
+        const styledFn = require('../constructors/styled');
         const { mainSheet } = require('../models/StyleSheetManager');
         const { resetGroupIds } = require('../sheet/GroupIDAllocator');
 

@@ -41,14 +41,20 @@ export const routes: readonly ScenarioRoute[] = [
   { href: 'cycle-p', rows: 'S11', what: 'cycle, B rendered as A' },
   {
     hardLoadOnly: {
-      reason:
-        'a pair wrapping each other both ways keeps definition order only once both rendered in one page load',
+      reason: 'a cycle keeps the first-seen order, so navigating from cycle-p keeps B after A',
     },
     href: 'cycle-q',
     rows: 'S11',
     what: 'cycle, A rendered as B',
   },
-  { href: 'cycle-both', rows: 'S11', what: 'cycle, both nestings on one page' },
+  {
+    hardLoadOnly: {
+      reason: 'a cycle keeps the first-seen order, so navigating from cycle-q keeps A after B',
+    },
+    href: 'cycle-both',
+    rows: 'S11',
+    what: 'cycle, both nestings on one page',
+  },
   { href: 'globals', rows: 'S13, S25', what: 'globals against components' },
   { href: 'nested-wrappers', rows: 'S16', what: 'three levels through plain functions' },
   { href: 'late-edge', rows: 'S20', what: 'two flushed groups related by a late boundary' },
@@ -64,6 +70,11 @@ export const routes: readonly ScenarioRoute[] = [
     href: 'late-child-selector',
     rows: 'S27',
     what: 'parent child-selector against a late child',
+  },
+  {
+    href: 'scope-and-custom-el',
+    rows: 'web-matrix',
+    what: 'native nested @scope, custom-element className, and arity-2 attrs',
   },
   {
     href: 'many-instances',

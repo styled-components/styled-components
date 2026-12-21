@@ -72,13 +72,35 @@ function tokenizeShorthand(value: string): string[] {
     const c = value.charCodeAt(i);
     if (c === $.OPEN_PAREN) depth++;
     else if (c === $.CLOSE_PAREN) depth--;
-    else if (depth === 0 && $.isWS(c)) {
+    else if (depth === 0 && $.isSpace(c)) {
       if (i > start) tokens.push(value.substring(start, i));
       start = i + 1;
     }
   }
   if (start < value.length) tokens.push(value.substring(start));
   return tokens;
+}
+
+/**
+ * Split a trailing `!important` priority suffix (case-insensitive, allowing
+ * optional whitespace around `!`) in linear time so shorthand swapping operates
+ * only on value tokens.
+ */
+function splitImportant(value: string): [base: string, suffix: string] | null {
+  const bang = value.lastIndexOf('!');
+  if (bang === -1) return null;
+
+  let i = bang + 1;
+  while (i < value.length && $.isSpace(value.charCodeAt(i))) i++;
+  if (value.slice(i, i + 9).toLowerCase() !== 'important') return null;
+
+  let end = i + 9;
+  while (end < value.length && $.isSpace(value.charCodeAt(end))) end++;
+  if (end !== value.length) return null;
+
+  let baseEnd = bang;
+  while (baseEnd > 0 && $.isSpace(value.charCodeAt(baseEnd - 1))) baseEnd--;
+  return [value.slice(0, baseEnd), value.slice(baseEnd)];
 }
 
 /**
@@ -90,9 +112,13 @@ function tokenizeShorthand(value: string): string[] {
 function swapFourValue(value: string): string {
   if (/["'\\]/.test(value)) return value;
 
-  const tokens = tokenizeShorthand(value);
+  const important = splitImportant(value);
+  const base = important ? important[0] : value;
+  const tokens = tokenizeShorthand(base);
   if (tokens.length !== 4) return value;
-  return tokens[0] + ' ' + tokens[3] + ' ' + tokens[2] + ' ' + tokens[1];
+
+  const swapped = tokens[0] + ' ' + tokens[3] + ' ' + tokens[2] + ' ' + tokens[1];
+  return important ? swapped + important[1] : swapped;
 }
 
 /**

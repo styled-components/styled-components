@@ -6,7 +6,6 @@ import keyframes from './constructors/keyframes';
 import withTheme from './hoc/withTheme';
 import ServerStyleSheet from './models/ServerStyleSheet';
 import {
-  ICompilerContext,
   IStyleSheetContext,
   IStyleSheetManager,
   StyleSheetConsumer,
@@ -41,7 +40,6 @@ if (__DEV__ && process.env.NODE_ENV !== 'test' && typeof window !== 'undefined')
 export * from './secretInternals';
 export { Attrs, DefaultTheme, Keyframes, ShouldForwardProp } from './types';
 export {
-  ICompilerContext,
   IStyleSheetContext,
   IStyleSheetManager,
   ServerStyleSheet,

@@ -27,7 +27,7 @@
  *
  * Diagnostics come from the compiler API rather than parsed tsc text, so every
  * one carries its file and attribution is exact:
- * - in the library's own files (`dist/`, `native/dist/`, the fixture): fails the
+ * - in the library's own files (`dist/`, the fixture): fails the
  *   run;
  * - in no file at all (a config error, a missing type library, a missing root
  *   file): fails the run, since the check did not run as configured;
@@ -61,7 +61,6 @@ const ts = require('typescript');
 
 const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const distDir = join(pkgRoot, 'dist');
-const nativeDistDir = join(pkgRoot, 'native', 'dist');
 const workDir = join(pkgRoot, '.type-check-dist');
 const consumerFixture = join(pkgRoot, 'test-types', 'published-types-consumer.tsx');
 
@@ -71,7 +70,7 @@ const webEntryFiles = [
   join(distDir, 'server-styles.d.ts'),
 ];
 
-const entryFiles = [...webEntryFiles, join(nativeDistDir, 'native', 'index.d.ts')];
+const entryFiles = [...webEntryFiles, join(distDir, 'native', 'index.d.ts')];
 
 /**
  * Optional native peer packages that a web-only consumer does not install. The
@@ -186,7 +185,7 @@ function configFor({ react, reactDom }, { webOnly = false } = {}) {
     'styled-components/server-styles': [join(distDir, 'server-styles.d.ts')],
   };
   if (!webOnly) {
-    paths['styled-components/native'] = [join(nativeDistDir, 'native', 'index.d.ts')];
+    paths['styled-components/native'] = [join(distDir, 'native', 'index.d.ts')];
   }
   return {
     compilerOptions: {
@@ -251,9 +250,7 @@ function leakedNativeFiles(program) {
 
 const isOwnFile = fileName => {
   const abs = resolve(fileName);
-  return (
-    abs.startsWith(distDir + sep) || abs.startsWith(nativeDistDir + sep) || abs === consumerFixture
-  );
+  return abs.startsWith(distDir + sep) || abs === consumerFixture;
 };
 
 const format = diagnostic => {

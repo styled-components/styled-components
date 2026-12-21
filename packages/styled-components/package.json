@@ -143,6 +143,6 @@
     "url": "https://opencollective.com/styled-components"
   },
   "engines": {
-    "node": ">= 16"
+    "node": ">= 20"
   }
 }

@@ -1,18 +1,27 @@
 import { IS_BROWSER } from '../constants';
 import { InsertionTarget } from '../types';
 import { EMPTY_OBJECT } from '../utils/empties';
-import { makeGroupedTag } from './GroupedTag';
+import { makeBrowserGroupedTag, makeServerGroupedTag } from './GroupedTag';
 import { groupForId, lookupGroup, registerBase } from './GroupIDAllocator';
-import { Order, Placement, keyFor, kindOfId, noteLayers } from './Order';
+import {
+  createOrder,
+  EdgeBit,
+  hasEdge,
+  hasKey,
+  keyFor,
+  kindOfId,
+  learnOrder,
+  noteLayers,
+  type Order,
+  type Placement,
+  placeGroup,
+  resetOrder,
+} from './Order';
 import { adoptServerTags, getTargetDocument, outputSheet, rehydrateSheet } from './Rehydration';
 import { attachStreamFlush } from './serverOrder';
-import { makeTag } from './Tag';
 import { GroupedTag, Sheet, SheetOptions } from './types';
 
 let SHOULD_REHYDRATE = IS_BROWSER;
-
-/** Placeholder until the claim winner stashes compiled rules. */
-const EMPTY_PROVISIONAL: string[] = [];
 
 export type SheetConstructorArgs = {
   isServer?: boolean;
@@ -21,10 +30,6 @@ export type SheetConstructorArgs = {
 };
 
 type NamesAllocationMap = Map<string, Set<string>>;
-
-const defaultOptions: SheetOptions = {
-  isServer: !IS_BROWSER,
-};
 
 /** Points the order's moves at whichever tag the sheet holds when a move happens. @internal */
 export const withTagFollowing = (sheet: StyleSheet, order: Order): Order => {
@@ -36,35 +41,35 @@ export const withTagFollowing = (sheet: StyleSheet, order: Order): Order => {
 };
 
 /** While the document still parses, the first write of each microtask adopts server tags that arrived since. */
-const adoptWhileLoading = (sheet: StyleSheet): void => {
-  const doc = getTargetDocument(sheet.options.target);
-  if (doc.readyState !== 'loading' || sheet.adoptedThisTurn) return;
+const tryAdopt = (sheet: StyleSheet, id?: string, name?: string): boolean => {
+  if (
+    !sheet._order.rehydrated ||
+    sheet.server ||
+    sheet.adoptedThisTurn ||
+    getTargetDocument(sheet.options.target).readyState !== 'loading'
+  ) {
+    return false;
+  }
 
+  const check = id !== undefined && name !== undefined;
+  const had = check && sheet.hasNameForId(id, name);
   sheet.adoptedThisTurn = true;
   queueMicrotask(() => {
     sheet.adoptedThisTurn = false;
   });
 
   adoptServerTags(sheet);
+  return check && !had && sheet.hasNameForId(id, name);
 };
 
 /** Contains the main stylesheet logic for stringification and caching */
 export default class StyleSheet implements Sheet {
+  /** Where each group sits in the output: positions, keys, and edges. @internal */
+  _order: Order;
   /** True from the first write of a microtask until it ends, so a burst of writes adopts server tags once. @internal */
-  adoptedThisTurn = false;
+  adoptedThisTurn?: boolean | undefined;
   names: NamesAllocationMap;
   options: SheetOptions;
-  /** Where each group sits in the output: positions, keys, edges and contested pairs. @internal */
-  order: Order;
-  /**
-   * Turn-scoped compiled rules keyed by `id\\0name`. The first generate for a
-   * name compiles and stores here; same-turn siblings reuse the bytes so a
-   * discarded claimer cannot leave a committed follower with an empty payload.
-   * Dropped on a microtask so a discarded concurrent render cannot pin a name
-   * past the turn that claimed it.
-   * @internal
-   */
-  provisionalRules: Map<string, string[]> | null = null;
   server: boolean;
   tag?: GroupedTag | undefined;
 
@@ -82,19 +87,19 @@ export default class StyleSheet implements Sheet {
     names?: NamesAllocationMap | undefined
   ) {
     this.options = {
-      ...defaultOptions,
+      isServer: !IS_BROWSER,
       ...options,
     };
 
     this.names = new Map(names);
     this.server = !!options.isServer;
-    this.order = withTagFollowing(this, new Order());
+    this._order = withTagFollowing(this, createOrder());
     if (__SERVER__ && this.server) attachStreamFlush(this);
 
     // We rehydrate only once and use the sheet that is created first
-    if (!this.server && IS_BROWSER && SHOULD_REHYDRATE) {
+    if (!this.server && SHOULD_REHYDRATE) {
       SHOULD_REHYDRATE = false;
-      rehydrateSheet(this);
+      this.rehydrate();
     }
   }
 
@@ -103,77 +108,35 @@ export default class StyleSheet implements Sheet {
    * assigning an own `toString` throws when the built-ins are frozen.
    */
   toString(): string {
-    return outputSheet(this);
+    return __SERVER__ || __DEV__ ? outputSheet(this) : '';
   }
 
   rehydrate(): void {
-    if (!this.server && IS_BROWSER) {
-      rehydrateSheet(this);
-    }
+    if (!this.server && IS_BROWSER) rehydrateSheet(this);
   }
 
   /** Lazily initialises a GroupedTag for when it's actually needed */
   getTag() {
-    return this.tag || (this.tag = makeGroupedTag(makeTag(this.options), this.order));
+    return (
+      this.tag ||
+      (this.tag =
+        __SERVER__ && this.options.isServer
+          ? makeServerGroupedTag(this._order)
+          : makeBrowserGroupedTag(this.options, this._order))
+    );
   }
 
   /** Check whether a name is permanently registered, meaning its rules have already been emitted for this sheet. */
   hasNameForId(id: string, name: string): boolean {
-    return this.names.get(id)?.has(name) ?? false;
-  }
-
-  /**
-   * Claim a name for this JS turn so later generates skip recompilation.
-   * Returns true if this call is the first claim (caller should compile and
-   * then {@link stashProvisionalRules}). Does not permanently register;
-   * inject / registerName still required.
-   *
-   * Server sheets skip the provisional store: sync flush registers on inject
-   * in the same call stack, so turn-scoped bookkeeping would only allocate.
-   * @internal
-   */
-  claimNameForId(id: string, name: string): boolean {
-    if (this.hasNameForId(id, name)) return false;
-    if (this.server) return true;
-    const key = id + '\0' + name;
-    let map = this.provisionalRules;
-    if (map === null) {
-      map = new Map();
-      this.provisionalRules = map;
-      queueMicrotask(() => {
-        this.provisionalRules = null;
-      });
-    } else if (map.has(key)) {
-      return false;
-    }
-    map.set(key, EMPTY_PROVISIONAL);
-    return true;
-  }
-
-  /** Store compiled rules for same-turn followers after a successful claim. @internal */
-  stashProvisionalRules(id: string, name: string, rules: string[]): void {
-    const map = this.provisionalRules;
-    if (map === null) return;
-    map.set(id + '\0' + name, rules);
-  }
-
-  /** Rules stashed by the turn's claim winner, if any. @internal */
-  getProvisionalRules(id: string, name: string): string[] | undefined {
-    const rules = this.provisionalRules?.get(id + '\0' + name);
-    return rules === undefined || rules === EMPTY_PROVISIONAL ? undefined : rules;
+    return !!this.names.get(id)?.has(name);
   }
 
   /** Mark a group's name as known for caching; returns the group id. */
   registerName(id: string, name: string): number {
     const group = groupForId(id);
-
-    const existing = this.names.get(id);
-    if (existing) {
-      existing.add(name);
-    } else {
-      this.names.set(id, new Set([name]));
-    }
-
+    let existing = this.names.get(id);
+    if (!existing) this.names.set(id, (existing = new Set()));
+    existing.add(name);
     return group;
   }
 
@@ -184,22 +147,19 @@ export default class StyleSheet implements Sheet {
    * its graph's global tier.
    */
   insertRules(id: string, name: string, rules: string[], placement?: Placement) {
-    if (this.order.rehydrated && !this.server) {
-      const had = this.hasNameForId(id, name);
-      adoptWhileLoading(this);
-      if (!had && this.hasNameForId(id, name)) return;
-    }
+    if (tryAdopt(this, id, name)) return;
 
+    const { _order } = this;
     const group = this.registerName(id, name);
 
-    if (!this.order.hasKey(group)) {
+    if (!hasKey(_order, group)) {
       const kind = kindOfId(id);
-      this.order.place(group, keyFor(kind, group, placement), kind);
+      placeGroup(_order, group, keyFor(kind, group, placement), kind);
     }
 
     if (__DEV__) {
       for (let i = 0; i < rules.length; i++) {
-        if (rules[i].charCodeAt(0) === 64) noteLayers(this.order, group, rules[i]);
+        if (rules[i].charCodeAt(0) === 64) noteLayers(_order, group, rules[i]);
       }
     }
 
@@ -210,29 +170,31 @@ export default class StyleSheet implements Sheet {
   isSettled(outerId: string, innerId: string): boolean {
     const outer = lookupGroup(outerId);
     const inner = lookupGroup(innerId);
-
-    return outer !== undefined && inner !== undefined && this.order.isSettled(outer, inner);
+    return (
+      outer !== undefined &&
+      inner !== undefined &&
+      hasEdge(this._order, inner, outer, EdgeBit.Outer | EdgeBit.Refused)
+    );
   }
 
   /** Learn that `outerId` wraps `innerId`: the outer's group moves after the inner's when it sat before it. @internal */
   learn(outerId: string, innerId: string): void {
-    this.order.learn(groupForId(outerId), groupForId(innerId));
+    learnOrder(this._order, groupForId(outerId), groupForId(innerId));
   }
 
   /** Clears all cached names for a given group ID */
   clearNames(id: string) {
-    const set = this.names.get(id);
-    if (set) set.clear();
+    this.names.get(id)?.clear();
   }
 
   /** Clears all rules for a given group ID */
   clearRules(id: string) {
-    if (this.order.rehydrated && !this.server) adoptWhileLoading(this);
+    tryAdopt(this);
 
     const group = groupForId(id);
 
     this.getTag().clearGroup(group);
-    this.order.streamFlush?.clearGroup(group);
+    if (__SERVER__) this._order.streamFlush?.clearGroup(group);
     this.clearNames(id);
   }
 
@@ -241,13 +203,10 @@ export default class StyleSheet implements Sheet {
    * the rules the tag held, so the next flush can re-emit related groups; a browser sheet starts over.
    */
   clearTag() {
-    const { order, tag } = this;
+    const { _order, tag } = this;
 
-    if (this.server) {
-      order.streamFlush?.recordFlush(tag);
-    } else {
-      order.reset();
-    }
+    if (__SERVER__ && this.server) _order.streamFlush?.recordFlush(tag);
+    else if (!this.server) resetOrder(_order);
 
     // NOTE: This does not clear the names, since it's only used during SSR
     // so that we can continuously output only new rules

@@ -23,6 +23,8 @@ export interface CompiledKeyframes {
 export default class Keyframes implements KeyframesType {
   readonly [KEYFRAMES_SYMBOL]: true;
 
+  /** @internal */
+  private compiledCache: WeakMap<Compiler, CompiledKeyframes> | undefined;
   id: string;
   name: string;
   rules: string;
@@ -50,12 +52,20 @@ export default class Keyframes implements KeyframesType {
   /**
    * Pure: produce the compiled CSS without touching any sheet. Callers carry
    * the result through their own generate→inject pipeline so the parser stays
-   * side-effect-free.
+   * side-effect-free. Memoized per compiler so repeated SSR requests and dynamic
+   * renders reuse the compiled rules.
    */
   compile(compiler: Compiler = mainCompiler): CompiledKeyframes {
-    const name = this.getName(compiler);
-    const rules = compiler.compile(this.rules, name, '@keyframes');
-    return { id: this.id, name, rules };
+    const cache = this.compiledCache || (this.compiledCache = new WeakMap());
+    let compiled = cache.get(compiler);
+    if (!compiled) {
+      const name = this.getName(compiler);
+      cache.set(
+        compiler,
+        (compiled = { id: this.id, name, rules: compiler.compile(this.rules, name, '@keyframes') })
+      );
+    }
+    return compiled;
   }
 
   getName(compiler: Compiler = mainCompiler): string {

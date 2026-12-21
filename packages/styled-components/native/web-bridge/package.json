@@ -1,7 +1,8 @@
 {
   "name": "styled-components-native-web-bridge",
   "private": true,
-  "types": "../dist/native/web-bridge/index.d.ts",
+  "sideEffects": true,
+  "types": "../../dist/native/web-bridge/index.d.ts",
   "main": "../dist/styled-components.web.js",
   "module": "../dist/styled-components.web.esm.js",
   "devDependencies": {

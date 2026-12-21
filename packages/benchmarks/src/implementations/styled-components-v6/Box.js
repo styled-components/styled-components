@@ -20,7 +20,10 @@ const getColor = color => {
   }
 };
 
-const Box = styled(View)`
+const Box = styled(View).withConfig({
+  shouldForwardProp: prop =>
+    prop !== 'color' && prop !== 'layout' && prop !== 'outer' && prop !== 'fixed',
+})`
   align-self: flex-start;
   flex-direction: ${props => (props.layout === 'column' ? 'column' : 'row')};
   padding: ${props => (props.outer ? '4px' : '0')};

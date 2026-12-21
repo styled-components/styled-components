@@ -117,6 +117,125 @@ describe('ScStyle on a server sheet', () => {
     );
   });
 
+  it('skips repeat work when the same props object renders twice on one sheet, and re-inserts after clearing', () => {
+    const shared = (
+      <ScStyle {...styleProps({ chain: [level('a', 'x', 'red', 1)], outers: ['outer'] })} />
+    );
+    const registerSpy = jest.spyOn(StyleSheet, 'registerId');
+    const learnSpy = jest.spyOn(sheet, 'learn');
+
+    try {
+      renderToStaticMarkup(
+        <StyleSheetManager sheet={sheet}>
+          {shared}
+          {shared}
+        </StyleSheetManager>
+      );
+
+      expect(registerSpy).toHaveBeenCalledTimes(1);
+      expect(learnSpy).toHaveBeenCalledTimes(1);
+      expect(sheet.toString()).toBe(
+        block(['.x{color:red;}'], 'data-styled.g1[id="a"].s1{content:"x,"}')
+      );
+
+      sheet.clearRules('a');
+      sheet.clearTag();
+      expect(sheet.toString()).toBe('');
+
+      renderToStaticMarkup(<StyleSheetManager sheet={sheet}>{shared}</StyleSheetManager>);
+
+      expect(learnSpy).toHaveBeenCalledTimes(2);
+      expect(sheet.toString()).toBe(
+        block(['.x{color:red;}'], 'data-styled.g1[id="a"].s1{content:"x,"}')
+      );
+    } finally {
+      registerSpy.mockRestore();
+      learnSpy.mockRestore();
+    }
+  });
+
+  it('re-inserts a cleared base level when the same props object renders again', () => {
+    const shared = (
+      <ScStyle
+        {...styleProps({
+          chain: [level('base-id', 'b1', 'blue', 1), level('ext-id', 'e1', 'red', 2)],
+        })}
+      />
+    );
+
+    renderToStaticMarkup(<StyleSheetManager sheet={sheet}>{shared}</StyleSheetManager>);
+    expect(sheet.toString()).toBe(
+      block(['.b1{color:blue;}'], 'data-styled.g1[id="base-id"].s1{content:"b1,"}') +
+        block(['.e1{color:red;}'], 'data-styled.g2[id="ext-id"].s2{content:"e1,"}')
+    );
+
+    sheet.clearRules('base-id');
+    expect(sheet.hasNameForId('base-id', 'b1')).toBe(false);
+    expect(sheet.hasNameForId('ext-id', 'e1')).toBe(true);
+
+    renderToStaticMarkup(<StyleSheetManager sheet={sheet}>{shared}</StyleSheetManager>);
+
+    expect(sheet.hasNameForId('base-id', 'b1')).toBe(true);
+    expect(sheet.toString()).toBe(
+      block(['.b1{color:blue;}'], 'data-styled.g1[id="base-id"].s1{content:"b1,"}') +
+        block(['.e1{color:red;}'], 'data-styled.g2[id="ext-id"].s2{content:"e1,"}')
+    );
+  });
+
+  it('re-inserts a cleared second keyframes entry when the same props object renders again', () => {
+    const shared = (
+      <ScStyle
+        {...styleProps({
+          chain: [level('a', 'x', 'red', 1)],
+          keyframes: [
+            ['sc-keyframes-spin', 'spin', ['@keyframes spin{to{opacity:0;}}']],
+            ['sc-keyframes-fade', 'fade', ['@keyframes fade{to{opacity:1;}}']],
+          ],
+        })}
+      />
+    );
+
+    renderToStaticMarkup(<StyleSheetManager sheet={sheet}>{shared}</StyleSheetManager>);
+    expect(sheet.hasNameForId('sc-keyframes-spin', 'spin')).toBe(true);
+    expect(sheet.hasNameForId('sc-keyframes-fade', 'fade')).toBe(true);
+
+    sheet.clearRules('sc-keyframes-fade');
+    expect(sheet.hasNameForId('sc-keyframes-spin', 'spin')).toBe(true);
+    expect(sheet.hasNameForId('sc-keyframes-fade', 'fade')).toBe(false);
+
+    renderToStaticMarkup(<StyleSheetManager sheet={sheet}>{shared}</StyleSheetManager>);
+
+    expect(sheet.hasNameForId('sc-keyframes-fade', 'fade')).toBe(true);
+    expect(sheet.toString()).toContain('@keyframes fade{to{opacity:1;}}');
+  });
+
+  it('skips repeat recordChain calls on non-server renders of the same props object', () => {
+    const clientSheet = new StyleSheet({ isServer: false });
+    const shared = (
+      <ScStyle
+        {...styleProps({
+          chain: [level('base-id', 'b1', 'blue', 1), level('ext-id', 'e1', 'red', 2)],
+        })}
+      />
+    );
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const registerSpy = jest.spyOn(StyleSheet, 'registerId');
+
+    try {
+      renderToStaticMarkup(
+        <StyleSheetManager sheet={clientSheet}>
+          {shared}
+          {shared}
+        </StyleSheetManager>
+      );
+
+      expect(registerSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      registerSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+  });
+
   it('writes each new name of one component beside its earlier names', () => {
     renderInto(
       <ScStyle {...styleProps({ chain: [level('a', 'x', 'red', 1)] })} />,
@@ -234,7 +353,7 @@ describe('ScStyle on a server sheet', () => {
       />
     );
 
-    expect(sheet.order.posList.map(idForGroup)).toEqual([
+    expect(sheet._order.posList.map(idForGroup)).toEqual([
       'empty-base',
       'server-ext',
       'client-comp',
@@ -318,7 +437,7 @@ describe('ScGlobalStyle on a server sheet', () => {
 
     // Both sit in the server global tier, ordered by seq: the global's is 1, the keyframes' is
     // their group number (3, the third id registered). The component's tier sorts after both.
-    expect(sheet.order.posList.map(idForGroup)).toEqual(['sc-global-g', 'sc-keyframes-spin', 'a']);
+    expect(sheet._order.posList.map(idForGroup)).toEqual(['sc-global-g', 'sc-keyframes-spin', 'a']);
   });
 
   describe('without a registry', () => {

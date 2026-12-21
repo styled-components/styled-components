@@ -16,8 +16,7 @@
  */
 
 import corpus from '../corpus.json';
-import { parse } from '../../parser';
-import { emitWeb } from '../../emit-web';
+import { emitWebCss } from '../../web-compile';
 import { normalize } from '../../../utils/compiler';
 
 interface Assertion {
@@ -42,8 +41,7 @@ function normalizeWhitespace(s: unknown): string {
 }
 
 function emit(css: string): string {
-  const ast = parse(normalize(css));
-  return emitWeb(ast, '.t').join('');
+  return emitWebCss(normalize(css), '.t').join('');
 }
 
 describe('WPT parity;web parser roundtrip', () => {

@@ -3,18 +3,30 @@ import { getSource, synthesizeSourceForRuleSet } from '../parser/source';
 import StyleSheet from '../sheet';
 import { type Placement, SERVER_PLACEMENT } from '../sheet/Order';
 import { Compiler, ExecutionContext, RuleSet } from '../types';
-import isStaticRules from '../utils/isStaticRules';
+import isFunction from '../utils/isFunction';
+import isPlainObject from '../utils/isPlainObject';
+import isStyledComponent from '../utils/isStyledComponent';
 import { flushKeyframes, type CompiledKeyframes } from './Keyframes';
 
 type InstanceEntry = {
   keyframes: CompiledKeyframes[];
   name: string;
-  /** Where the id's group sorts on its first insert; every rebuild of the group carries it. */
+  /**
+   * Where the id's group sorts on its first insert; every rebuild of the group carries it.
+   * @internal
+   */
   placement?: Placement | undefined;
   rules: string[];
 };
 
 type InstanceMap = Map<string, InstanceEntry>;
+
+function isStaticValue(val: unknown): boolean {
+  if (Array.isArray(val) || isPlainObject(val)) {
+    return Object.values(val).every(isStaticValue);
+  }
+  return !isFunction(val) || isStyledComponent(val);
+}
 
 /**
  * Live instance rules keyed by sheet, then component id, then instance. See
@@ -24,8 +36,7 @@ const registry = new WeakMap<StyleSheet, Map<string, InstanceMap>>();
 
 /** Test-only. Live instances sharing a component id on a sheet; bundles drop it as unused. */
 export function liveInstanceCount(styleSheet: StyleSheet, componentId: string): number {
-  const instances = registry.get(styleSheet)?.get(componentId);
-  return instances === undefined ? 0 : instances.size;
+  return registry.get(styleSheet)?.get(componentId)?.size || 0;
 }
 
 export function getInstance(
@@ -43,30 +54,10 @@ export function deleteInstance(
 ): InstanceMap | undefined {
   const byId = registry.get(styleSheet);
   const instances = byId?.get(componentId);
-  if (byId === undefined || instances === undefined) return undefined;
-
-  instances.delete(instance);
-  if (instances.size === 0) {
-    byId.delete(componentId);
-    return undefined;
+  if (byId && instances) {
+    instances.delete(instance);
+    return instances.size ? instances : (byId.delete(componentId), undefined);
   }
-  return instances;
-}
-
-/** The sheet's map for an id, created on first use. */
-function instancesFor(styleSheet: StyleSheet, componentId: string): InstanceMap {
-  let byId = registry.get(styleSheet);
-  if (byId === undefined) {
-    byId = new Map();
-    registry.set(styleSheet, byId);
-  }
-
-  let instances = byId.get(componentId);
-  if (instances === undefined) {
-    instances = new Map();
-    byId.set(componentId, instances);
-  }
-  return instances;
 }
 
 /**
@@ -82,17 +73,15 @@ function rebuildGroup(
   instances: InstanceMap | undefined
 ): void {
   styleSheet.clearRules(componentId);
-
-  if (instances === undefined) return;
+  if (!instances) return;
 
   let staticInserted = false;
-  for (const entry of instances.values()) {
-    if (entry.name === componentId) {
+  for (const { name, placement, rules } of instances.values()) {
+    if (name === componentId) {
       if (staticInserted) continue;
       staticInserted = true;
     }
-
-    styleSheet.insertRules(componentId, entry.name, entry.rules, entry.placement);
+    styleSheet.insertRules(componentId, name, rules, placement);
   }
 }
 
@@ -112,48 +101,67 @@ export function writeInstance(
   instance: string,
   entry: InstanceEntry
 ): void {
-  const { placement } = entry;
-  const instances = instancesFor(styleSheet, componentId);
+  const { keyframes, name, placement, rules } = entry;
+  let byId = registry.get(styleSheet);
+  if (!byId) registry.set(styleSheet, (byId = new Map()));
+  let instances = byId.get(componentId);
+  if (!instances) byId.set(componentId, (instances = new Map()));
   const prev = instances.get(instance);
 
-  // Static globals share identical CSS across mounts, so the registered name
-  // is `componentId` alone; dedups multi-mount and decouples rehydration
-  // from React's useId format.
-  const sharesName = entry.name === componentId;
+  const sharesName = name === componentId;
   const known = sharesName && styleSheet.hasNameForId(componentId, componentId);
-  if (known && prev) return;
+  if (!known || !prev) {
+    flushKeyframes(styleSheet, keyframes, placement?.server ? SERVER_PLACEMENT : undefined);
+    instances.set(instance, entry);
 
-  // Keyframes take the global tier of the graph that defined them, not the global's definition order.
-  flushKeyframes(styleSheet, entry.keyframes, placement?.server ? SERVER_PLACEMENT : undefined);
-  instances.set(instance, entry);
-
-  if (sharesName) {
-    // A rehydrated or sibling-mounted style only records its entry, so
-    // rebuildGroup can restore survivors if another instance unmounts.
-    if (!known) styleSheet.insertRules(componentId, entry.name, entry.rules, placement);
-    return;
+    if (sharesName || (styleSheet.server && !prev)) {
+      if (!known) styleSheet.insertRules(componentId, name, rules, placement);
+    } else if (
+      styleSheet.server ||
+      !prev ||
+      prev.rules.length !== rules.length ||
+      prev.rules.some((r, i) => r !== rules[i])
+    ) {
+      rebuildGroup(styleSheet, componentId, instances);
+    }
   }
+}
 
-  // A server sheet's first render appends: a rebuild would re-emit siblings' rules a stream
-  // already flushed. Its entries live as long as the sheet, so a repeat render can rebuild.
-  const appendsToCollection = styleSheet.server && prev === undefined;
+export function isStaticGlobal<Props extends object>(rules: RuleSet<Props>): boolean {
+  const source = synthesizeSourceForRuleSet(rules);
+  return !source || source.interpolations.every(isStaticValue);
+}
 
-  if (appendsToCollection) {
-    styleSheet.insertRules(componentId, entry.name, entry.rules, placement);
-    return;
-  }
-
-  // Skip the rebuild when the CSS is unchanged, on the client only: a server
-  // sheet's tag can be cleared (clearTag) while its entries survive.
-  if (!styleSheet.server && prev) {
-    const a = prev.rules;
-    const b = entry.rules;
-    let same = a.length === b.length;
-    for (let i = 0; same && i < a.length; i++) same = a[i] === b[i];
-    if (same) return;
-  }
-
-  rebuildGroup(styleSheet, componentId, instances);
+/**
+ * Run the interpolations and emit the rules, writing nothing, so it is safe during render.
+ * @internal
+ */
+export function computeGlobalRules<Props extends object>(
+  rules: RuleSet<Props>,
+  componentId: string,
+  isStatic: boolean,
+  instance: string,
+  executionContext: ExecutionContext & Props,
+  compiler: Compiler
+): InstanceEntry {
+  const source = getSource(rules);
+  const fragments: (FastPathFragment | null)[] = [];
+  const keyframes: CompiledKeyframes[] = [];
+  const filled = source
+    ? evaluateForFastPath(source, executionContext, undefined, compiler, fragments, keyframes)
+    : null;
+  if (!filled) keyframes.length = 0;
+  return {
+    keyframes,
+    name: isStatic ? componentId : componentId + instance,
+    rules:
+      source && filled
+        ? compiler.emit(source, filled, '', {
+            componentId,
+            fragments: hasAnyFragment(fragments) ? fragments : null,
+          })
+        : [],
+  };
 }
 
 export default class WebGlobalStyle<Props extends object> {
@@ -165,15 +173,8 @@ export default class WebGlobalStyle<Props extends object> {
   constructor(rules: RuleSet<Props>, componentId: string) {
     this.rules = rules;
     this.componentId = componentId;
-    this.isStatic = isStaticRules(rules);
-
-    // Synthesize a Source if the rules array predates `css(...)` (synthetic
-    // / test fixtures). No-op when source is already attached.
-    synthesizeSourceForRuleSet(rules);
-
-    // Registered at definition, so a global's group number follows definition order
-    // among globals (every global sits before every component, by tier).
-    StyleSheet.registerId(this.componentId);
+    this.isStatic = isStaticGlobal(rules);
+    StyleSheet.registerId(componentId);
   }
 
   /** @internal */
@@ -198,37 +199,13 @@ export default class WebGlobalStyle<Props extends object> {
     executionContext: ExecutionContext & Props,
     compiler: Compiler
   ): InstanceEntry {
-    // Source-driven AST emit: feed the construction-time AST + filled
-    // interpolation values directly into `compiler.emit` with an empty
-    // parent selector (global styles have no `.componentId` wrapper).
-    // No string round-trip: the AST that came out of `parseSource` is the
-    // one that goes into `emit-web`.
-    let rules: string[] = [];
-    let keyframes: CompiledKeyframes[] = [];
-    const source = getSource(this.rules);
-    if (source !== undefined) {
-      const fragments: (FastPathFragment | null)[] = [];
-      const referenced: CompiledKeyframes[] = [];
-      const filled = evaluateForFastPath(
-        source,
-        executionContext,
-        undefined,
-        compiler,
-        fragments,
-        referenced
-      );
-      if (filled !== null) {
-        keyframes = referenced;
-        rules = compiler.emit(source, filled, '', {
-          componentId: this.componentId,
-          fragments: hasAnyFragment(fragments) ? fragments : null,
-        });
-      }
-    }
-    return {
-      keyframes,
-      name: this.isStatic ? this.componentId : this.componentId + instance,
-      rules,
-    };
+    return computeGlobalRules(
+      this.rules,
+      this.componentId,
+      this.isStatic,
+      instance,
+      executionContext,
+      compiler
+    );
   }
 }
