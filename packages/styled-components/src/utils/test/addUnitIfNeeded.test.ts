@@ -71,3 +71,16 @@ it('does not add a px prefix to grid-area and line-clamp integers', () => {
   // "max-lines Value: auto || <integer [1,∞]>"
   expect(addUnitIfNeeded('lineClamp', 3)).toEqual('3');
 });
+
+it('does not add a px prefix for hyphenated unitless properties', () => {
+  const pairs: Array<[string, number]> = [
+    ['z-index', 5],
+    ['flex-grow', 1],
+    ['line-height', 1.5],
+    ['font-weight', 400],
+    ['-webkit-line-clamp', 3],
+  ];
+  pairs.forEach(([key, value]) => expect(addUnitIfNeeded(key, value)).toEqual(String(value)));
+  expect(addUnitIfNeeded('margin-top', 4)).toEqual('4px');
+  expect(addUnitIfNeeded('-webkit-margin-before', 4)).toEqual('4px');
+});

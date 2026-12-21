@@ -169,6 +169,18 @@ describe('basic', () => {
     `);
   });
 
+  it('keeps unitless numbers unitless for hyphenated keys in style objects', () => {
+    const Comp = styled.div({ 'z-index': 5, 'flex-grow': 1, 'margin-top': 4 });
+    render(<Comp />);
+    expect(getRenderedCSS()).toMatchInlineSnapshot(`
+      ".b {
+        z-index: 5;
+        flex-grow: 1;
+        margin-top: 4px;
+      }"
+    `);
+  });
+
   it('should allow you to pass in style object with a function', () => {
     const Comp = styled.div({ color: ({ color }) => color });
     render(<Comp color="blue" />);
