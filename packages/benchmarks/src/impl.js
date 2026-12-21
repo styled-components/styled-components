@@ -5,6 +5,7 @@ const { dependencies } = packageJson;
 
 const dependencyMap = {
   emotion: '@emotion/styled',
+  'emotion-template': '@emotion/styled',
   tailwind: 'tailwindcss',
   'styled-components-native': 'styled-components',
   'styled-components-native-v6': 'styled-components-v6',

@@ -285,7 +285,11 @@ export default class App extends Component {
                     />
                   </View>
                 ) : (
-                  <Component {...getComponentProps({ cycle: 10 })} />
+                  <View style={styles.idlePlaceholder}>
+                    <Text style={styles.idleText}>
+                      Press Run to benchmark {currentLibraryName} ({currentBenchmarkName}).
+                    </Text>
+                  </View>
                 )}
               </Provider>
 
@@ -727,10 +731,10 @@ export default class App extends Component {
     const sorted = list.slice();
     switch (sortBy) {
       case 'fastest':
-        sorted.sort((a, b) => a.mean - b.mean);
+        sorted.sort((a, b) => (a.median ?? a.mean) - (b.median ?? b.mean));
         break;
       case 'slowest':
-        sorted.sort((a, b) => b.mean - a.mean);
+        sorted.sort((a, b) => (b.median ?? b.mean) - (a.median ?? a.mean));
         break;
       case 'name':
         sorted.sort((a, b) => a.libraryName.localeCompare(b.libraryName));
@@ -749,6 +753,7 @@ export default class App extends Component {
         mean={r.mean}
         meanLayout={r.meanLayout}
         meanScripting={r.meanScripting}
+        median={r.median}
         runTime={r.runTime}
         sampleCount={r.sampleCount}
         stdDev={r.stdDev}
@@ -847,6 +852,16 @@ const styles = StyleSheet.create({
   listPanel: {
     flex: 1,
     width: '100%',
+  },
+  idlePlaceholder: {
+    padding: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  idleText: {
+    color: 'var(--bench-text-muted)',
+    fontFamily: font,
+    fontSize: 13,
   },
 });
 

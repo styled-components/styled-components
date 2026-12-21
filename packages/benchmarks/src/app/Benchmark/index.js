@@ -33,7 +33,13 @@ const shouldRender = (cycle, type) => {
   }
 };
 
+/** Discarded cycles run before sampling so cold JIT tier-up does not skew results. */
+const WARMUP_CYCLES = 3;
+
+const warmupOffset = type => (type === BenchmarkType.UPDATE ? WARMUP_CYCLES : WARMUP_CYCLES * 2);
+
 const shouldRecord = (cycle, type) => {
+  if (cycle < warmupOffset(type)) return false;
   switch (type) {
     // Record every odd iteration (when mounted: first, third, etc)
     case BenchmarkType.MOUNT:
@@ -50,13 +56,14 @@ const shouldRecord = (cycle, type) => {
 };
 
 const isDone = (cycle, sampleCount, type) => {
+  const offset = warmupOffset(type);
   switch (type) {
     case BenchmarkType.MOUNT:
-      return cycle >= sampleCount * 2 - 1;
+      return cycle >= offset + sampleCount * 2 - 1;
     case BenchmarkType.UPDATE:
-      return cycle >= sampleCount - 1;
+      return cycle >= offset + sampleCount - 1;
     case BenchmarkType.UNMOUNT:
-      return cycle >= sampleCount * 2;
+      return cycle >= offset + (sampleCount - 1) * 2;
     default:
       return true;
   }
