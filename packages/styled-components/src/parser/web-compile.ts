@@ -730,12 +730,12 @@ function emitAtRuleBody(name: string, prelude: string, hasBody: boolean, ctx: Sc
 }
 
 function emitHead(head: string, ctx: ScanContext): void {
-  const normHead = normalize(head);
-  if (staysOneField(normHead)) {
+  const probe = normalize(head + '{}');
+  if (staysOneField(normalize(head))) {
     let matched = false;
-    const probe = normHead + '{}';
     readBlock(makeCtx(probe), {
-      onAtRule(ns, ne, ps, pe, _hb, pc) {
+      onAtRule(ns, ne, ps, pe, hb, pc) {
+        if (!hb) return;
         pc.i = probe.length;
         matched = true;
         emitAtRuleBody(probe.substring(ns, ne), trimRange(probe, ps, pe), true, ctx);

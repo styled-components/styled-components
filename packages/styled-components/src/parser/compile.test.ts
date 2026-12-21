@@ -1123,6 +1123,15 @@ describe('compileWeb', () => {
         expect(warn).toHaveBeenCalledTimes(1);
       });
 
+      it.each([
+        ['selector opening /*', () => tagged`.safe ${'/*'} .child { color: red; }`],
+        ['at-rule prelude opening /*', () => tagged`@media ${'screen /*'} { color: red; }`],
+      ])('drops a rule when an interpolated %s comments out the head suffix', (_label, build) => {
+        resetWarnOnce();
+        expect(compileWeb(build(), {}, '.a')).toEqual([]);
+        expect(warn).toHaveBeenCalledTimes(1);
+      });
+
       it('keeps a parent ending in an escaped space from losing it', () => {
         const src = tagged`@media print { ${'a\\ {&{x:y}}'} b { color: red; } } d { color: red; }`;
         expect(compileWeb(src, {}, '.a', { selfRefSelector: '.a', componentId: 'a' })).toEqual([
