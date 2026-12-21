@@ -118,6 +118,20 @@ const INTERNAL_PROPERTY_NAMES = [
   'popped',
   'removeStyles',
   'renderStyles',
+  // NativeStyle caches + native condition matching
+  '__ofCache',
+  'compileMissed',
+  'compileSlots',
+  'compileThemed',
+  'holdsThemeText',
+  'interpKeyCache',
+  'lastStyles',
+  'prevStyles',
+  'prevTheme',
+  'recordInterpKey',
+  'staticCSS',
+  'themedKeyCache',
+  'themedStyles',
 ];
 
 module.exports = { INTERNAL_PROPERTY_NAMES };

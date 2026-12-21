@@ -18,7 +18,7 @@ const BORDER_COLOR_KEYS = [
   'borderLeftColor',
 ] as const;
 const RN_BORDER_STYLES = new Set(['solid', 'dotted', 'dashed', 'none']);
-const CSS_LINE_STYLES = new Set([
+export const CSS_LINE_STYLES = new Set([
   'none',
   'hidden',
   'dotted',
@@ -30,8 +30,15 @@ const CSS_LINE_STYLES = new Set([
   'inset',
   'outset',
 ]);
-const RN_OUTLINE_STYLES = new Set(['solid', 'dotted', 'dashed']);
-const WEB_ONLY_OUTLINE_STYLES = new Set(['auto', 'double', 'groove', 'ridge', 'inset', 'outset']);
+export const RN_OUTLINE_STYLES = new Set(['solid', 'dotted', 'dashed']);
+export const WEB_ONLY_OUTLINE_STYLES = new Set([
+  'auto',
+  'double',
+  'groove',
+  'ridge',
+  'inset',
+  'outset',
+]);
 
 function warnUnsupportedBorderStyle(name: string): void {
   if (!__DEV__) return;

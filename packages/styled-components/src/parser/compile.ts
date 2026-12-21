@@ -261,7 +261,7 @@ function resolveInterpolation(
 
   const id = (slot as { styledComponentId?: string }).styledComponentId;
   if (id !== undefined) return '.' + id;
-  if (KEYFRAMES_SYMBOL in (slot as object)) {
+  if (!__NATIVE__ && KEYFRAMES_SYMBOL in (slot as object)) {
     if (!compiler || !outKeyframes) return null;
     const compiled = (slot as KeyframesClass).compile(compiler);
     outKeyframes.push(compiled);

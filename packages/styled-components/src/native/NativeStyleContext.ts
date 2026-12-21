@@ -73,6 +73,7 @@ export interface NativeCascadeValues {
    * CSS custom properties contributed by every ancestor on the path to
    * the root, deep-merged so the nearest ancestor wins. Anchors `var()`
    * substitution at render time.
+   * @internal
    */
   customProperties?: ReadonlyMap<string, string>;
   /**
@@ -81,6 +82,7 @@ export interface NativeCascadeValues {
    * only children whose `parentId` equals it are grid items (the spec's
    * direct-children rule). `contentWidth` is the measured content-box
    * width in dp, `0` before the first layout.
+   * @internal
    */
   grid?: {
     ownerId: string;

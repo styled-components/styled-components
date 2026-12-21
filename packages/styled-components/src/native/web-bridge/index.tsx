@@ -31,6 +31,7 @@ import type {
   FlatList as RNFlatList,
   Image as RNImage,
   ImageBackground as RNImageBackground,
+  InputAccessoryView as RNInputAccessoryView,
   KeyboardAvoidingView as RNKeyboardAvoidingView,
   Modal as RNModal,
   Pressable as RNPressable,
@@ -43,6 +44,7 @@ import type {
   Text as RNText,
   TextInput as RNTextInput,
   TouchableHighlight as RNTouchableHighlight,
+  TouchableNativeFeedback as RNTouchableNativeFeedback,
   TouchableOpacity as RNTouchableOpacity,
   TouchableWithoutFeedback as RNTouchableWithoutFeedback,
   View as RNView,
@@ -52,7 +54,7 @@ const reactNativeWeb = require('react-native-web') as Record<string, unknown>;
 
 import type { StyledTextInputProps } from '../textInputTypes';
 import styledWeb from '../../constructors/styled';
-import createTheme from '../../constructors/createTheme';
+import rawCreateTheme from '../../constructors/createTheme';
 import RawThemeProvider, {
   ThemeConsumer,
   ThemeContext,
@@ -64,7 +66,7 @@ import createGlobalStyle from '../../constructors/createGlobalStyle';
 import withTheme from '../../hoc/withTheme';
 import isStyledComponent from '../../utils/isStyledComponent';
 import { warnOnce } from '../../utils/warnOnce';
-import { GLOBAL_ID_PREFIX, IS_BROWSER } from '../../constants';
+import { GLOBAL_ID_PREFIX, IS_BROWSER, SC_VERSION } from '../../constants';
 import { mainSheet, StyleSheetManager } from '../../models/StyleSheetManager';
 import ServerStyleSheet from '../../models/ServerStyleSheet';
 import {
@@ -77,7 +79,7 @@ import {
 import { camelize } from '../camelize';
 import { useEndEventRef } from './endEvents';
 import type { Styled } from '../../constructors/constructWithOptions';
-import type { WebTarget } from '../../types';
+import type { DefaultTheme, RuleSet, WebTarget } from '../../types';
 import type { SafeAreaInsetsProviderProps } from '../safeArea';
 
 const COLOR_SCHEME_ID = GLOBAL_ID_PREFIX + 'rnw-color-scheme';
@@ -271,6 +273,7 @@ const aliases = [
   'FlatList',
   'Image',
   'ImageBackground',
+  'InputAccessoryView',
   'KeyboardAvoidingView',
   'Modal',
   'Pressable',
@@ -283,6 +286,7 @@ const aliases = [
   'Text',
   'TextInput',
   'TouchableHighlight',
+  'TouchableNativeFeedback',
   'TouchableOpacity',
   'TouchableWithoutFeedback',
   'View',
@@ -304,6 +308,11 @@ type BridgedNamespace = {
     'web',
     typeof RNImageBackground,
     React.ComponentPropsWithRef<typeof RNImageBackground>
+  >;
+  InputAccessoryView: Styled<
+    'web',
+    typeof RNInputAccessoryView,
+    React.ComponentPropsWithRef<typeof RNInputAccessoryView>
   >;
   KeyboardAvoidingView: Styled<
     'web',
@@ -341,6 +350,11 @@ type BridgedNamespace = {
     typeof RNTouchableHighlight,
     React.ComponentPropsWithRef<typeof RNTouchableHighlight>
   >;
+  TouchableNativeFeedback: Styled<
+    'web',
+    typeof RNTouchableNativeFeedback,
+    React.ComponentPropsWithRef<typeof RNTouchableNativeFeedback>
+  >;
   TouchableOpacity: Styled<
     'web',
     typeof RNTouchableOpacity,
@@ -358,11 +372,6 @@ type BridgedNamespace = {
     React.ComponentPropsWithRef<typeof RNVirtualizedList>
   >;
 };
-
-// `styled` is the bridge's main export. Setup runs further down once
-// `allLifts`, baselines, etc. are defined; we declare the reference
-// here so it can be exported below.
-let styled: typeof styledWeb & BridgedNamespace;
 
 /**
  * Per-alias baseline styles. Pressable renders as `<div>` (or
@@ -573,7 +582,7 @@ const bridgedShorthands = new Map<string, Factoryish>();
  * web factory's decision, so this asks it rather than repeating the test; the
  * alias getters installed below own every name they define.
  */
-styled = new Proxy(bridgeStyledCall, {
+const styled = new Proxy(bridgeStyledCall, {
   get(target, prop) {
     if (typeof prop === 'string') {
       const cached = bridgedShorthands.get(prop);
@@ -750,53 +759,72 @@ aliases.forEach(alias => {
   });
 });
 
+const themePrefixes = new Set<string>(['sc']);
+
+const createTheme: typeof rawCreateTheme = (defaultTheme, options) => {
+  if (options?.prefix) themePrefixes.add(options.prefix);
+  return rawCreateTheme(defaultTheme, options);
+};
+
 /**
- * Walk an override theme object and emit `{ '--<prefix><path>': value }`
+ * Walk an override theme object and emit `{ '<varPrefix><path>': value }`
  * entries for every leaf. `walkTheme` from `createTheme.shared` builds a
  * nested mirror; this flattens to keys suitable for an inline `style`.
  */
-function flattenThemeToVars(theme: unknown, out: Record<string, string>, path?: string): void {
+function flattenThemeToVars(
+  theme: unknown,
+  out: Record<string, string>,
+  varPrefix: string,
+  path?: string
+): void {
   if (theme == null || typeof theme !== 'object') return;
   for (const key in theme as Record<string, unknown>) {
     const val = (theme as Record<string, unknown>)[key];
     const fullPath = path ? path + '-' + key : key;
     if (val != null && typeof val === 'object') {
-      flattenThemeToVars(val, out, fullPath);
+      flattenThemeToVars(val, out, varPrefix, fullPath);
     } else if (val !== undefined && typeof val !== 'function') {
-      out['--sc-' + fullPath] = String(val);
+      out[varPrefix + fullPath] = String(val);
     }
   }
 }
+
+type ThemeFn = (outerTheme?: DefaultTheme | undefined) => DefaultTheme;
+type ThemeArgument = DefaultTheme | ThemeFn;
 
 /**
  * Bridge ThemeProvider: provides the JS theme context like the upstream
  * `ThemeProvider`, and additionally publishes the override as CSS custom
  * properties on a `display: contents` wrapper. createTheme's sentinels
- * (`var(--sc-<path>, fallback)`) then resolve from the closest ancestor,
+ * (`var(--<prefix>-<path>, fallback)`) then resolve from the closest ancestor,
  * giving native-style scoped overrides on rn-web without consumers
  * mounting `theme.GlobalStyle` per subtree.
- *
- * Function-form themes skip the var publish (would need to call the fn
- * with the outer context); the JS-context path still flows through the
- * underlying provider, so function-interpolation reads keep working.
  */
 function BridgeThemeProvider(props: {
-  theme: unknown;
   children?: React.ReactNode;
+  theme: ThemeArgument;
 }): React.JSX.Element | null {
+  const outerTheme = React.useContext(ThemeContext);
+  const prefixCount = themePrefixes.size;
   const wrapperStyle = React.useMemo(() => {
-    if (typeof props.theme !== 'object' || props.theme === null) return null;
+    let resolved: unknown = props.theme;
+    if (typeof resolved === 'function') {
+      try {
+        resolved = (resolved as ThemeFn)(outerTheme);
+      } catch {
+        return null;
+      }
+    }
+    if (typeof resolved !== 'object' || resolved === null || Array.isArray(resolved)) return null;
     const cssVars: Record<string, string> = {};
-    flattenThemeToVars(props.theme, cssVars);
+    for (const prefix of themePrefixes) {
+      flattenThemeToVars(resolved, cssVars, '--' + prefix + '-');
+    }
     if (Object.keys(cssVars).length === 0) return null;
     return { display: 'contents' as const, ...cssVars };
-  }, [props.theme]);
+  }, [props.theme, outerTheme, prefixCount]);
   if (props.children == null) return null;
-  const inner = React.createElement(
-    RawThemeProvider as React.ComponentType<{ theme: unknown; children?: React.ReactNode }>,
-    { theme: props.theme },
-    props.children
-  );
+  const inner = React.createElement(RawThemeProvider, { theme: props.theme }, props.children);
   if (wrapperStyle === null) return inner;
   return React.createElement('div', { style: wrapperStyle }, inner);
 }
@@ -809,7 +837,7 @@ function BridgeThemeProvider(props: {
  * the named symbol exists, matching the native module surface for
  * drop-in replacement.
  */
-function toStyleSheet(): Record<string, unknown> {
+function toStyleSheet(_rules?: RuleSet<object>): Record<string, unknown> {
   if (__DEV__) {
     warnOnce(
       'web-bridge-to-stylesheet',
@@ -843,6 +871,7 @@ export {
   setAnimationDebug,
   toStyleSheet,
   useTheme,
+  SC_VERSION as version,
   StyleSheetManager,
   ServerStyleSheet,
 };
@@ -872,14 +901,18 @@ export { ParentContext, useParentContext } from '../ParentContext';
 export type { ParentContextValue } from '../ParentContext';
 
 export type {
+  Attrs,
   CompiledAst,
   CSSKeyframes,
   CSSObject,
   CSSProperties,
   CSSPseudos,
+  DataAttributes,
   DefaultTheme,
   ExecutionContext,
   ExecutionProps,
+  FastOmit,
+  Interpolation,
   IStyledComponent,
   IStyledComponentFactory,
   IStyledStatics,
@@ -889,9 +922,12 @@ export type {
   PolymorphicComponentProps,
   RuleSet,
   Runtime,
+  ShouldForwardProp,
   StyledObject,
   StyledOptions,
+  StyleFunction,
 } from '../../types';
+export type { Styled };
 
 /**
  * Accepts the native entry's props and renders its children unchanged:

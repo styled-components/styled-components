@@ -14,11 +14,14 @@ import { renderToString } from 'react-dom/server';
 
 import styled, {
   createGlobalStyle,
+  createTheme as bridgeCreateTheme,
   css,
+  isStyledComponent,
   keyframes,
   ServerStyleSheet,
   StyleSheetManager,
   ThemeProvider as BridgeThemeProvider,
+  toStyleSheet,
 } from '../native/web-bridge';
 import createTheme from '../constructors/createTheme';
 import ThemeProvider from '../models/ThemeProvider';
@@ -844,6 +847,7 @@ describe('rn-web bridge: omniplatform export parity', () => {
     'useNativeStyleContext',
     'useParentContext',
     'useTheme',
+    'version',
     'withTheme',
   ] as const;
 
@@ -871,14 +875,17 @@ describe('rn-web bridge: omniplatform export parity', () => {
     }).not.toThrow();
   });
 
-  it('toStyleSheet returns an empty object and warns once with the sc prefix and a fix', () => {
+  it('toStyleSheet accepts a css RuleSet, returns an empty object, and warns once with the sc prefix and a fix', () => {
     const { resetWarnOnce } = require('../utils/warnOnce');
-    const bridge = require('../native/web-bridge');
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     resetWarnOnce();
     try {
-      expect(bridge.toStyleSheet()).toEqual({});
-      expect(bridge.toStyleSheet()).toEqual({});
+      expect(
+        toStyleSheet(css`
+          background-color: red;
+        `)
+      ).toEqual({});
+      expect(toStyleSheet()).toEqual({});
       expect(warn.mock.calls).toEqual([
         [
           '[sc] `toStyleSheet` is a no-op on the rn-web bridge and returns an empty object. Use the `css` helper to build web styles.',
@@ -887,6 +894,19 @@ describe('rn-web bridge: omniplatform export parity', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it('throws a developer-readable error when accessing an RN-only alias missing from react-native-web', () => {
+    expect(() => styled.InputAccessoryView).toThrow(
+      'InputAccessoryView is not available in the currently-installed version of react-native-web'
+    );
+  });
+
+  it('exposes styled.TouchableNativeFeedback as a bridged factory', () => {
+    const Btn = styled.TouchableNativeFeedback`
+      background-color: rebeccapurple;
+    `;
+    expect(isStyledComponent(Btn)).toBe(true);
   });
 });
 
@@ -1957,19 +1977,41 @@ describe('rn-web bridge: ThemeProvider publishes CSS vars for scoped overrides',
     expect(outer.style.getPropertyValue('--sc-colors-bg')).toBe('#fff');
   });
 
-  it('function-form theme skips var publish but still provides JS context', () => {
+  it('function-form theme resolves against outer ThemeContext and publishes CSS custom properties', () => {
     const Probe = styled.View`
       color: ${(p: { theme: { fg: string } }) => p.theme.fg};
     `;
     const { container } = render(
-      <BridgeThemeProvider theme={() => ({ fg: 'rgb(1, 2, 3)' })}>
-        <Probe testID="fn-themed" />
+      <BridgeThemeProvider theme={{ bg: '#111', fg: 'rgb(9, 9, 9)' }}>
+        <BridgeThemeProvider theme={outer => ({ ...outer, fg: 'rgb(1, 2, 3)' })}>
+          <Probe testID="fn-themed" />
+        </BridgeThemeProvider>
       </BridgeThemeProvider>
     );
     const probe = container.querySelector('[data-testid="fn-themed"]') as HTMLElement;
     expect(probe).not.toBeNull();
-    expect(probe.parentElement?.style.display).not.toBe('contents');
+    const wrapper = probe.parentElement as HTMLElement;
+    expect(wrapper.style.display).toBe('contents');
+    expect(wrapper.style.getPropertyValue('--sc-fg')).toBe('rgb(1, 2, 3)');
+    expect(wrapper.style.getPropertyValue('--sc-bg')).toBe('#111');
     expect(readAllCss()).toContain('rgb(1, 2, 3)');
+  });
+
+  it('publishes CSS custom properties under custom prefixes registered via createTheme', () => {
+    const customTheme = bridgeCreateTheme({ colors: { accent: '#0e0e10' } }, { prefix: 'ds' });
+    const Swatch = styled.View`
+      background-color: ${customTheme.colors.accent};
+    `;
+    const { container } = render(
+      <BridgeThemeProvider theme={{ colors: { accent: '#123456' } }}>
+        <Swatch testID="custom-prefix-swatch" />
+      </BridgeThemeProvider>
+    );
+    const node = container.querySelector('[data-testid="custom-prefix-swatch"]') as HTMLElement;
+    const wrapper = node.parentElement as HTMLElement;
+    expect(wrapper.style.display).toBe('contents');
+    expect(wrapper.style.getPropertyValue('--ds-colors-accent')).toBe('#123456');
+    expect(wrapper.style.getPropertyValue('--sc-colors-accent')).toBe('#123456');
   });
 
   it('a styled component reads scoped var() value from the nearest provider', () => {

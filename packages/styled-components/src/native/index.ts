@@ -1,4 +1,5 @@
 import React from 'react';
+import { SC_VERSION } from '../constants';
 import constructWithOptions, { Styled } from '../constructors/constructWithOptions';
 import createTheme from '../constructors/createTheme.native';
 import css from '../constructors/css';
@@ -146,14 +147,18 @@ const toStyleSheet = (rules: RuleSet<object>) => {
 };
 
 export {
+  Attrs,
   CompiledAst,
   CSSKeyframes,
   CSSObject,
   CSSProperties,
   CSSPseudos,
+  DataAttributes,
   DefaultTheme,
   ExecutionContext,
   ExecutionProps,
+  FastOmit,
+  Interpolation,
   IStyledComponent,
   IStyledComponentFactory,
   IStyledStatics,
@@ -163,9 +168,12 @@ export {
   PolymorphicComponentProps,
   RuleSet,
   Runtime,
+  ShouldForwardProp,
   StyledObject,
   StyledOptions,
+  StyleFunction,
 } from '../types';
+export type { Styled };
 export {
   matchMedia,
   useBreakpoint,
@@ -181,8 +189,6 @@ export type {
   NativeCascadeValues,
   NativeStyleContextValue,
 } from './NativeStyleContext';
-export { ParentContext, useParentContext } from './ParentContext';
-export type { ParentContextValue } from './ParentContext';
 export { SafeAreaInsetsProvider } from './safeArea';
 export type { SafeAreaInsets, SafeAreaInsetsProviderProps } from './safeArea';
 export {
@@ -196,5 +202,6 @@ export {
   ThemeProvider,
   toStyleSheet,
   useTheme,
+  SC_VERSION as version,
   withTheme,
 };
