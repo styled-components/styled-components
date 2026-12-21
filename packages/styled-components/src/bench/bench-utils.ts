@@ -27,7 +27,16 @@ const BENCH_RUNS_OVERRIDE: number | null = (() => {
   return n;
 })();
 
-function scaleIterations(iterations: number): number {
+/** Module sink to keep V8 from dead-code-eliminating timed expressions. */
+let benchSink: unknown = 0;
+
+/** Records `value` in {@link benchSink} so timed calls stay observable. */
+export function consume(value: unknown): void {
+  benchSink = value;
+}
+
+/** Scales nominal iterations by `SC_BENCH_ITER_SCALE` (minimum 1). */
+export function scaleIterations(iterations: number): number {
   return Math.max(1, Math.floor(iterations * BENCH_ITER_SCALE));
 }
 
@@ -119,12 +128,12 @@ export interface CompareBenchOptions extends BenchOptions {
 /**
  * Interleaved A/B comparison benchmark.
  *
- * Standard `bench()` runs A, then B sequentially;V8's tier-up behavior and
+ * Standard `bench()` runs A, then B sequentially; V8's tier-up behavior and
  * heap state diverge between the two, adding systemic bias. `compareBench`
- * runs A and B alternately per sample, forcing parity on warmup, heap
- * pressure, and GC state. Takes median across samples.
+ * alternates which side runs first across rounds, forcing parity on position,
+ * warmup, heap pressure, and GC state. Takes median across samples.
  *
- * Returns { aMedian, bMedian, aSpread, bSpread } in ms.
+ * Returns { aMedian, bMedian } in ms.
  */
 export function compareBench(
   name: string,
@@ -133,34 +142,59 @@ export function compareBench(
   b: { name: string; fn: (i: number) => void },
   options: Omit<CompareBenchOptions, 'iterations'> = {}
 ): { aMedian: number; bMedian: number } {
-  let { runs = 9, nameWidth = 50, precision = 2, warmupMax = 5000, label } = options;
+  let {
+    beforeIteration,
+    label,
+    nameWidth = 50,
+    precision = 2,
+    runs = 9,
+    warmupMax = 5000,
+  } = options;
   if (BENCH_RUNS_OVERRIDE !== null) {
     runs = BENCH_RUNS_OVERRIDE;
   }
 
   const nIter = scaleIterations(iterations);
 
-  // Shared warmup;both functions run the same number of warmup iterations
+  // Shared warmup; both functions run the same number of warmup iterations
   // so V8 transitions to the same tier for both before measurement.
   const warmup = Math.min(Math.max(nIter / 10, 100), warmupMax);
   if (gc) gc();
-  for (let i = 0; i < warmup; i++) a.fn(i);
+  for (let i = 0; i < warmup; i++) {
+    if (beforeIteration) beforeIteration();
+    a.fn(i);
+  }
   if (gc) gc();
-  for (let i = 0; i < warmup; i++) b.fn(i);
+  for (let i = 0; i < warmup; i++) {
+    if (beforeIteration) beforeIteration();
+    b.fn(i);
+  }
 
   const aSamples: number[] = [];
   const bSamples: number[] = [];
 
   for (let run = 0; run < runs; run++) {
-    if (gc) gc();
-    const tA = performance.now();
-    for (let i = 0; i < nIter; i++) a.fn(i);
-    aSamples.push(performance.now() - tA);
+    const runAFirst = run % 2 === 0;
+    const first = runAFirst ? a : b;
+    const second = runAFirst ? b : a;
+    const firstSamples = runAFirst ? aSamples : bSamples;
+    const secondSamples = runAFirst ? bSamples : aSamples;
 
     if (gc) gc();
-    const tB = performance.now();
-    for (let i = 0; i < nIter; i++) b.fn(i);
-    bSamples.push(performance.now() - tB);
+    const tFirst = performance.now();
+    for (let i = 0; i < nIter; i++) {
+      if (beforeIteration) beforeIteration();
+      first.fn(i);
+    }
+    firstSamples.push(performance.now() - tFirst);
+
+    if (gc) gc();
+    const tSecond = performance.now();
+    for (let i = 0; i < nIter; i++) {
+      if (beforeIteration) beforeIteration();
+      second.fn(i);
+    }
+    secondSamples.push(performance.now() - tSecond);
   }
 
   aSamples.sort((x, y) => x - y);

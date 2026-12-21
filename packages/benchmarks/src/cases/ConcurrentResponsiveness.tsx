@@ -269,10 +269,10 @@ export default function ConcurrentResponsiveness({
   benchmarkRunning?: boolean;
   /** Called with the finished report so the harness can close its own run. */
   onBenchmarkComplete?: (payload: {
-    sampleCount: number;
-    mean: number;
-    stdDev: number;
-    report: InstrumentReport;
+    discardedQueries: number;
+    durationMs: number;
+    inputCount: number;
+    insertRuleCalls: number;
   }) => void;
 }) {
   const [axis] = React.useState(() => readAxis());

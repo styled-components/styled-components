@@ -5,23 +5,20 @@
     "build": "webpack-cli --config webpack.config.js",
     "open": "open ./index.html",
     "bench:headless": "pnpm bench:headless:creation && pnpm bench:headless:ssr && pnpm bench:headless:rsc",
-    "bench:headless:creation": "node --expose-gc headless/creation.mjs",
-    "bench:headless:ssr": "node --expose-gc headless/ssr.mjs",
-    "bench:headless:rsc": "node --expose-gc headless/rsc.mjs"
+    "bench:headless:creation": "NODE_ENV=production node --expose-gc headless/creation.mjs",
+    "bench:headless:ssr": "NODE_ENV=production node --expose-gc headless/ssr.mjs",
+    "bench:headless:rsc": "NODE_ENV=production node --expose-gc headless/rsc.mjs"
   },
   "dependencies": {
     "@emotion/react": "11.14.0",
     "@emotion/styled": "11.14.1",
-    "classnames": "2.5.1",
     "d3-scale-chromatic": "3.1.0",
-    "goober": "2.1.18",
     "prop-types": "15.8.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-native-web": "^0.21.2",
     "styled-components": "workspace:*",
-    "styled-components-v6": "npm:styled-components@6.4.1",
-    "styled-jsx": "5.1.7"
+    "styled-components-v6": "npm:styled-components@6.7.0"
   },
   "devDependencies": {
     "@babel/core": "^7.24.5",

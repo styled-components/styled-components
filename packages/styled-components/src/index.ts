@@ -1,4 +1,5 @@
-import styled, { LibraryStyled, Styled, StyledInstance } from './constructors/styled';
+import styled from './constructors/styled';
+import type { LibraryStyled, Styled, StyledInstance } from './constructors/styled';
 
 export * from './base';
 
@@ -32,4 +33,5 @@ export {
   SupportedHTMLElements,
   WebTarget,
 } from './types';
-export { styled as default, LibraryStyled, Styled, styled, StyledInstance };
+export { styled as default, styled };
+export type { LibraryStyled, Styled, StyledInstance };

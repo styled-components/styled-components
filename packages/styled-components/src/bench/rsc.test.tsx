@@ -3,44 +3,108 @@
  *
  * Run: pnpm --filter styled-components bench:rsc
  *
- * Measures server-side renderToString performance with IS_RSC=true,
- * including the style component each instance renders, extension chains,
- * wrapped components, and keyframe handling. Output bytes are in rscBytes.test.tsx.
+ * Two sections:
+ *   - server graph only (no registry write): renderToString with IS_RSC=true and no ServerStyleSheet
+ *   - two-graph Flight + SSR ServerStyleSheet: end-to-end RSC + SSR style collection via rscStream.ts
+ *
+ * Output bytes are in rscBytes.test.tsx.
  */
 
-// Mock React.cache ; scoped per render via manual clear
-const mockCacheStore = new Map<Function, any>();
-
-jest.mock('react', () => {
-  const actual = jest.requireActual('react');
-  return {
-    ...actual,
-    cache: (fn: Function) => () => {
-      if (!mockCacheStore.has(fn)) mockCacheStore.set(fn, fn());
-      return mockCacheStore.get(fn);
-    },
-  };
-});
-
-jest.mock('../utils/isRsc', () => ({ IS_RSC: true }));
-
-import React from 'react';
-import ReactDOMServer from 'react-dom/server';
-import styled, {
-  keyframes,
-  createGlobalStyle,
-  StyleSheetManager,
-  configureServerStyles,
-} from '../index';
+import type ReactTypes from 'react';
+import type ReactDOMServerTypes from 'react-dom/server';
+import { performance } from 'perf_hooks';
+import type * as IndexTypes from '../index';
 import rtlPlugin from '../plugins/rtl';
+import { renderPage, styleTags } from '../test/rscStream';
+import { bench as _bench, consume, scaleIterations } from './bench-utils';
 
-import { bench as _bench } from './bench-utils';
+// Mock React.cache for the server-graph-only suite; scoped per render via manual clear.
+const mockCacheStore = new Map<Function, unknown>();
+
+let React!: typeof ReactTypes;
+let ReactDOMServer!: typeof ReactDOMServerTypes;
+let styled!: typeof IndexTypes.default;
+let keyframes!: typeof IndexTypes.keyframes;
+let createGlobalStyle!: typeof IndexTypes.createGlobalStyle;
+let StyleSheetManager!: typeof IndexTypes.StyleSheetManager;
+let configureServerStyles!: typeof IndexTypes.configureServerStyles;
+
+function loadSingleGraphRsc(): void {
+  jest.isolateModules(() => {
+    jest.doMock('react', () => {
+      const actual = jest.requireActual('react');
+      return {
+        ...actual,
+        cache: (fn: Function) => () => {
+          if (!mockCacheStore.has(fn)) mockCacheStore.set(fn, fn());
+          return mockCacheStore.get(fn);
+        },
+      };
+    });
+    jest.doMock('../utils/isRsc', () => ({ IS_RSC: true }));
+
+    try {
+      React = require('react');
+      ReactDOMServer = require('react-dom/server');
+      const sc: typeof IndexTypes = require('../index');
+      styled = sc.default;
+      keyframes = sc.keyframes;
+      createGlobalStyle = sc.createGlobalStyle;
+      StyleSheetManager = sc.StyleSheetManager;
+      configureServerStyles = sc.configureServerStyles;
+    } finally {
+      jest.dontMock('react');
+      jest.dontMock('../utils/isRsc');
+    }
+  });
+}
 
 const rscOpts = { warmupMax: 200, beforeIteration: () => mockCacheStore.clear() };
 const bench = (name: string, iterations: number, fn: (i: number) => void) =>
   _bench(name, iterations, fn, rscOpts);
 
+async function benchAsync<T>(
+  name: string,
+  iterations: number,
+  fn: (i: number) => Promise<T>,
+  defaultRuns = 3
+): Promise<T> {
+  const runsEnv = process.env.SC_BENCH_RUNS;
+  const parsedRuns = runsEnv ? parseInt(runsEnv, 10) : NaN;
+  const runs = Number.isFinite(parsedRuns) && parsedRuns >= 1 ? parsedRuns : defaultRuns;
+  const nIter = scaleIterations(iterations);
+
+  let last = await fn(0);
+  consume(last);
+
+  const samples: number[] = [];
+  for (let run = 0; run < runs; run++) {
+    const t0 = performance.now();
+    for (let i = 0; i < nIter; i++) {
+      last = await fn(i);
+      consume(last);
+    }
+    samples.push(performance.now() - t0);
+  }
+
+  samples.sort((a, b) => a - b);
+  const median = samples[Math.floor(runs / 2)];
+  const ops = (nIter / median) * 1000;
+  const opsStr =
+    ops >= 1e3
+      ? (ops / 1e3).toFixed(1) + 'K/s'
+      : ops >= 10
+        ? ops.toFixed(0) + '/s'
+        : ops.toFixed(1) + '/s';
+  console.log(`  ${name.padEnd(55)} ${median.toFixed(1).padStart(7)}ms  ${opsStr.padStart(10)}`);
+  return last;
+}
+
 describe('RSC benchmarks', () => {
+  beforeAll(() => {
+    loadSingleGraphRsc();
+  });
+
   it('React baseline (renderToString without SC)', () => {
     console.log('\n--- React renderToString baseline (1K iterations, median of 5) ---');
 
@@ -80,8 +144,10 @@ describe('RSC benchmarks', () => {
     });
   });
 
-  it('single component renderToString', () => {
-    console.log('\n--- Single component renderToString (1K iterations, median of 5) ---');
+  it('single component renderToString (server graph only, no registry write)', () => {
+    console.log(
+      '\n--- Single component renderToString (server graph only, no registry write; 1K iterations, median of 5) ---'
+    );
 
     const Static = styled.div`
       color: red;
@@ -90,7 +156,7 @@ describe('RSC benchmarks', () => {
     `;
 
     bench('static component', 1_000, () => {
-      ReactDOMServer.renderToString(React.createElement(Static, null, 'hello'));
+      consume(ReactDOMServer.renderToString(React.createElement(Static, null, 'hello')));
     });
 
     const Dynamic = styled.div<{ $color: string }>`
@@ -101,8 +167,10 @@ describe('RSC benchmarks', () => {
 
     const colors = ['red', 'blue', 'green', 'orange', 'purple'];
     bench('dynamic component (5 color variants)', 1_000, i => {
-      ReactDOMServer.renderToString(
-        React.createElement(Dynamic, { $color: colors[i % colors.length] }, 'hello')
+      consume(
+        ReactDOMServer.renderToString(
+          React.createElement(Dynamic, { $color: colors[i % colors.length] }, 'hello')
+        )
       );
     });
 
@@ -112,12 +180,14 @@ describe('RSC benchmarks', () => {
     `;
 
     bench('component with attrs', 1_000, () => {
-      ReactDOMServer.renderToString(React.createElement(WithAttrs, null, 'click'));
+      consume(ReactDOMServer.renderToString(React.createElement(WithAttrs, null, 'click')));
     });
   });
 
-  it('inheritance chains', () => {
-    console.log('\n--- Inheritance chains (1K iterations, median of 5) ---');
+  it('inheritance chains (server graph only, no registry write)', () => {
+    console.log(
+      '\n--- Inheritance chains (server graph only, no registry write; 1K iterations, median of 5) ---'
+    );
 
     const Base = styled.div`
       padding: 16px;
@@ -166,8 +236,10 @@ describe('RSC benchmarks', () => {
     });
   });
 
-  it('pages of 4000 elements (chains, user classes, wrappers)', () => {
-    console.log('\n--- Pages of 4000 elements (20 iterations, median of 5) ---');
+  it('pages of 4000 elements (server graph only, no registry write)', () => {
+    console.log(
+      '\n--- Pages of 4000 elements (server graph only, no registry write; 20 iterations, median of 5) ---'
+    );
 
     // A render with no style registry warns once; the bench has none.
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -241,8 +313,10 @@ describe('RSC benchmarks', () => {
     warn.mockRestore();
   });
 
-  it('repeated instances (per-instance emission)', () => {
-    console.log('\n--- Repeated instances, one tag each (1K iterations, median of 5) ---');
+  it('repeated instances (server graph only, no registry write)', () => {
+    console.log(
+      '\n--- Repeated instances (server graph only, no registry write; 1K iterations, median of 5) ---'
+    );
 
     const Item = styled.div`
       color: red;
@@ -294,8 +368,10 @@ describe('RSC benchmarks', () => {
     });
   });
 
-  it('keyframes', () => {
-    console.log('\n--- Keyframes (1K iterations, median of 5) ---');
+  it('keyframes (server graph only, no registry write)', () => {
+    console.log(
+      '\n--- Keyframes (server graph only, no registry write; 1K iterations, median of 5) ---'
+    );
 
     const spin = keyframes`
       from { transform: rotate(0deg); }
@@ -336,8 +412,10 @@ describe('RSC benchmarks', () => {
     });
   });
 
-  it('global styles', () => {
-    console.log('\n--- GlobalStyle (1K iterations, median of 5) ---');
+  it('global styles (server graph only, no registry write)', () => {
+    console.log(
+      '\n--- GlobalStyle (server graph only, no registry write; 1K iterations, median of 5) ---'
+    );
 
     const GlobalStatic = createGlobalStyle`
       body { margin: 0; font-family: system-ui; }
@@ -369,8 +447,10 @@ describe('RSC benchmarks', () => {
     });
   });
 
-  it('realistic page', () => {
-    console.log('\n--- Realistic page (500 iterations, median of 5) ---');
+  it('realistic page (server graph only, no registry write)', () => {
+    console.log(
+      '\n--- Realistic page (server graph only, no registry write; 500 iterations, median of 5) ---'
+    );
 
     const Container = styled.div`
       max-width: 900px;
@@ -453,8 +533,10 @@ describe('RSC benchmarks', () => {
     });
   });
 
-  it('realistic page under a StyleSheetManager and configured server plugins', () => {
-    console.log('\n--- Realistic page (200 iterations, median of 5) ---');
+  it('realistic page under a StyleSheetManager and configured server plugins (server graph only, no registry write)', () => {
+    console.log(
+      '\n--- Realistic page with manager/plugins (server graph only, no registry write; 200 iterations, median of 5) ---'
+    );
 
     const Page = styled.main`
       max-width: 960px;
@@ -544,10 +626,76 @@ describe('RSC benchmarks', () => {
     configureServerStyles({ plugins: [rtlPlugin] });
     try {
       bench('configured server plugins, no manager', 200, () => {
-        ReactDOMServer.renderToString(page);
+        consume(ReactDOMServer.renderToString(page));
       });
     } finally {
       configureServerStyles({ plugins: [] });
     }
+  });
+
+  it('two-graph Flight + SSR ServerStyleSheet (full style collection)', async () => {
+    console.log('\n--- Two-graph RSC + SSR ServerStyleSheet (emits <style> tags) ---');
+    // `renderPage` creates fresh module graphs via `loadRscGraph` and `loadSsrGraph` on
+    // every call and does not accept pre-loaded graphs, while the Flight/client-module
+    // helpers (`startFlight`, manifests, `withClientModules`) stay private to `rscStream.ts`.
+    // Each iteration below therefore includes module-graph boot cost.
+
+    const badgeColors = ['red', 'blue', 'green', 'orange', 'purple'];
+    const renderSingle = async () =>
+      renderPage({
+        server: ({ library: { styled: sscStyled }, react: rscReact }) => {
+          const Box = sscStyled.div`
+            color: red;
+            padding: 16px;
+          `;
+          const Tag = sscStyled.span<{ $color: string }>`
+            color: ${p => p.$color};
+          `;
+          return rscReact.createElement(
+            Box,
+            null,
+            rscReact.createElement(Tag, { $color: 'blue' }, 'hello')
+          );
+        },
+      });
+
+    const renderCards = async () =>
+      renderPage({
+        server: ({ library: { styled: sscStyled }, react: rscReact }) => {
+          const Card = sscStyled.div`
+            background: white;
+            border: 1px solid #e5e7eb;
+            border-radius: 8px;
+            padding: 24px;
+          `;
+          const Badge = sscStyled.span<{ $variant: string }>`
+            color: ${p => p.$variant};
+            padding: 4px 8px;
+          `;
+          return rscReact.createElement(
+            'div',
+            null,
+            Array.from({ length: 50 }, (_, index) =>
+              rscReact.createElement(
+                Card,
+                { key: index },
+                rscReact.createElement(
+                  Badge,
+                  { $variant: badgeColors[index % badgeColors.length] },
+                  'tag'
+                )
+              )
+            )
+          );
+        },
+      });
+
+    const singlePage = await benchAsync('two-graph: static + dynamic component', 5, renderSingle);
+    expect(singlePage.flight.errors).toEqual([]);
+    expect(styleTags(singlePage.streamed).length).toBeGreaterThan(0);
+
+    const cardsPage = await benchAsync('two-graph: 50 cards with 5 badge variants', 5, renderCards);
+    expect(cardsPage.flight.errors).toEqual([]);
+    expect(styleTags(cardsPage.streamed).length).toBeGreaterThan(0);
   });
 });

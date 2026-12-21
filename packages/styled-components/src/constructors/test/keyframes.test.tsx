@@ -5,14 +5,11 @@ import Keyframes from '../../models/Keyframes';
 import { StyleSheetManager } from '../../models/StyleSheetManager';
 import ThemeProvider from '../../models/ThemeProvider';
 import { getRenderedCSS, resetStyled } from '../../test/utils';
+import createCompiler, { mainCompiler } from '../../utils/compiler';
 import { resetWarnOnce } from '../../utils/warnOnce';
 import createTheme from '../createTheme';
 import css from '../css';
 import keyframes from '../keyframes';
-
-// Disable isStaticRules optimization since we're not
-// testing for WebStyle specifics here
-jest.mock('../../utils/isStaticRules', () => () => false);
 
 let styled: ReturnType<typeof resetStyled>;
 
@@ -449,7 +446,8 @@ describe('keyframes', () => {
         animation: none;
       }
       .e {
-        animation: b 1s linear, a 1s linear;
+        animation: b 1s linear,
+          a 1s linear;
       }
       .f {
         animation: a 1s linear;
@@ -584,5 +582,36 @@ describe('keyframes', () => {
       >
       </style>
     `);
+  });
+
+  it('memoizes compile() per compiler instance and compiles separately for distinct compilers', () => {
+    const spin = keyframes`
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    `;
+    const mainSpy = jest.spyOn(mainCompiler, 'compile');
+    const pluginCompiler = createCompiler({ plugins: [prefixPlugin] });
+    const pluginSpy = jest.spyOn(pluginCompiler, 'compile');
+
+    try {
+      const first = spin.compile(mainCompiler);
+      const second = spin.compile(mainCompiler);
+      const third = spin.compile();
+
+      expect(second).toBe(first);
+      expect(third).toBe(first);
+      expect(mainSpy).toHaveBeenCalledTimes(1);
+
+      const withPluginFirst = spin.compile(pluginCompiler);
+      const withPluginSecond = spin.compile(pluginCompiler);
+
+      expect(withPluginSecond).toBe(withPluginFirst);
+      expect(withPluginFirst).not.toBe(first);
+      expect(withPluginFirst.name).not.toBe(first.name);
+      expect(pluginSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      mainSpy.mockRestore();
+      pluginSpy.mockRestore();
+    }
   });
 });

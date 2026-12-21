@@ -8,7 +8,7 @@ Components that do not wrap one another follow definition order, server componen
 
 What is not ordered by the tree:
 
-- When the same two components wrap each other in both directions (`<B as={A}>` on one page, `<A as={B}>` on another), the pair keeps definition order once both have rendered in one page load, and development warns once naming both. When one of the two extends the other's base, the base stays first.
+- When the same two components wrap each other in both directions (`<B as={A}>` on one page, `<A as={B}>` on another) in one page load, the first-seen order stays and the closing wrap is refused, with a development warning naming both components. When one of the two extends the other's base, the base stays first.
 - With streaming, a component first rendered in a later chunk sits after every component an earlier chunk already sent. This decides a tie only between components that do not wrap one another yet meet on one element through a selector that reaches another element, such as a parent's `& > *` against its child's own styles. Raise one side's specificity to fix the outcome.
 - When a wrapping component moves after the one it wraps, it can pass unrelated components and change which of those it beats on ties.
 - A move can change cascade layer order when the moved component holds a layer's first appearance. Declare the order up front with one `@layer` statement in a global style; development warns when a move changes it.

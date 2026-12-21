@@ -72,10 +72,10 @@ export function getPassthroughKeys(camel: string): readonly string[] | undefined
 
 const HORIZONTAL_POSITION_KEYWORDS = new Set(['left', 'right']);
 const VERTICAL_POSITION_KEYWORDS = new Set(['top', 'bottom']);
-const POSITION_KEYWORDS = new Set(['left', 'right', 'top', 'bottom', 'center']);
-const SIZE_KEYWORDS = new Set(['auto', 'cover', 'contain']);
-const SINGLE_REPEAT_KEYWORDS = new Set(['repeat-x', 'repeat-y']);
-const TWO_VALUE_REPEAT_KEYWORDS = new Set(['repeat', 'no-repeat', 'space', 'round']);
+export const POSITION_KEYWORDS = new Set(['left', 'right', 'top', 'bottom', 'center']);
+export const SIZE_KEYWORDS = new Set(['auto', 'cover', 'contain']);
+export const SINGLE_REPEAT_KEYWORDS = new Set(['repeat-x', 'repeat-y']);
+export const TWO_VALUE_REPEAT_KEYWORDS = new Set(['repeat', 'no-repeat', 'space', 'round']);
 
 function isLengthPercentageToken(t: Token): boolean {
   if (t.kind === TokenKind.Function) {

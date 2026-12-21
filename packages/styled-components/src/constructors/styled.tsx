@@ -1,7 +1,7 @@
 import createStyledComponent from '../models/StyledComponent';
 import { BaseObject, TargetProps, WebTarget } from '../types';
 import type { SupportedHTMLElements } from '../utils/domElements';
-import constructWithOptions, { Styled as StyledInstance } from './constructWithOptions';
+import constructWithOptions, { type Styled as StyledInstance } from './constructWithOptions';
 
 /**
  * Create a styled component from an HTML element or React component.
@@ -67,7 +67,7 @@ const styled = new Proxy(baseStyled, {
 };
 
 export default styled;
-export { StyledInstance };
+export type { StyledInstance };
 
 /**
  * This is the type of the `styled` HOC.

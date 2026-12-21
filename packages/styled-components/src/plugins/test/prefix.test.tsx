@@ -2,14 +2,14 @@ import { render } from '@testing-library/react';
 import React from 'react';
 import { StyleSheetManager } from '../../models/StyleSheetManager';
 import { getRenderedCSS, resetStyled } from '../../test/utils';
+import createCompiler from '../../utils/compiler';
 import prefixPlugin from '../prefix';
 
 let styled: ReturnType<typeof resetStyled>;
 
 /**
- * Browser floor = React's documented JS env APIs (Map, Set, Symbol, Promise,
- * Object.assign, requestAnimationFrame): Chrome 45 / Firefox 36 / Safari 9 /
- * iOS 9 / Edge 12. Prefix only when CanIUse still shows prefixed support
+ * Browser floor = React 19 / ES2020: Chrome 80+ / Edge 80+ / Safari 13.1+ /
+ * Firefox 74+. Prefix only when CanIUse still shows prefixed support
  * (`y x` / `a x`) in at least one floor browser.
  */
 describe('prefixPlugin', () => {
@@ -36,14 +36,12 @@ describe('prefixPlugin', () => {
       ".b {
         -webkit-appearance: none;
         -moz-appearance: none;
-        -ms-appearance: none;
         appearance: none;
       }"
     `);
   });
 
-  // caniuse: user-select-none. At floor all major browsers `y x`.
-  // Safari keeps the webkit form in caniuse's unprefixed-from map.
+  // caniuse: user-select-none. Safari keeps the webkit form at the ES2020 floor.
   it('prefixes user-select', () => {
     const Comp = styled.div`
       user-select: none;
@@ -52,8 +50,6 @@ describe('prefixPlugin', () => {
     expect(getRenderedCSS()).toMatchInlineSnapshot(`
       ".b {
         -webkit-user-select: none;
-        -moz-user-select: none;
-        -ms-user-select: none;
         user-select: none;
       }"
     `);
@@ -70,48 +66,6 @@ describe('prefixPlugin', () => {
       ".b {
         -webkit-backdrop-filter: blur(4px);
         backdrop-filter: blur(4px);
-      }"
-    `);
-  });
-
-  // caniuse: css-sticky. At floor Safari/iOS `y x`. Unprefixed Safari 13+.
-  it('prefixes position: sticky', () => {
-    const Comp = styled.div`
-      position: sticky;
-    `;
-    renderWithPrefix(Comp);
-    expect(getRenderedCSS()).toMatchInlineSnapshot(`
-      ".b {
-        position: sticky;
-      }"
-    `);
-  });
-
-  // caniuse: css-filters. At floor Chrome/Safari `y x`.
-  // Unprefixed Chrome 53 / Safari 9.1.
-  it('prefixes filter', () => {
-    const Comp = styled.div`
-      filter: blur(2px);
-    `;
-    renderWithPrefix(Comp);
-    expect(getRenderedCSS()).toMatchInlineSnapshot(`
-      ".b {
-        -webkit-filter: blur(2px);
-        filter: blur(2px);
-      }"
-    `);
-  });
-
-  // caniuse: css-clip-path. At floor Chrome/Safari `a x`.
-  it('prefixes clip-path', () => {
-    const Comp = styled.div`
-      clip-path: circle(50%);
-    `;
-    renderWithPrefix(Comp);
-    expect(getRenderedCSS()).toMatchInlineSnapshot(`
-      ".b {
-        -webkit-clip-path: circle(50%);
-        clip-path: circle(50%);
       }"
     `);
   });
@@ -145,31 +99,7 @@ describe('prefixPlugin', () => {
     `);
   });
 
-  // caniuse: css-placeholder. At floor Chrome/Safari `a x`, Firefox `y x`.
-  it('expands ::placeholder selectors', () => {
-    const Comp = styled.input`
-      &::placeholder {
-        color: gray;
-      }
-    `;
-    renderWithPrefix(Comp);
-    expect(getRenderedCSS()).toMatchInlineSnapshot(`
-      ".b::-webkit-input-placeholder {
-        color: gray;
-      }
-      .b::-moz-placeholder {
-        color: gray;
-      }
-      .b:-ms-input-placeholder {
-        color: gray;
-      }
-      .b::placeholder {
-        color: gray;
-      }"
-    `);
-  });
-
-  // caniuse: css-placeholder notes also cover :read-only / :read-write moz forms.
+  // caniuse: :read-only / :read-write moz forms needed for Firefox 74-77.
   it('expands :read-only selectors', () => {
     const Comp = styled.input`
       &:read-only {
@@ -187,23 +117,7 @@ describe('prefixPlugin', () => {
     `);
   });
 
-  // caniuse: css-writing-mode. At floor Chrome/Safari `y x`.
-  // Unprefixed Chrome 48 / Safari 11.
-  it('prefixes writing-mode', () => {
-    const Comp = styled.div`
-      writing-mode: vertical-rl;
-    `;
-    renderWithPrefix(Comp);
-    expect(getRenderedCSS()).toMatchInlineSnapshot(`
-      ".b {
-        -webkit-writing-mode: vertical-rl;
-        writing-mode: vertical-rl;
-      }"
-    `);
-  });
-
-  // caniuse: css-hyphens. At floor Firefox/Safari/Edge `y x`.
-  // Unprefixed Safari 17 / Edge 105.
+  // caniuse: css-hyphens. Safari unprefixed from 17.
   it('prefixes hyphens', () => {
     const Comp = styled.div`
       hyphens: auto;
@@ -212,8 +126,6 @@ describe('prefixPlugin', () => {
     expect(getRenderedCSS()).toMatchInlineSnapshot(`
       ".b {
         -webkit-hyphens: auto;
-        -moz-hyphens: auto;
-        -ms-hyphens: auto;
         hyphens: auto;
       }"
     `);
@@ -232,20 +144,6 @@ describe('prefixPlugin', () => {
     `);
   });
 
-  // caniuse: multicolumn. At floor Chrome/Firefox `a x`.
-  it('prefixes column-count', () => {
-    const Comp = styled.div`
-      column-count: 3;
-    `;
-    renderWithPrefix(Comp);
-    expect(getRenderedCSS()).toMatchInlineSnapshot(`
-      ".b {
-        -webkit-column-count: 3;
-        column-count: 3;
-      }"
-    `);
-  });
-
   // caniuse: css-line-clamp. At floor Chrome/Safari `y x` (webkit-prefixed form).
   it('prefixes line-clamp', () => {
     const Comp = styled.div`
@@ -256,34 +154,6 @@ describe('prefixPlugin', () => {
       ".b {
         -webkit-line-clamp: 3;
         line-clamp: 3;
-      }"
-    `);
-  });
-
-  // caniuse: font-feature. At floor Chrome `y x`. Unprefixed Chrome 48.
-  it('prefixes font-feature-settings', () => {
-    const Comp = styled.div`
-      font-feature-settings: 'smcp';
-    `;
-    renderWithPrefix(Comp);
-    expect(getRenderedCSS()).toMatchInlineSnapshot(`
-      ".b {
-        -webkit-font-feature-settings: 'smcp';
-        font-feature-settings: 'smcp';
-      }"
-    `);
-  });
-
-  // caniuse: css-logical-props. At floor Chrome/Safari `a x` for -webkit-margin-start.
-  it('prefixes margin-inline-start', () => {
-    const Comp = styled.div`
-      margin-inline-start: 8px;
-    `;
-    renderWithPrefix(Comp);
-    expect(getRenderedCSS()).toMatchInlineSnapshot(`
-      ".b {
-        -webkit-margin-start: 8px;
-        margin-inline-start: 8px;
       }"
     `);
   });
@@ -302,7 +172,7 @@ describe('prefixPlugin', () => {
     `);
   });
 
-  // caniuse: text-size-adjust. At floor iOS `y x`, Edge `y x`.
+  // caniuse: text-size-adjust. At floor iOS `y x`.
   it('prefixes text-size-adjust', () => {
     const Comp = styled.div`
       text-size-adjust: 100%;
@@ -311,31 +181,28 @@ describe('prefixPlugin', () => {
     expect(getRenderedCSS()).toMatchInlineSnapshot(`
       ".b {
         -webkit-text-size-adjust: 100%;
-        -ms-text-size-adjust: 100%;
         text-size-adjust: 100%;
       }"
     `);
   });
 
-  // caniuse: css-snappoints. At floor Safari/Edge `a x`.
-  it('prefixes scroll-snap-type', () => {
-    const Comp = styled.div`
-      scroll-snap-type: x mandatory;
-    `;
-    renderWithPrefix(Comp);
-    expect(getRenderedCSS()).toMatchInlineSnapshot(`
-      ".b {
-        -webkit-scroll-snap-type: x mandatory;
-        scroll-snap-type: x mandatory;
-      }"
-    `);
-  });
-
-  it('does not prefix properties already unprefixed at the React JS floor', () => {
-    const Comp = styled.div`
+  it('does not prefix properties or selectors unprefixed at the React 19 / ES2020 floor', () => {
+    const Comp = styled.input`
       display: flex;
       transform: translateX(1px);
       transition: opacity 200ms;
+      position: sticky;
+      filter: blur(2px);
+      clip-path: circle(50%);
+      writing-mode: vertical-rl;
+      column-count: 3;
+      font-feature-settings: 'smcp';
+      margin-inline-start: 8px;
+      padding-inline-end: 4px;
+      scroll-snap-type: x mandatory;
+      &::placeholder {
+        color: gray;
+      }
     `;
     renderWithPrefix(Comp);
     expect(getRenderedCSS()).toMatchInlineSnapshot(`
@@ -343,6 +210,18 @@ describe('prefixPlugin', () => {
         display: flex;
         transform: translateX(1px);
         transition: opacity 200ms;
+        position: sticky;
+        filter: blur(2px);
+        clip-path: circle(50%);
+        writing-mode: vertical-rl;
+        column-count: 3;
+        font-feature-settings: 'smcp';
+        margin-inline-start: 8px;
+        padding-inline-end: 4px;
+        scroll-snap-type: x mandatory;
+      }
+      .b::placeholder {
+        color: gray;
       }"
     `);
   });
@@ -450,7 +329,6 @@ describe('prefixPlugin', () => {
           transform-style: preserve-3d;
           -webkit-appearance: none;
           -moz-appearance: none;
-          -ms-appearance: none;
           appearance: none;
         }"
       `);
@@ -529,13 +407,139 @@ describe('prefixPlugin', () => {
         ".c {
           -webkit-appearance: none;
           -moz-appearance: none;
-          -ms-appearance: none;
           appearance: none;
         }
         .d {
           appearance: auto;
         }"
       `);
+    });
+  });
+
+  describe('composed property+value prefixing and selector lists', () => {
+    const compile = (css: string, selector = '.a') =>
+      createCompiler({ plugins: [prefixPlugin] }).compile(css, selector);
+
+    it('prefixes both mask-image and image-set() together', () => {
+      expect(compile('mask-image: image-set(url(a.png) 1x, url(a-2x.png) 2x);')).toEqual([
+        '.a{-webkit-mask-image:-webkit-image-set(url(a.png) 1x, url(a-2x.png) 2x);mask-image:-webkit-image-set(url(a.png) 1x, url(a-2x.png) 2x);mask-image:image-set(url(a.png) 1x, url(a-2x.png) 2x);}',
+      ]);
+    });
+
+    it('does not double-prefix mask-image when -webkit-image-set() is already authored', () => {
+      expect(compile('mask-image: -webkit-image-set(url(a.png) 1x);')).toEqual([
+        '.a{-webkit-mask-image:-webkit-image-set(url(a.png) 1x);mask-image:-webkit-image-set(url(a.png) 1x);}',
+      ]);
+    });
+
+    it('rewrites each selector independently in a comma-joined :read-only and :read-write list', () => {
+      expect(compile('.a::placeholder, .b:read-only { color: gray; }', '')).toEqual([
+        '.a::placeholder{color:gray;}',
+        '.b:-moz-read-only{color:gray;}',
+        '.b:read-only{color:gray;}',
+      ]);
+      expect(prefixPlugin.rw?.('.a:read-only, .b:read-write')).toEqual([
+        '.a:-moz-read-only',
+        '.a:read-only',
+        '.b:-moz-read-write',
+        '.b:read-write',
+      ]);
+    });
+
+    it('leaves ::placeholder untouched', () => {
+      expect(prefixPlugin.rw?.('.a::placeholder')).toBe('.a::placeholder');
+    });
+
+    it('does not split commas inside functional pseudo-classes', () => {
+      expect(prefixPlugin.rw?.(':is(.a, .b):read-only')).toEqual([
+        ':is(.a, .b):-moz-read-only',
+        ':is(.a, .b):read-only',
+      ]);
+    });
+
+    it('preserves trailing escaped spaces in comma-separated selector lists', () => {
+      expect(prefixPlugin.rw?.('.a\\ , .b:read-only')).toEqual([
+        '.a\\ ',
+        '.b:-moz-read-only',
+        '.b:read-only',
+      ]);
+    });
+
+    it('skips empty segments in comma-separated selector lists', () => {
+      expect(prefixPlugin.rw?.('.a:read-write, , .b:read-only')).toEqual([
+        '.a:-moz-read-write',
+        '.a:read-write',
+        '.b:-moz-read-only',
+        '.b:read-only',
+      ]);
+    });
+
+    it('ends unclosed strings on raw newlines when splitting selector lists', () => {
+      expect(prefixPlugin.rw?.('[a="x\n], .b:read-only')).toEqual([
+        '[a="x\n]',
+        '.b:-moz-read-only',
+        '.b:read-only',
+      ]);
+      expect(prefixPlugin.rw?.('[a="x\\\r\n,"], .b:read-only')).toEqual([
+        '[a="x\\\r\n,"]',
+        '.b:-moz-read-only',
+        '.b:read-only',
+      ]);
+    });
+
+    it('matches nested block closers with a stack when splitting selector lists', () => {
+      expect(prefixPlugin.rw?.(':is([a)], .b):read-only')).toEqual([
+        ':is([a)], .b):-moz-read-only',
+        ':is([a)], .b):read-only',
+      ]);
+      expect(prefixPlugin.rw?.('{a, b}, .c:read-only')).toEqual([
+        '{a, b}',
+        '.c:-moz-read-only',
+        '.c:read-only',
+      ]);
+    });
+
+    it('leaves -moz-image-set() and quoted image-set() inside url() untouched', () => {
+      expect(
+        prefixPlugin.decl?.('background-image', '-moz-image-set(url(a.png) 1x)')
+      ).toBeUndefined();
+      expect(prefixPlugin.decl?.('background-image', 'url("image-set(a)")')).toBeUndefined();
+      expect(prefixPlugin.decl?.('background-image', 'url(image-set(a))')).toBeUndefined();
+      expect(compile('mask-image: -moz-image-set(url(a.png) 1x);')).toEqual([
+        '.a{-webkit-mask-image:-moz-image-set(url(a.png) 1x);mask-image:-moz-image-set(url(a.png) 1x);}',
+      ]);
+      expect(compile('mask-image: url("image-set(a)");')).toEqual([
+        '.a{-webkit-mask-image:url("image-set(a)");mask-image:url("image-set(a)");}',
+      ]);
+      expect(compile('mask-image: image-set(url(a.png) 1x);')).toEqual([
+        '.a{-webkit-mask-image:-webkit-image-set(url(a.png) 1x);mask-image:-webkit-image-set(url(a.png) 1x);mask-image:image-set(url(a.png) 1x);}',
+      ]);
+    });
+
+    it('keeps strings open across hex escapes followed by a newline in selectors and image-set values', () => {
+      expect(prefixPlugin.rw?.('[a="\\31\n],"], .b:read-only')).toEqual([
+        '[a="\\31\n],"]',
+        '.b:-moz-read-only',
+        '.b:read-only',
+      ]);
+      expect(
+        prefixPlugin.decl?.('background-image', 'url("a\\31\n x image-set(b)")')
+      ).toBeUndefined();
+      expect(
+        prefixPlugin.decl?.(
+          'background-image',
+          'cross-fade(url("a\\31\nx"), image-set(url(b.png) 1x))'
+        )
+      ).toEqual([
+        {
+          prop: 'background-image',
+          value: 'cross-fade(url("a\\31\nx"), -webkit-image-set(url(b.png) 1x))',
+        },
+        {
+          prop: 'background-image',
+          value: 'cross-fade(url("a\\31\nx"), image-set(url(b.png) 1x))',
+        },
+      ]);
     });
   });
 });

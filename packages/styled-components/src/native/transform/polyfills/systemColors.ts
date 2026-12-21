@@ -111,24 +111,28 @@ const DEPRECATED_SYSTEM_COLOR_ALIAS: Record<string, string> = {
   windowtext: 'canvastext',
 };
 
-const ALL_SYSTEM_COLOR_KEYS: ReadonlySet<string> = new Set([
-  ...Object.keys(SYSTEM_COLOR_LITERAL),
-  ...Object.keys(IOS_SYSTEM_COLOR_LITERAL),
-  ...Object.keys(ANDROID_SYSTEM_COLOR_LITERAL),
-  ...Object.keys(SYSTEM_COLOR_PLATFORM),
-  ...Object.keys(IOS_SYSTEM_COLOR_PLATFORM),
-  ...Object.keys(ANDROID_SYSTEM_COLOR_PLATFORM),
-  ...Object.keys(DEPRECATED_SYSTEM_COLOR_ALIAS),
-]);
+const hasOwn = Object.prototype.hasOwnProperty;
+
+function isSystemColorKey(key: string): boolean {
+  return (
+    hasOwn.call(SYSTEM_COLOR_PLATFORM, key) ||
+    hasOwn.call(DEPRECATED_SYSTEM_COLOR_ALIAS, key) ||
+    hasOwn.call(SYSTEM_COLOR_LITERAL, key) ||
+    hasOwn.call(IOS_SYSTEM_COLOR_LITERAL, key) ||
+    hasOwn.call(ANDROID_SYSTEM_COLOR_LITERAL, key) ||
+    hasOwn.call(IOS_SYSTEM_COLOR_PLATFORM, key) ||
+    hasOwn.call(ANDROID_SYSTEM_COLOR_PLATFORM, key)
+  );
+}
 
 /** True for CSS system color identifiers and deprecated Appendix A aliases (ASCII case-insensitive). */
 export function isCssSystemColorKeyword(ident: string): boolean {
-  return ALL_SYSTEM_COLOR_KEYS.has(ident.toLowerCase());
+  return isSystemColorKey(ident.toLowerCase());
 }
 
 export function getSystemColorPlatformColor(keyword: string): unknown | null {
   const key = keyword.toLowerCase();
-  if (!ALL_SYSTEM_COLOR_KEYS.has(key)) return null;
+  if (!isSystemColorKey(key)) return null;
   const alias = DEPRECATED_SYSTEM_COLOR_ALIAS[key];
   const canonical = alias ?? key;
   const os = getPlatformOS();

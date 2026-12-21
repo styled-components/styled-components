@@ -6,7 +6,7 @@
  * memory bounded under unbounded interpolation variation.
  */
 export function fifoSet<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
-  if (map.size >= limit) {
+  if (!map.has(key) && map.size >= limit) {
     const oldest = map.keys().next().value;
     if (oldest !== undefined) map.delete(oldest);
   }

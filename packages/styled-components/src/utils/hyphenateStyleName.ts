@@ -20,14 +20,16 @@ export default function hyphenateStyleName(string: string): string {
   }
 
   let output = '';
+  let last = 0;
   for (let i = 0; i < string.length; i++) {
     const code = string.charCodeAt(i);
     if (code >= UPPER_A && code <= UPPER_Z) {
-      output += '-' + String.fromCharCode(code + UPPER_TO_LOWER);
-    } else {
-      output += string[i];
+      output += string.slice(last, i) + '-' + String.fromCharCode(code + UPPER_TO_LOWER);
+      last = i + 1;
     }
   }
 
+  if (last === 0) return string.startsWith('ms-') ? '-' + string : string;
+  output += string.slice(last);
   return output.startsWith('ms-') ? '-' + output : output;
 }

@@ -201,6 +201,7 @@ export interface Compiler {
    * `evaluateForFastPath` for slots that resolved to a `css\`...\`` fragment.
    * Same parser, emitter, plugin set, namespace, and decl/selector transforms
    * as `compile`.
+   * @internal
    */
   emit: (
     source: import('./parser/source').Source,
@@ -210,6 +211,7 @@ export interface Compiler {
   ) => string[];
 }
 
+/** @internal */
 export interface CompilerEmitOptions {
   componentId: string;
   /** @internal */
@@ -873,4 +875,4 @@ export type MakeAttrsOptional<P extends BaseObject, K extends PropertyKey> = [K]
   ? P
   : FastOmit<P, K & keyof P> & { [Key in Extract<keyof P, K>]?: P[Key] };
 
-export type InsertionTarget = HTMLElement | ShadowRoot;
+export type InsertionTarget = HTMLElement | ShadowRoot | CSSStyleSheet;

@@ -1,5 +1,5 @@
 import Keyframes from '../models/Keyframes';
-import { wholeStatements } from '../parser/parser';
+import { wholeStatements } from '../parser/scan';
 import { Interpolation, Styles } from '../types';
 import generateComponentId from '../utils/generateComponentId';
 import {

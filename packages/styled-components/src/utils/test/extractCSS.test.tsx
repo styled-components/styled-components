@@ -97,4 +97,20 @@ describe('extractCSS', () => {
       "
     `);
   });
+
+  it('extracts CSS from a browser sheet when __SERVER__ and __DEV__ are both false', () => {
+    const globals = globalThis as unknown as { __DEV__: boolean; __SERVER__: boolean };
+    const prevDev = globals.__DEV__;
+    const prevServer = globals.__SERVER__;
+    globals.__DEV__ = false;
+    globals.__SERVER__ = false;
+    try {
+      const sheet = new StyleSheet({ isServer: false });
+      sheet.insertRules('prod-extract', 'a', ['.a { color: crimson; }']);
+      expect(extractCSS(sheet)).toContain('color: crimson');
+    } finally {
+      globals.__DEV__ = prevDev;
+      globals.__SERVER__ = prevServer;
+    }
+  });
 });

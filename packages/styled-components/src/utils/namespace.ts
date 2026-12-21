@@ -11,7 +11,7 @@ import {
   STOP_RPAREN,
   STOP_WS,
   trimRange,
-} from '../parser/parser';
+} from '../parser/scan';
 import * as $ from './charCodes';
 import type { SelectorTransform } from './compiler';
 
@@ -40,26 +40,17 @@ const TRAILING_HEX_ESCAPE = /(?:^|[^\\])(?:\\\\)*\\[\da-f]{1,6}$/i;
 /** The form of `namespace` for `createNamespaceTransform`, or `undefined` when blank. */
 export function namespaceForm(namespace: string): NamespaceForm | undefined {
   const trimmed = trimRange(namespace);
-  if (trimmed === '') return undefined;
+  if (!trimmed) return undefined;
 
   const compound = isOneCompound(trimmed);
   if (!compound && !staysOneField(trimmed)) return { join: '', prefix: '' };
 
-  // Trimming removed the whitespace that ends a trailing hex escape.
   const written = TRAILING_HEX_ESCAPE.test(trimmed) ? trimmed + ' ' : trimmed;
   return { join: compound ? written : '', prefix: written + ' ' };
 }
 
-/**
- * Whether the trimmed namespace is one closed compound without a pseudo-element. The scan stops at
- * a top-level byte only, and a colon's end restarts it with no state to carry, so every character
- * is read once.
- */
 function isOneCompound(trimmed: string): boolean {
-  const first = trimmed.charCodeAt(0);
-  if (first !== $.HASH && first !== $.DOT && first !== $.OPEN_BRACKET && first !== $.COLON) {
-    return false;
-  }
+  if (!'#.[:'.includes(trimmed[0])) return false;
 
   const len = trimmed.length;
   let stop = len;
@@ -74,32 +65,27 @@ function isOneCompound(trimmed: string): boolean {
     from = stop + 1
   ) {
     if (trimmed.charCodeAt(stop) !== $.COLON) return false;
-
     PSEUDO_ELEMENT.lastIndex = stop;
     if (PSEUDO_ELEMENT.test(trimmed)) return false;
   }
   return stop === len;
 }
 
-/**
- * The item with the namespace written for the root it names, else the item behind the prefix.
- * `ROOT_ITEM.lastIndex` is 0 between calls: a miss resets it, and a hit's end is read, then cleared.
- */
-function prefixItem(item: string, namespace: NamespaceForm): string {
-  const { join } = namespace;
+function prefixItem(item: string, { join, prefix }: NamespaceForm): string {
   const first = item.charCodeAt(0);
-  const mayBeRoot =
-    join !== '' &&
-    ((first | $.UPPER_TO_LOWER) === $.LOWER_H || first === $.COLON || first === $.ASTERISK);
-  if (!mayBeRoot || !ROOT_ITEM.test(item)) return namespace.prefix + item;
+  if (
+    !join ||
+    ((first | $.UPPER_TO_LOWER) !== $.LOWER_H && first !== $.COLON && first !== $.ASTERISK) ||
+    !ROOT_ITEM.test(item)
+  ) {
+    return prefix + item;
+  }
 
   const nameEnd = ROOT_ITEM.lastIndex;
   ROOT_ITEM.lastIndex = 0;
-  if (first === $.ASTERISK || item.charCodeAt(1) === $.COLON) {
-    return ':is(' + join + ',' + join + ' *)' + item.substring(first === $.ASTERISK ? 1 : 0);
-  }
-
-  return item.substring(0, nameEnd) + join + item.substring(nameEnd);
+  return first === $.ASTERISK || item.charCodeAt(1) === $.COLON
+    ? ':is(' + join + ',' + join + ' *)' + item.substring(first === $.ASTERISK ? 1 : 0)
+    : item.substring(0, nameEnd) + join + item.substring(nameEnd);
 }
 
 /**
@@ -110,13 +96,12 @@ function prefixItem(item: string, namespace: NamespaceForm): string {
  * never reach a selector transform, so they take no namespace.
  */
 export function createNamespaceTransform(form: NamespaceForm): SelectorTransform {
-  if (form.prefix === '') return () => [];
-
-  return selector => {
-    if (selector.indexOf(',') === -1) return prefixItem(selector, form);
-
-    const parts = splitTopLevelCommas(selector);
-    for (let i = 0; i < parts.length; i++) parts[i] = prefixItem(parts[i], form);
-    return parts.join(',');
-  };
+  return !form.prefix
+    ? () => []
+    : selector =>
+        selector.indexOf(',') === -1
+          ? prefixItem(selector, form)
+          : splitTopLevelCommas(selector)
+              .map(part => prefixItem(part, form))
+              .join(',');
 }

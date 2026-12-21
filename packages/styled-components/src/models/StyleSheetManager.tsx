@@ -45,14 +45,6 @@ function warnUnsupportedPlugins(plugins: SCPlugin[] | undefined): void {
   }
 }
 
-// Reset once per RSC render.
-const ensureSheetReset: (() => void) | null = IS_RSC
-  ? React.cache(() => {
-      mainSheet.names.clear();
-      mainSheet.clearTag();
-    })
-  : null;
-
 type ServerStylesHolder = { namespace?: unknown; plugins?: unknown };
 
 let serverStylesHolder: ServerStylesHolder | undefined;
@@ -116,14 +108,7 @@ let lastCompiler: Compiler | undefined;
 
 /** Item by item, so an inline `plugins={[rtlPlugin]}` (a new array on every render) still matches the last one. */
 function samePlugins(a: SCPlugin[] | undefined, b: SCPlugin[] | undefined): boolean {
-  if (a === b) return true;
-  if (!a || !b || a.length !== b.length) return false;
-
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-
-  return true;
+  return a === b || (!!a && a.length === b?.length && a.every((p, i) => p === b[i]));
 }
 
 /**
@@ -132,6 +117,7 @@ function samePlugins(a: SCPlugin[] | undefined, b: SCPlugin[] | undefined): bool
  * away on every card.
  */
 function compilerFor(namespace: string | undefined, plugins: SCPlugin[] | undefined): Compiler {
+  if (!namespace && !plugins?.length) return mainCompiler;
   if (lastCompiler && lastNamespace === namespace && samePlugins(lastPlugins, plugins)) {
     return lastCompiler;
   }
@@ -188,11 +174,8 @@ export type IStyleSheetContext = {
 };
 
 const defaultContextValue: IStyleSheetContext = {
-  shouldForwardProp: undefined,
-  styleSheet: mainSheet,
   compiler: mainCompiler,
-  namespace: undefined,
-  plugins: undefined,
+  styleSheet: mainSheet,
 };
 
 export const StyleSheetContext = !IS_RSC
@@ -206,16 +189,9 @@ export const StyleSheetContext = !IS_RSC
 
 export const StyleSheetConsumer = StyleSheetContext.Consumer;
 
-export type ICompilerContext = Compiler | void;
-
 export function useStyleSheetContext() {
   // biome-ignore lint/correctness/useHookAtTopLevel: IS_RSC is a load-time constant, so this branch is fixed for the whole bundle rather than varying per render
   if (!IS_RSC) return React.useContext(StyleSheetContext);
-
-  // Reset mainSheet once per render to prevent HMR accumulation.
-  // React.cache ensures this runs exactly once per render, so calling
-  // it here AND in StyleSheetManager is safe; whichever runs first wins.
-  if (ensureSheetReset) ensureSheetReset();
 
   return currentScope() ?? serverDefaults();
 }
@@ -263,7 +239,8 @@ export type IStyleSheetManager = React.PropsWithChildren<{
    */
   nonce?: undefined | string;
   /**
-   * Provide an alternate DOM node to host generated styles; useful for iframes.
+   * Provide an alternate DOM node or Constructable `CSSStyleSheet` to host generated styles;
+   * useful for iframes, Shadow DOM, and sharing styles across Shadow Roots via `adoptedStyleSheets`.
    */
   target?: undefined | InsertionTarget;
 }>;
@@ -271,8 +248,6 @@ export type IStyleSheetManager = React.PropsWithChildren<{
 /** Configure style injection for descendant styled components (target element, plugins, prop forwarding). */
 export function StyleSheetManager(props: IStyleSheetManager): React.JSX.Element {
   if (IS_RSC) {
-    if (ensureSheetReset) ensureSheetReset();
-
     const parent = currentScope() ?? serverDefaults();
     const hasCompilerProps = props.plugins !== undefined || props.namespace !== undefined;
     const namespace = (props.namespace ?? parent.namespace) || undefined;
@@ -282,11 +257,7 @@ export function StyleSheetManager(props: IStyleSheetManager): React.JSX.Element 
 
     if (__DEV__ && hasCompilerProps) warnUnsupportedPlugins(props.plugins);
 
-    const compiler = !hasCompilerProps
-      ? parent.compiler
-      : !namespace && !plugins?.length
-        ? mainCompiler
-        : compilerFor(namespace, plugins);
+    const compiler = hasCompilerProps ? compilerFor(namespace, plugins) : parent.compiler;
 
     // A compiler is built from one namespace and plugin list, so the same compiler implies the same namespace.
     if (
@@ -313,64 +284,57 @@ export function StyleSheetManager(props: IStyleSheetManager): React.JSX.Element 
   // biome-ignore-start lint/correctness/useHookAtTopLevel: the early return above is gated on IS_RSC, a load-time constant, so every render in a given bundle either reaches all of these hooks or none of them
   const parentContext = useStyleSheetContext();
   const { styleSheet } = parentContext;
+  const { children, namespace, nonce, plugins, sheet, target } = props;
 
-  const resolvedStyleSheet = React.useMemo(() => {
-    if (props.sheet) return props.sheet;
-
-    // One response has one nonce and one flushed tag, and a target names a node only the browser has.
-    if (styleSheet.server) return styleSheet;
-
-    if (props.target) {
-      return reconstructSheet(
-        styleSheet,
-        props.nonce !== undefined
-          ? { target: props.target, nonce: props.nonce }
-          : { target: props.target },
-        false
-      );
-    }
-
-    if (props.nonce !== undefined) return reconstructSheet(styleSheet, { nonce: props.nonce });
-
-    return styleSheet;
-  }, [props.nonce, props.sheet, props.target, styleSheet]);
+  const resolvedStyleSheet = React.useMemo(
+    () =>
+      sheet ||
+      (styleSheet.server || (!target && nonce === undefined)
+        ? styleSheet
+        : reconstructSheet(
+            styleSheet,
+            target ? (nonce !== undefined ? { nonce, target } : { target }) : { nonce },
+            !target
+          )),
+    [nonce, sheet, target, styleSheet]
+  );
 
   // Setting one of `namespace` and `plugins` inherits the other from the
   // parent. An explicit empty array disables inherited plugins, and an empty
   // string disables an inherited namespace.
-  const resolvedNamespace = (props.namespace ?? parentContext.namespace) || undefined;
-  const resolvedPlugins = props.plugins ?? parentContext.plugins;
+  const resolvedNamespace = (namespace ?? parentContext.namespace) || undefined;
+  const resolvedPlugins = plugins ?? parentContext.plugins;
 
+  const stablePluginsRef = React.useRef<SCPlugin[] | undefined>(resolvedPlugins);
+  const stablePlugins = samePlugins(stablePluginsRef.current, resolvedPlugins)
+    ? stablePluginsRef.current
+    : (stablePluginsRef.current = resolvedPlugins);
+
+  const hasCompilerProps = plugins !== undefined || namespace !== undefined;
   const compiler = React.useMemo(() => {
-    if (props.plugins === undefined && props.namespace === undefined) {
-      return parentContext.compiler;
-    }
-    warnUnsupportedPlugins(props.plugins);
-    if (!resolvedNamespace && !resolvedPlugins?.length) return mainCompiler;
-    return createCompiler({
-      options: { namespace: resolvedNamespace },
-      plugins: resolvedPlugins,
-    });
-  }, [props.namespace, props.plugins, parentContext.compiler, resolvedNamespace, resolvedPlugins]);
+    if (!hasCompilerProps) return parentContext.compiler;
+    if (__DEV__ && plugins !== undefined) warnUnsupportedPlugins(stablePlugins);
+    return compilerFor(resolvedNamespace, stablePlugins);
+  }, [hasCompilerProps, parentContext.compiler, resolvedNamespace, stablePlugins]);
 
   const shouldForwardProp =
     'shouldForwardProp' in props ? props.shouldForwardProp : parentContext.shouldForwardProp;
 
   const styleSheetContextValue = React.useMemo(
     () => ({
-      shouldForwardProp,
-      styleSheet: resolvedStyleSheet,
       compiler,
       namespace: resolvedNamespace,
-      plugins: resolvedPlugins,
+      plugins: stablePlugins,
+      shouldForwardProp,
+      styleSheet: resolvedStyleSheet,
     }),
-    [shouldForwardProp, resolvedStyleSheet, compiler, resolvedNamespace, resolvedPlugins]
+    [shouldForwardProp, resolvedStyleSheet, compiler, resolvedNamespace, stablePlugins]
   );
   // biome-ignore-end lint/correctness/useHookAtTopLevel: end of the IS_RSC-gated region
 
   return (
     <StyleSheetContext.Provider value={styleSheetContextValue}>
-      {props.children}
+      {children}
     </StyleSheetContext.Provider>
   );
 }

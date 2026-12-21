@@ -12,6 +12,8 @@ export interface Tag {
 /** Group-aware Tag that lays rules out in the order's position order */
 export interface GroupedTag {
   /** @internal */
+  _order: Order;
+  /** @internal */
   attachGroups(groups: readonly number[]): void;
   /** @internal */
   clearGroup(group: number): void;
@@ -23,9 +25,7 @@ export interface GroupedTag {
   groupSizes: Uint32Array;
   insertRules(group: number, rules: string[]): void;
   length: number;
-  /** @internal */
-  order: Order;
-  tag: Tag;
+  tag: Tag | { readonly length: number };
 }
 
 export type SheetOptions = {
@@ -36,12 +36,10 @@ export type SheetOptions = {
 
 export interface Sheet {
   /** @internal */
-  claimNameForId(id: string, name: string): boolean;
+  _order: Order;
   clearNames(id: string): void;
   clearRules(id: string): void;
   clearTag(): void;
-  /** @internal */
-  getProvisionalRules(id: string, name: string): string[] | undefined;
   getTag(): GroupedTag;
   hasNameForId(id: string, name: string): boolean;
   insertRules(id: string, name: string, rules: string[], placement?: Placement): void;
@@ -51,11 +49,8 @@ export interface Sheet {
   learn(outerId: string, innerId: string): void;
   names: Map<string, Set<string>>;
   options: SheetOptions;
-  /** @internal */
-  order: Order;
   registerName(id: string, name: string): number;
   rehydrate(): void;
-  /** @internal */
-  stashProvisionalRules(id: string, name: string, rules: string[]): void;
+  tag?: GroupedTag | undefined;
   toString(): string;
 }

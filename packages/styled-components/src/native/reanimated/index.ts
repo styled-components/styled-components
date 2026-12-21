@@ -134,4 +134,4 @@ const reanimatedAdapter: AnimationAdapter = {
 
 setAnimationAdapter(reanimatedAdapter);
 
-export { reanimatedAdapter };
+export {};

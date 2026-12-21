@@ -1,14 +1,11 @@
-import { emitWeb } from '../parser/emit-web';
-import { parse, wrapAst } from '../parser/parser';
-import { compileWebFilled, dropMarked } from '../parser/compile';
+import { compileWebFilled } from '../parser/compile';
+import { compileWebString } from '../parser/web-compile';
 import type { Compiler } from '../types';
 import { rewriteBridgeValue, rewriteDisabledTokens, wrapComponentNots } from './bridgeRewrites';
 import { EMPTY_ARRAY, EMPTY_OBJECT } from './empties';
 import throwStyledError from './error';
 import { SEED, phash } from './hash';
 import { createNamespaceTransform, namespaceForm } from './namespace';
-import { normalize } from './normalize';
-import { CAN_HOLD_REFERENCE, hasReferenceMarker } from './serverReference';
 import { warnOnce } from './warnOnce';
 
 export { normalize } from './normalize';
@@ -48,27 +45,12 @@ export type ICreateCompiler = {
 };
 
 function composeDecl(prev: DeclTransform, next: DeclTransform): DeclTransform {
-  return (p: string, v: string) => {
+  return (p, v) => {
     const first = prev(p, v);
     if (!first) return next(p, v);
-
-    if (Array.isArray(first)) {
-      const out: DeclResult[] = [];
-      for (let i = 0; i < first.length; i++) {
-        const item = first[i];
-        const mapped = next(item.prop, item.value);
-        if (!mapped) {
-          out.push(item);
-        } else if (Array.isArray(mapped)) {
-          for (let j = 0; j < mapped.length; j++) out.push(mapped[j]);
-        } else {
-          out.push(mapped);
-        }
-      }
-      return out.length === 1 ? out[0] : out;
-    }
-
-    return next(first.prop, first.value) || first;
+    if (!Array.isArray(first)) return next(first.prop, first.value) || first;
+    const out = first.flatMap(d => next(d.prop, d.value) || d);
+    return out.length === 1 ? out[0] : out;
   };
 }
 
@@ -118,57 +100,36 @@ export function resetSeenPlugins(): void {
 }
 
 function composeRw(prev: SelectorTransform, next: SelectorTransform): SelectorTransform {
-  return (s: string) => {
+  return s => {
     const first = prev(s);
-    if (Array.isArray(first)) {
-      const out: string[] = [];
-      for (let i = 0; i < first.length; i++) {
-        const mapped = next(first[i]);
-        if (Array.isArray(mapped)) {
-          for (let j = 0; j < mapped.length; j++) out.push(mapped[j]);
-        } else {
-          out.push(mapped);
-        }
-      }
-      return out.length === 1 ? out[0] : out;
-    }
-    return next(first);
+    if (!Array.isArray(first)) return next(first);
+    const out = first.flatMap(x => next(x));
+    return out.length === 1 ? out[0] : out;
   };
 }
 
-/**
- * The string-input pipeline both compilers share. The author's CSS parses as the root block, so
- * the parser's brace repair keeps a stray `}` inside it; the wrapper is added as an AST node.
- */
 function compileCss(
   css: string,
   selector: string,
   prefix: string,
   componentId: string,
-  rw: SelectorTransform | undefined,
-  decl: DeclTransform | undefined
+  rw?: SelectorTransform,
+  decl?: DeclTransform
 ): string[] {
-  const wrapSelector = prefix && selector ? prefix + ' ' + selector : prefix || selector;
-  const body = parse(normalize(css));
-  const wrapped = wrapSelector ? wrapAst(body, wrapSelector) : body;
-  const ast = CAN_HOLD_REFERENCE && hasReferenceMarker(css) ? dropMarked(wrapped) : wrapped;
-  return emitWeb(ast, '', { selfRefSelector: selector, componentId, rw, decl });
+  return compileWebString(css, prefix && selector ? prefix + ' ' + selector : prefix || selector, {
+    componentId,
+    decl,
+    rw,
+    selfRefSelector: selector,
+  });
 }
 
-/**
- * The selector rewrite behind the rn-web bridge: `base` with the `:not()` runs behind a
- * component head (the component as selectors spell it, `''` for none) wrapped as well.
- */
 function bridgeHeadRw(base: SelectorTransform, head: string): SelectorTransform {
-  if (head === '') return base;
-
-  // One closure rather than `composeRw(base, wrap)`: measured 7-8% faster per emit.
+  if (!head) return base;
   return selector => {
     const first = base(selector);
     if (typeof first === 'string') return wrapComponentNots(first, head);
-
-    const out: string[] = [];
-    for (let i = 0; i < first.length; i++) out.push(wrapComponentNots(first[i], head));
+    const out = first.map(s => wrapComponentNots(s, head));
     return out.length === 1 ? out[0] : out;
   };
 }
@@ -182,26 +143,23 @@ function bridgeHeadRw(base: SelectorTransform, head: string): SelectorTransform 
 export const mainCompiler: Compiler = {
   hash: '',
   compile: (css, selector = '', prefix = '', componentId = '&') =>
-    compileCss(
-      css,
-      selector,
-      prefix,
-      componentId,
-      __NATIVE_WEB__ ? rewriteDisabledTokens : undefined,
-      __NATIVE_WEB__ ? rewriteBridgeValue : undefined
-    ),
+    __NATIVE_WEB__
+      ? compileCss(css, selector, prefix, componentId, rewriteDisabledTokens, rewriteBridgeValue)
+      : compileCss(css, selector, prefix, componentId),
   emit: (source, filled, parentSelector, { componentId, fragments, ids }) =>
     compileWebFilled(
       source,
       filled,
       parentSelector,
-      {
-        selfRefSelector: parentSelector,
-        componentId,
-        ids,
-        rw: __NATIVE_WEB__ ? bridgeHeadRw(rewriteDisabledTokens, parentSelector) : undefined,
-        decl: __NATIVE_WEB__ ? rewriteBridgeValue : undefined,
-      },
+      __NATIVE_WEB__
+        ? {
+            componentId,
+            decl: rewriteBridgeValue,
+            ids,
+            rw: bridgeHeadRw(rewriteDisabledTokens, parentSelector),
+            selfRefSelector: parentSelector,
+          }
+        : { componentId, ids, selfRefSelector: parentSelector },
       fragments
     ),
 };
@@ -210,10 +168,6 @@ export default function createCompiler({
   options = EMPTY_OBJECT,
   plugins = EMPTY_ARRAY,
 }: ICreateCompiler = EMPTY_OBJECT) {
-  // Multiple plugins compose left-to-right. The hash includes plugin names
-  // and the namespace so different configs produce different class names
-  // and cache keys.
-  // A namespace is the first selector transform, ahead of every plugin's.
   const namespace = options.namespace ? namespaceForm(options.namespace) : undefined;
   const namespaceKey = namespace ? options.namespace : undefined;
   let postProcessSelector: SelectorTransform | undefined = namespace
@@ -221,79 +175,67 @@ export default function createCompiler({
     : undefined;
   let postProcessDecl: DeclTransform | undefined;
   let h = SEED;
-  for (let i = 0; i < plugins.length; i++) {
-    const plugin = plugins[i];
+  for (const plugin of plugins) {
     const name = plugin?.name;
     if (!name) throw throwStyledError(15);
     if (__DEV__) notePluginName(plugin, namespaceKey);
     h = phash(h, name);
-    const rw = plugin.rw;
-    if (rw) {
-      postProcessSelector = postProcessSelector ? composeRw(postProcessSelector, rw) : rw;
+    if (plugin.rw) {
+      postProcessSelector = postProcessSelector
+        ? composeRw(postProcessSelector, plugin.rw)
+        : plugin.rw;
     }
-    const decl = plugin.decl;
-    if (decl) {
-      postProcessDecl = postProcessDecl ? composeDecl(postProcessDecl, decl) : decl;
+    if (plugin.decl) {
+      postProcessDecl = postProcessDecl ? composeDecl(postProcessDecl, plugin.decl) : plugin.decl;
     }
   }
 
-  // Built on first bridge call: the bridge flag can flip after this compiler is created.
   let bridgeSelector: SelectorTransform | undefined;
-  /** The bridge selector rewrite; a `head` (the component as selectors spell it, `''` for none) also wraps the `:not()` runs behind it. */
-  const bridgeRw = (head: string): SelectorTransform => {
-    if (bridgeSelector === undefined) {
-      bridgeSelector = postProcessSelector
-        ? composeRw(postProcessSelector, rewriteDisabledTokens)
-        : rewriteDisabledTokens;
-    }
-    return bridgeHeadRw(bridgeSelector, head);
-  };
-
-  let bridgeDeclTransform: DeclTransform | undefined;
-  const bridgeDecl = (): DeclTransform => {
-    if (bridgeDeclTransform === undefined) {
-      bridgeDeclTransform = postProcessDecl
-        ? composeDecl(postProcessDecl, rewriteBridgeValue)
-        : rewriteBridgeValue;
-    }
-    return bridgeDeclTransform;
-  };
-
-  const headPrefix = namespace ? namespace.prefix : '';
-
-  const compileString = (css: string, selector = '', prefix = '', componentId = '&'): string[] =>
-    compileCss(
-      css,
-      selector,
-      prefix,
-      componentId,
-      __NATIVE_WEB__ ? bridgeRw('') : postProcessSelector,
-      __NATIVE_WEB__ ? bridgeDecl() : postProcessDecl
+  const bridgeRw = (head: string): SelectorTransform =>
+    bridgeHeadRw(
+      bridgeSelector ||
+        (bridgeSelector = postProcessSelector
+          ? composeRw(postProcessSelector, rewriteDisabledTokens)
+          : rewriteDisabledTokens),
+      head
     );
 
+  let bridgeDeclTransform: DeclTransform | undefined;
+  const bridgeDecl = (): DeclTransform =>
+    bridgeDeclTransform ||
+    (bridgeDeclTransform = postProcessDecl
+      ? composeDecl(postProcessDecl, rewriteBridgeValue)
+      : rewriteBridgeValue);
+
+  const headPrefix = namespace ? namespace.prefix : '';
   if (namespaceKey) h = phash(h, namespaceKey);
 
-  const compiler: Compiler = {
+  return {
     hash: h !== SEED ? h.toString() : '',
-    compile: compileString,
-    emit: (source, filled, parentSelector, { componentId, fragments, ids }) => {
-      return compileWebFilled(
+    compile: (css: string, selector = '', prefix = '', componentId = '&') =>
+      compileCss(
+        css,
+        selector,
+        prefix,
+        componentId,
+        __NATIVE_WEB__ ? bridgeRw('') : postProcessSelector,
+        __NATIVE_WEB__ ? bridgeDecl() : postProcessDecl
+      ),
+    emit: (source, filled, parentSelector, { componentId, fragments, ids }) =>
+      compileWebFilled(
         source,
         filled,
         parentSelector,
         {
-          selfRefSelector: parentSelector,
           componentId,
+          decl: __NATIVE_WEB__ ? bridgeDecl() : postProcessDecl,
           ids,
           rw: __NATIVE_WEB__
             ? bridgeRw(parentSelector ? headPrefix + parentSelector : '')
             : postProcessSelector,
-          decl: __NATIVE_WEB__ ? bridgeDecl() : postProcessDecl,
+          selfRefSelector: parentSelector,
         },
         fragments
-      );
-    },
-  };
-
-  return compiler;
+      ),
+  } as Compiler;
 }

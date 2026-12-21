@@ -6,6 +6,7 @@ import {
   fillAst,
   hasAnyFragment,
 } from '../parser/compile';
+import { ensureAst } from '../parser/parser';
 import type { Source } from '../parser/source';
 import { getSource, synthesizeSourceForRuleSet } from '../parser/source';
 import {
@@ -184,7 +185,10 @@ export default function makeNativeStyleClass<Props extends object>(styleSheet: S
         const hit = themed.read(theme);
         if (hit !== null) return hit;
       } else if (!holdsPlaceholder(filled, fragments)) {
-        const compiled = astToNativeStyles(fillAst(source.ast, filled, fragments), styleSheet);
+        const compiled = astToNativeStyles(
+          fillAst(ensureAst(source), filled, fragments),
+          styleSheet
+        );
         this.recordInterpKey(interpKey, compiled);
         return compiled;
       }
@@ -195,7 +199,7 @@ export default function makeNativeStyleClass<Props extends object>(styleSheet: S
       const compiled =
         known !== undefined
           ? known
-          : astToNativeStyles(fillAst(source.ast, filled, fragments), styleSheet);
+          : astToNativeStyles(fillAst(ensureAst(source), filled, fragments), styleSheet);
       // A placeholder left in place (an object value) reads differently under another theme.
       if (known === undefined && !holdsPlaceholder(filled, fragments)) {
         this.recordInterpKey(readKey, compiled);

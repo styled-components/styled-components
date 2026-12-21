@@ -2,7 +2,16 @@ import React from 'react';
 import { IS_BROWSER } from '../constants';
 import StyleSheet from '../sheet';
 import { groupForId } from '../sheet/GroupIDAllocator';
-import { GROUP_KIND, makeKey, pinGroup, SERVER_PLACEMENT, TIER } from '../sheet/Order';
+import {
+  GROUP_KIND,
+  hasGroup,
+  hasKey,
+  makeKey,
+  pinGroup,
+  placeGroup,
+  SERVER_PLACEMENT,
+  TIER,
+} from '../sheet/Order';
 import { warnOnce } from '../utils/warnOnce';
 import { useStyleSheetContext } from './StyleSheetManager';
 import { removeInstance, writeInstance } from './WebGlobalStyle';
@@ -65,21 +74,66 @@ function writeStyle(styleSheet: StyleSheet, props: ScStyleProps): void {
       }
     } else {
       const group = groupForId(id);
-      if (!styleSheet.order.hasKey(group)) {
-        styleSheet.order.place(group, makeKey(TIER.server, seq), GROUP_KIND.component);
+      if (!hasKey(styleSheet._order, group)) {
+        placeGroup(styleSheet._order, group, makeKey(TIER.server, seq), GROUP_KIND.component);
       }
     }
   }
 
   for (let i = 1; i < chain.length; i++) {
     const group = groupForId(chain[i][0]);
-    if (styleSheet.order.hasGroup(group)) pinGroup(styleSheet.order, group);
+    if (hasGroup(styleSheet._order, group)) pinGroup(styleSheet._order, group);
   }
 
   if (chain.length === 0) return;
 
   const top = chain[chain.length - 1][0];
   for (let i = 0; i < outers.length; i++) styleSheet.learn(outers[i], top);
+}
+
+const seenBySheet = /*#__PURE__*/ new WeakMap<
+  StyleSheet,
+  { recorded: WeakSet<ScStyleProps>; seen: WeakSet<ScStyleProps>; tag: StyleSheet['tag'] }
+>();
+
+function getSheetEntry(styleSheet: StyleSheet) {
+  let entry = seenBySheet.get(styleSheet);
+  if (!entry) {
+    entry = { recorded: new WeakSet(), seen: new WeakSet(), tag: styleSheet.tag };
+    seenBySheet.set(styleSheet, entry);
+  }
+  return entry;
+}
+
+function isPresent(styleSheet: StyleSheet, { chain, keyframes }: ScStyleProps): boolean {
+  for (let i = 0; i < keyframes.length; i++) {
+    if (!styleSheet.hasNameForId(keyframes[i][0], keyframes[i][1])) return false;
+  }
+  for (let i = 0; i < chain.length; i++) {
+    const [id, name, rules] = chain[i];
+    if (
+      rules.length ? !styleSheet.hasNameForId(id, name) : !hasKey(styleSheet._order, groupForId(id))
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Write `props` into `styleSheet` unless it was already written and neither a
+ * browser `clearTag` reset nor `clearRules`/`clearNames` invalidated its entries.
+ */
+function writeOnce(styleSheet: StyleSheet, props: ScStyleProps): void {
+  const entry = getSheetEntry(styleSheet);
+  if (!styleSheet.server && entry.tag !== styleSheet.tag) {
+    entry.seen = new WeakSet();
+  }
+  if (entry.seen.has(props) && isPresent(styleSheet, props)) return;
+  if (styleSheet.server) recordChain(props.chain);
+  writeStyle(styleSheet, props);
+  entry.tag = styleSheet.tag;
+  entry.seen.add(props);
 }
 
 /**
@@ -91,15 +145,21 @@ function writeStyle(styleSheet: StyleSheet, props: ScStyleProps): void {
 export function ScStyle(props: ScStyleProps): null {
   const { styleSheet } = useStyleSheetContext();
 
-  recordChain(props.chain);
-
-  if (styleSheet.server) writeStyle(styleSheet, props);
-  else warnWithoutRegistry();
+  if (styleSheet.server) {
+    writeOnce(styleSheet, props);
+  } else {
+    const entry = getSheetEntry(styleSheet);
+    if (!entry.recorded.has(props)) {
+      recordChain(props.chain);
+      entry.recorded.add(props);
+    }
+    warnWithoutRegistry();
+  }
 
   if (!__SERVER__) {
     // biome-ignore lint/correctness/useHookAtTopLevel: __SERVER__ is a build-time constant, so a given bundle always runs this hook or never does
     React.useInsertionEffect(() => {
-      if (!styleSheet.server) writeStyle(styleSheet, props);
+      if (!styleSheet.server) writeOnce(styleSheet, props);
     }, [props.chain, props.keyframes, props.outers, styleSheet]);
   }
 

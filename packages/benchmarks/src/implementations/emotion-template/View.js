@@ -1,6 +1,6 @@
-import { styled } from 'goober';
+import styled from '@emotion/styled';
 
-export default styled('div')`
+export default styled.div`
   align-items: stretch;
   border-width: 0;
   border-style: solid;

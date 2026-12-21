@@ -116,7 +116,7 @@ const Input = styled.input`
 
 ### Vendor prefixes
 
-CSS is emitted unprefixed by default. To support browsers that require prefixes for CSS such as `appearance`, `user-select`, or `::placeholder`, add the opt-in `prefixPlugin` at the relevant subtree:
+CSS is emitted unprefixed by default. To support browsers that require prefixes for CSS such as `appearance`, `user-select`, or `backdrop-filter`, add the opt-in `prefixPlugin` at the relevant subtree:
 
 ```tsx
 import { StyleSheetManager } from 'styled-components';
@@ -127,7 +127,7 @@ import { prefixPlugin } from 'styled-components/plugins';
 </StyleSheetManager>;
 ```
 
-The included prefix set targets Chrome 45, Firefox 36, Safari and iOS 9, and Edge 12, matching the browser floor for the JavaScript APIs required by React. For a different set, declare both the prefixed and standard forms yourself, or extend the plugin with one of your own:
+The included prefix set targets Chrome 80+, Edge 80+, Safari and iOS 13.1+, and Firefox 74+, matching the React 19 and ES2020 browser floor. For a different set, declare both the prefixed and standard forms yourself, or extend the plugin with one of your own:
 
 ```tsx
 import { StyleSheetManager } from 'styled-components';

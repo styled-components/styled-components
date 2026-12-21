@@ -49,7 +49,7 @@ module.exports = {
   ],
   resolve: {
     alias: {
-      'react-native$': 'react-native-web',
+      'react-native$': require.resolve('react-native-web'),
     },
     extensions: ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.json'],
   },

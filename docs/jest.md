@@ -38,7 +38,7 @@ The css-tree integration is partial, so the suite stays on jsdom 26 until these 
 ### Pragma for modern at-rules today
 
 - If a parser-level test already covers the construct (for example `src/parser/emit-web.test.ts`), that coverage is the actual contract. Drop the jsdom integration test rather than maintaining a workaround around the CSSOM hop; such a test re-tests jsdom.
-- When integration coverage genuinely matters (asserting the rule reaches rendered HTML), route through SSR / `ServerStyleSheet` so the path is `VirtualTag` with no jsdom CSSOM hop. `ServerStyleSheet` only uses `VirtualTag` when both `__SERVER__` (build constant) and `isServer: true` hold; in a jsdom env the build is browser, so `__SERVER__` is false and `ServerStyleSheet` still hits `CSSOMTag`. Use `@jest-environment node` for these tests when SSR-via-`VirtualTag` is required.
+- When integration coverage genuinely matters (asserting the rule reaches rendered HTML), route through SSR / `ServerStyleSheet` so the path is `VirtualTag` / `VirtualGroupedTag` with no jsdom CSSOM hop. `ServerStyleSheet` only uses `VirtualTag` / `VirtualGroupedTag` when both `__SERVER__` (build constant) and `isServer: true` hold; in a jsdom env the build is browser, so `__SERVER__` is false and `ServerStyleSheet` still routes through `makeBrowserGroupedTag` (backed directly by `CSSStyleSheet`). Use `@jest-environment node` for these tests when SSR-via-`VirtualTag` is required.
 
 ## Reading injected CSS in a test
 

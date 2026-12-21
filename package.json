@@ -27,7 +27,7 @@
   },
   "homepage": "https://styled-components.com",
   "engines": {
-    "node": ">= 14"
+    "node": ">= 20"
   },
   "packageManager": "pnpm@12.11.1",
   "devDependencies": {

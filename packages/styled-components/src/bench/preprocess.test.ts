@@ -10,7 +10,7 @@
 
 import { normalize } from '../utils/compiler';
 import createCompiler from '../utils/compiler';
-import { bench as _bench } from './bench-utils';
+import { bench as _bench, consume } from './bench-utils';
 
 const ppOpts = { runs: 7, precision: 2 };
 const bench = (name: string, iterations: number, fn: (i: number) => void) =>
@@ -96,11 +96,11 @@ describe('preprocessing benchmarks', () => {
     const N = 200_000;
     console.log(`\n--- normalize isolated (${N.toLocaleString()} iterations, median of 7) ---`);
 
-    bench('small (3 decls, no comments)', N, () => normalize(CSS_SMALL));
-    bench('medium (16 decls, no comments)', N, () => normalize(CSS_MEDIUM));
-    bench('medium (16 decls, 6 line comments)', N, () => normalize(CSS_MEDIUM_COMMENTED));
-    bench('complex (urls + strings + block + line)', N, () => normalize(CSS_COMPLEX));
-    bench('large (20 nested rules + comments)', 20_000, () => normalize(CSS_LARGE));
+    bench('small (3 decls, no comments)', N, () => consume(normalize(CSS_SMALL)));
+    bench('medium (16 decls, no comments)', N, () => consume(normalize(CSS_MEDIUM)));
+    bench('medium (16 decls, 6 line comments)', N, () => consume(normalize(CSS_MEDIUM_COMMENTED)));
+    bench('complex (urls + strings + block + line)', N, () => consume(normalize(CSS_COMPLEX)));
+    bench('large (20 nested rules + comments)', 20_000, () => consume(normalize(CSS_LARGE)));
   });
 
   it('full compile pipeline (preprocess + parse + emit)', () => {
@@ -108,16 +108,20 @@ describe('preprocessing benchmarks', () => {
     const N = 50_000;
     console.log(`\n--- full compile pipeline (${N.toLocaleString()} iterations, median of 7) ---`);
 
-    bench('small (3 decls, no comments)', N, () => compiler.compile(CSS_SMALL, '.a', '', '&'));
-    bench('medium (16 decls, no comments)', N, () => compiler.compile(CSS_MEDIUM, '.a', '', '&'));
+    bench('small (3 decls, no comments)', N, () =>
+      consume(compiler.compile(CSS_SMALL, '.a', '', '&'))
+    );
+    bench('medium (16 decls, no comments)', N, () =>
+      consume(compiler.compile(CSS_MEDIUM, '.a', '', '&'))
+    );
     bench('medium (16 decls, 6 line comments)', N, () =>
-      compiler.compile(CSS_MEDIUM_COMMENTED, '.a', '', '&')
+      consume(compiler.compile(CSS_MEDIUM_COMMENTED, '.a', '', '&'))
     );
     bench('complex (urls + strings + block + line)', N, () =>
-      compiler.compile(CSS_COMPLEX, '.a', '', '&')
+      consume(compiler.compile(CSS_COMPLEX, '.a', '', '&'))
     );
     bench('large (20 nested rules + comments)', 5_000, () =>
-      compiler.compile(CSS_LARGE, '.a', '', '&')
+      consume(compiler.compile(CSS_LARGE, '.a', '', '&'))
     );
   });
 });

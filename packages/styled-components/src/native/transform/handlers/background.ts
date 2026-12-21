@@ -5,7 +5,11 @@ import { warnOnce } from '../dev';
 import {
   isValidLayeredBackgroundValue,
   normalizeBackgroundPositionValue,
+  POSITION_KEYWORDS,
+  SINGLE_REPEAT_KEYWORDS,
+  SIZE_KEYWORDS,
   substituteBackgroundSizeKeywordsForNative,
+  TWO_VALUE_REPEAT_KEYWORDS,
 } from '../passthrough';
 import { consumeColor, cssColorRawToRnStyleValue } from '../shorthandHelpers';
 import { tokenize } from '../tokenize';
@@ -19,12 +23,6 @@ import { TokenStream } from '../tokenStream';
  * so non-surface declarations warn.
  */
 
-const POSITION_KEYWORDS = new Set(['top', 'right', 'bottom', 'left', 'center']);
-const SIZE_KEYWORDS = new Set(['cover', 'contain', 'auto']);
-// `<repeat-style>`: `repeat-x | repeat-y | [repeat | space | round | no-repeat]{1,2}`.
-// `repeat-x` / `repeat-y` only appear standalone; the other four can appear in pairs.
-const SINGLE_REPEAT_KEYWORDS = new Set(['repeat-x', 'repeat-y']);
-const TWO_VALUE_REPEAT_KEYWORDS = new Set(['repeat', 'no-repeat', 'space', 'round']);
 const ATTACHMENT_KEYWORDS = new Set(['scroll', 'fixed', 'local']);
 const BOX_KEYWORDS = new Set(['content-box', 'padding-box', 'border-box']);
 const NONE_IDENT = 'none';
