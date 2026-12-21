@@ -32,7 +32,7 @@ import { evaluateForFastPath } from '../parser/compile';
 import { forEachTopDecl, hasSlotSentinel, spliceSentinels } from '../parser/scan';
 import { getSource, Source } from '../parser/source';
 import { CAN_HOLD_REFERENCE, hasReferenceMarker } from '../utils/serverReference';
-import { applyPostAttrs, buildPostAttrsPlans, camelizeProp, isPostAttr } from '../utils/postAttrs';
+import { applyPostAttrs, camelizeProp, hasPostAttrs, isPostAttr } from '../utils/postAttrs';
 import { checkDynamicCreation } from '../utils/checkDynamicCreation';
 import createWarnTooManyClasses from '../utils/createWarnTooManyClasses';
 import determineTheme from '../utils/determineTheme';
@@ -166,7 +166,7 @@ type FilledOf = (style: WebStyle, source: Source) => ReadonlyArray<string> | nul
 function findChainDecl(
   style: WebStyle | null | undefined,
   prop: string,
-  filledOf?: FilledOf
+  filledOf: FilledOf
 ): string | undefined | null {
   const key = prop.indexOf('-') === -1 ? hyphenateStyleName(prop) : prop;
   const camelTarget = camelizeProp(key);
@@ -183,7 +183,7 @@ function findChainDecl(
       }
       let text: string | null = rawVal;
       if (slotCount && hasSlotSentinel(rawVal, slotCount)) {
-        const filled = filledOf?.(w, source);
+        const filled = filledOf(w, source);
         text = filled ? (spliceSentinels(rawVal, filled, slotCount) ?? rawVal) : null;
       }
       if (!(CAN_HOLD_REFERENCE && text && hasReferenceMarker(text))) found = text;
@@ -284,9 +284,7 @@ function createStyledComponent<
   const webStyle = new WebStyle(rules, styledComponentId, base?.webStyle);
 
   const hasAttrs = finalAttrs.length > 0;
-  const postAttrsPlans = hasAttrs
-    ? buildPostAttrsPlans(finalAttrs, prop => findChainDecl(webStyle, prop))
-    : undefined;
+  const hasPost = hasAttrs && hasPostAttrs(finalAttrs);
 
   const foldedComponentIds = base
     ? joinStrings(base.foldedComponentIds, base.styledComponentId)
@@ -367,7 +365,7 @@ function createStyledComponent<
         : { ...props, className: incomingClassName, theme }
     ) as ExecutionContext;
 
-    if (postAttrsPlans) {
+    if (hasPost) {
       const ctx = propsSource as React.HTMLAttributes<Element> & ExecutionContext & OuterProps;
       let filledByLevel: Map<WebStyle, ReadonlyArray<string> | null> | undefined;
       const filledOf: FilledOf = (style, source) => {
@@ -382,7 +380,6 @@ function createStyledComponent<
       applyPostAttrs(
         ctx,
         finalAttrs,
-        postAttrsPlans,
         key => findChainDecl(webStyle, key, filledOf) ?? undefined,
         mergeAttrDict,
         key => {

@@ -69,8 +69,7 @@ import {
 import { EMPTY_SAFE_AREA_INSETS, type SafeAreaInsets, useSafeAreaInsets } from '../native/safeArea';
 import { camelize } from '../native/camelize';
 import { applyResolvers, ResolveEnv } from '../native/transform/polyfills/resolvers';
-import { ensureAst } from '../parser/parser';
-import { concatSourceInputs, getSource } from '../parser/source';
+import { concatSourceInputs } from '../parser/source';
 import type {
   Attrs,
   BaseObject,
@@ -88,14 +87,7 @@ import type {
 } from '../types';
 import determineTheme from '../utils/determineTheme';
 import { EMPTY_ARRAY, EMPTY_OBJECT } from '../utils/empties';
-import {
-  applyPostAttrs,
-  buildPostAttrsPlans,
-  findBaseDecl,
-  hasPostAttrs,
-  isPostAttr,
-  type PostAttrsPlan,
-} from '../utils/postAttrs';
+import { applyPostAttrs, hasPostAttrs, isPostAttr } from '../utils/postAttrs';
 import escape from '../utils/escape';
 import generateComponentId from '../utils/generateComponentId';
 import generateDisplayName from '../utils/generateDisplayName';
@@ -104,7 +96,6 @@ import isFunction from '../utils/isFunction';
 import isStyledComponent from '../utils/isStyledComponent';
 import { warnOnce } from '../utils/warnOnce';
 import type { NativeStyles } from './compileNative';
-import { NodeKind, type Root } from '../parser/ast';
 import { applyVarDeferred, hasResponsiveOutput, SPECIAL_CASE_PROPS } from './compileNative';
 import { DefaultTheme, ThemeContext } from './ThemeProvider';
 
@@ -153,28 +144,6 @@ function resolveContext<Props extends object>(
 /** The key the compiled style holds for a declaration (vendor prefix stripped); a theme path stays verbatim. */
 function nativeDeclKey(keyOrPath: string): string {
   return keyOrPath.indexOf('.') === -1 ? camelize(keyOrPath) : keyOrPath;
-}
-
-/**
- * {@link findBaseDecl} for the native style: a key that is absent as written
- * but names a declaration under the compiled spelling (vendor prefix
- * stripped) is only knowable at render time.
- */
-function findNativeBaseDecl(ast: Root, prop: string): string | undefined | null {
-  const v = findBaseDecl(ast, prop, null);
-  if (v !== undefined) return v;
-  const key = nativeDeclKey(prop);
-  for (let i = 0; i < ast.length; i++) {
-    const node = ast[i];
-    if (
-      node.kind === NodeKind.Decl &&
-      typeof node.prop === 'string' &&
-      nativeDeclKey(node.prop) === key
-    ) {
-      return null;
-    }
-  }
-  return undefined;
 }
 
 /**
@@ -755,7 +724,7 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
   forwardedComponent: IStyledComponent<'native', Props>,
   ownProps: Props,
   forwardedRef: Ref<unknown> | undefined,
-  postAttrsPlans: ReadonlyArray<PostAttrsPlan | null> | undefined
+  chainHasPostAttrs: boolean
 ) {
   const slotValue = ownProps[PARENT_SLOT_PROP];
   const props = slotValue === undefined ? ownProps : withoutParentSlot(ownProps);
@@ -839,11 +808,10 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
 
   // Post-compile attrs phase: clone `compiled.base` (canonical, must stay
   // intact for reuse by later renders sharing this compiled output) and run
-  // arity-2 attrs in order. Each attr either applies a static plan (folded at
-  // construction) or invokes its callback at runtime via the `ast` accessor.
-  // Skipped entirely when no arity-2 attrs are present.
+  // arity-2 attrs in order via the `ast` accessor. Skipped entirely when no
+  // arity-2 attrs are present.
   let effectiveBase: Dict<unknown>;
-  if (postAttrsPlans !== undefined) {
+  if (chainHasPostAttrs) {
     const base = { ...compiled.base };
     effectiveBase = base;
     // Deletes wait until every callback ran so a read in any spelling still sees a popped value.
@@ -851,7 +819,6 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
     applyPostAttrs(
       context,
       componentAttrs,
-      postAttrsPlans,
       key => base[nativeDeclKey(key)],
       mergeAttrsResult,
       key => {
@@ -1826,14 +1793,6 @@ export default (NativeStyle: INativeStyleConstructor<any>) => {
       shouldForwardProp === undefined &&
       nativeStyleInstance.staticEligible;
     const chainHasPostAttrs = hasPostAttrs(finalAttrs);
-    const postAttrsSource = chainHasPostAttrs ? getSource(finalRules) : undefined;
-    const postAttrsPlans = chainHasPostAttrs
-      ? buildPostAttrsPlans(finalAttrs, prop =>
-          postAttrsSource === undefined
-            ? null
-            : findNativeBaseDecl(ensureAst(postAttrsSource), prop)
-        )
-      : undefined;
 
     // React 19 ref-as-prop; no forwardRef wrapper. Wrapping in `React.memo`
     // means the parent's re-render skips this component entirely when its props
@@ -1848,7 +1807,7 @@ export default (NativeStyle: INativeStyleConstructor<any>) => {
     } = canUseStatic
       ? props => useStaticImpl<OuterProps>(WrappedStyledComponent, props, props.ref)
       : props =>
-          useDynamicImpl<OuterProps>(WrappedStyledComponent, props, props.ref, postAttrsPlans);
+          useDynamicImpl<OuterProps>(WrappedStyledComponent, props, props.ref, chainHasPostAttrs);
     RenderInner.displayName = displayName;
     const MemoizedRenderInner = React.memo(RenderInner);
     // displayName must live on the memo wrapper, not the inner: React DevTools

@@ -110,12 +110,10 @@ const INTERNAL_PROPERTY_NAMES = [
   'reemitFor',
   'rehydrated',
   'streamFlush',
-  // global style + post-attrs plans
+  // global style
   'computeRules',
   'isStatic',
-  'output',
   'placement',
-  'popped',
   'removeStyles',
   'renderStyles',
   // NativeStyle caches + native condition matching

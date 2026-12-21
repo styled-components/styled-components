@@ -1200,21 +1200,18 @@ describe('attrs', () => {
       expect(el.getAttribute('data-tint')).toBe('purple');
     });
 
-    it('static decl + static callback: callback is not invoked at render time', () => {
+    it('static decl + static callback: runs at render time (not at construction)', () => {
       const cb = jest.fn((_p: any, ast: any) => ({
         'data-tint': ast.pop('color'),
       }));
       const Comp = styled.div.attrs<{ 'data-tint'?: string }>(cb)`
         color: red;
       `;
-      // Construction-time trace called the callback once. Clear, then assert
-      // that subsequent renders do NOT invoke it again;the plan supplies
-      // the output and the popped set without running user code.
-      cb.mockClear();
-      const { rerender, container } = render(<Comp />);
-      rerender(<Comp />);
-      rerender(<Comp />);
       expect(cb).not.toHaveBeenCalled();
+      const { rerender, container } = render(<Comp />);
+      expect(cb).toHaveBeenCalledTimes(1);
+      rerender(<Comp />);
+      expect(cb).toHaveBeenCalledTimes(1);
       expect((container.firstChild as HTMLElement).getAttribute('data-tint')).toBe('red');
     });
 
