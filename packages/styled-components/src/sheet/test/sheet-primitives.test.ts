@@ -45,6 +45,11 @@ describe('DOM helpers', () => {
       style.remove();
     });
 
+    it('throws styled error 17 when tag.sheet is missing', () => {
+      const detached = document.createElement('style');
+      expect(() => getSheet(detached)).toThrow(/CSSStyleSheet could not be found/);
+    });
+
     it('creates a style element inside a Shadow DOM', () => {
       const host = document.createElement('div');
       document.body.appendChild(host);

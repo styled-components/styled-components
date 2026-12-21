@@ -873,4 +873,4 @@ export type MakeAttrsOptional<P extends BaseObject, K extends PropertyKey> = [K]
   ? P
   : FastOmit<P, K & keyof P> & { [Key in Extract<keyof P, K>]?: P[Key] };
 
-export type InsertionTarget = HTMLElement | ShadowRoot;
+export type InsertionTarget = HTMLElement | ShadowRoot | CSSStyleSheet;

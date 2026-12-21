@@ -1,4 +1,11 @@
-import { GROUP_KIND, type GroupKind, type Order } from './Order';
+import {
+  collectReachable,
+  EdgeBit,
+  GROUP_KIND,
+  type GroupKind,
+  type Order,
+  positionOf,
+} from './Order';
 import type { GroupedTag, Sheet } from './types';
 
 /**
@@ -6,16 +13,16 @@ import type { GroupedTag, Sheet } from './types';
  * @internal
  */
 export class StreamFlush {
-  /** Server sheets: groups an edge or a contested pair touched after a flush. Emptied on every flush. @internal */
+  /** Server sheets: groups an edge touched after a flush. Emptied on every flush. @internal */
   edgeSeeds = new Set<number>();
   /** Server sheets: the rule text each group already sent in an earlier tag. @internal */
   flushed = new Map<number, string>();
   private globals = new Set<number>();
   private keyframes = new Set<number>();
-  private order: Order;
+  private _order: Order;
 
   constructor(order: Order) {
-    this.order = order;
+    this._order = order;
   }
 
   /** @internal */
@@ -26,7 +33,7 @@ export class StreamFlush {
   /** @internal */
   floorAfter(at: number, group: number): number {
     if (this.flushed.size > 0 && !this.globals.has(group) && !this.keyframes.has(group)) {
-      const { posList } = this.order;
+      const { posList } = this._order;
       for (let i = posList.length - 1; i >= at; i--) {
         if (this.flushed.has(posList[i])) return i + 1;
       }
@@ -42,7 +49,7 @@ export class StreamFlush {
   /** @internal */
   recordFlush(tag: GroupedTag | undefined): void {
     if (tag !== undefined) {
-      const { posList } = this.order;
+      const { posList } = this._order;
       for (let i = 0; i < posList.length; i++) {
         const group = posList[i];
         const text = tag.getGroup(group);
@@ -68,7 +75,7 @@ export class StreamFlush {
   reemitFor(groupSizes: Uint32Array): Set<number> | undefined {
     if (this.flushed.size === 0) return undefined;
 
-    const { flushed, globals, keyframes, order } = this;
+    const { _order: order, flushed, globals, keyframes } = this;
     const { posList } = order;
     const result = new Set<number>();
     const queue: number[] = [];
@@ -80,23 +87,23 @@ export class StreamFlush {
     }
     for (let i = 0; i < posList.length; i++) {
       const group = posList[i];
-      if ((groupSizes[group] | 0) > 0 && !keyframes.has(group)) queue.push(group);
+      if (groupSizes[group] && !keyframes.has(group)) queue.push(group);
     }
 
-    for (let group = queue.pop(); group !== undefined; group = queue.pop()) {
+    let group: number | undefined;
+    while ((group = queue.pop()) !== undefined) {
       if (seen.has(group)) continue;
       seen.add(group);
 
-      const at = order.positionOf(group);
+      const at = positionOf(order, group);
       if (globals.has(group) && at < earliestGlobal) earliestGlobal = at;
 
-      const related = relatedTo(order, group);
-      if (related !== undefined) {
-        for (const candidate of related) {
+      if (order.edges.has(group)) {
+        for (const candidate of collectReachable(order, group, EdgeBit.Outer)) {
           if (
             flushed.has(candidate) &&
             !keyframes.has(candidate) &&
-            order.positionOf(candidate) > at &&
+            positionOf(order, candidate) > at &&
             !result.has(candidate)
           ) {
             result.add(candidate);
@@ -105,23 +112,17 @@ export class StreamFlush {
         }
       }
 
-      if (globals.size > 0) {
-        for (const candidate of globals) {
-          if (
-            flushed.has(candidate) &&
-            order.positionOf(candidate) > at &&
-            !result.has(candidate)
-          ) {
-            result.add(candidate);
-            queue.push(candidate);
-          }
+      for (const candidate of globals) {
+        if (flushed.has(candidate) && positionOf(order, candidate) > at && !result.has(candidate)) {
+          result.add(candidate);
+          queue.push(candidate);
         }
       }
     }
 
     if (earliestGlobal !== Infinity) {
       for (const candidate of flushed.keys()) {
-        if (!keyframes.has(candidate) && order.positionOf(candidate) > earliestGlobal) {
+        if (!keyframes.has(candidate) && positionOf(order, candidate) > earliestGlobal) {
           result.add(candidate);
         }
       }
@@ -139,45 +140,9 @@ export class StreamFlush {
   }
 }
 
-/** The groups a flush must treat as sharing an element with `group`: joint closure of stored outers and contested partners. */
-const relatedTo = (order: Order, group: number): Set<number> | undefined => {
-  if (!order.outerMap.has(group) && order.contested.size === 0) return undefined;
-
-  const related = new Set<number>();
-  const queue = [group];
-  const visited = new Set([group]);
-
-  for (let head = 0; head < queue.length; head++) {
-    const next = queue[head];
-    const outers = order.outerMap.get(next);
-    if (outers !== undefined) {
-      for (const outer of outers.keys()) {
-        if (!visited.has(outer)) {
-          visited.add(outer);
-          related.add(outer);
-          queue.push(outer);
-        }
-      }
-    }
-
-    if (order.contested.size > 0) {
-      for (const [a, b] of order.contested.values()) {
-        const partner = a === next ? b : b === next ? a : -1;
-        if (partner === -1 || visited.has(partner)) continue;
-
-        visited.add(partner);
-        related.add(partner);
-        queue.push(partner);
-      }
-    }
-  }
-
-  return related;
-};
-
 /** Creates streaming flush bookkeeping bound to `order`. @internal */
 export const createStreamFlush = (order: Order): StreamFlush => new StreamFlush(order);
 
 /** Idempotently attaches streaming flush bookkeeping to a server sheet's `Order`. @internal */
 export const attachStreamFlush = (sheet: Sheet): StreamFlush =>
-  (sheet.order.streamFlush ??= new StreamFlush(sheet.order));
+  sheet._order.streamFlush || (sheet._order.streamFlush = new StreamFlush(sheet._order));

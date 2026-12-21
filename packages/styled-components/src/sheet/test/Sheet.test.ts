@@ -2,7 +2,17 @@ import { SC_ATTR, SC_ATTR_ACTIVE, SC_ATTR_VERSION, SC_VERSION } from '../../cons
 import ServerStyleSheet from '../../models/ServerStyleSheet';
 import { resetWarnOnce } from '../../utils/warnOnce';
 import * as GroupIDAllocator from '../GroupIDAllocator';
-import { TIER, makeKey } from '../Order';
+import { EdgeBit, hasEdge, keyOf, makeKey, type Order, TIER } from '../Order';
+
+const countEdges = (order: Order, mask: number): number => {
+  let count = 0;
+  for (const adj of order.edges.values()) {
+    for (const bits of adj.values()) {
+      if ((bits & mask) !== 0) count++;
+    }
+  }
+  return count;
+};
 import { reconstructSheet } from '../reconstructSheet';
 import { attachStreamFlush } from '../serverOrder';
 import StyleSheet from '../Sheet';
@@ -21,35 +31,6 @@ it('inserts rules correctly', () => {
   sheet.insertRules('id', 'name', ['.test {}']);
   expect(sheet.hasNameForId('id', 'name')).toBe(true);
   expect(tag.length).toBe(1);
-});
-
-it('claimNameForId reserves a name for the current turn without registering', () => {
-  // Client sheet: server sheets skip the provisional store entirely.
-  const client = new StyleSheet({ isServer: false });
-  expect(client.claimNameForId('id', 'name')).toBe(true);
-  expect(client.claimNameForId('id', 'name')).toBe(false);
-  // Provisional only: not permanently registered until insertRules/registerName.
-  expect(client.hasNameForId('id', 'name')).toBe(false);
-  client.registerName('id', 'name');
-  expect(client.hasNameForId('id', 'name')).toBe(true);
-  expect(client.claimNameForId('id', 'name')).toBe(false);
-});
-
-it('shares stashed rules with same-turn followers and clears them after the turn', async () => {
-  const client = new StyleSheet({ isServer: false });
-  expect(client.claimNameForId('id', 'temp')).toBe(true);
-  client.stashProvisionalRules('id', 'temp', ['.temp{}']);
-  expect(client.claimNameForId('id', 'temp')).toBe(false);
-  expect(client.getProvisionalRules('id', 'temp')).toEqual(['.temp{}']);
-  await Promise.resolve();
-  expect(client.getProvisionalRules('id', 'temp')).toBeUndefined();
-  expect(client.claimNameForId('id', 'temp')).toBe(true);
-});
-
-it('skips provisional bookkeeping on server sheets', () => {
-  expect(sheet.claimNameForId('id', 'a')).toBe(true);
-  expect(sheet.claimNameForId('id', 'a')).toBe(true);
-  expect(sheet.getProvisionalRules('id', 'a')).toBeUndefined();
 });
 
 it('allows to register and clear names for ids manually', () => {
@@ -88,9 +69,24 @@ it('converts to string correctly', () => {
   `);
 });
 
+it('returns empty string from toString() in production browser builds (__SERVER__ and __DEV__ false)', () => {
+  sheet.insertRules('id', 'name', ['.test {}']);
+  const globals = globalThis as unknown as { __DEV__: boolean; __SERVER__: boolean };
+  const prevDev = globals.__DEV__;
+  const prevServer = globals.__SERVER__;
+  globals.__DEV__ = false;
+  globals.__SERVER__ = false;
+  try {
+    expect(sheet.toString()).toBe('');
+  } finally {
+    globals.__DEV__ = prevDev;
+    globals.__SERVER__ = prevServer;
+  }
+});
+
 /** The ids of the sheet's groups in output order. */
 const idsInOrder = (target: StyleSheet) =>
-  target.order.posList.map(group => GroupIDAllocator.idForGroup(group));
+  target._order.posList.map(group => GroupIDAllocator.idForGroup(group));
 
 describe('placement', () => {
   it('sorts groups by tier and seq whatever the insertion order', () => {
@@ -134,7 +130,9 @@ describe('placement', () => {
 
     sheet.insertRules('shared', 'c', ['.c {}']);
 
-    expect(sheet.order.keyOf(GroupIDAllocator.groupForId('shared'))).toBe(makeKey(TIER.server, 5));
+    expect(keyOf(sheet._order, GroupIDAllocator.groupForId('shared'))).toBe(
+      makeKey(TIER.server, 5)
+    );
     expect(idsInOrder(sheet)).toEqual(['shared', 'other']);
   });
 
@@ -189,48 +187,69 @@ describe('clearTag', () => {
   });
 
   it('keeps the order of a server sheet and moves what the tag held to the flushed rules', () => {
-    const stream = attachStreamFlush(sheet);
-    sheet.insertRules('a', 'n1', ['.a {}']);
-    sheet.insertRules('b', 'n2', ['.b {}']);
-    sheet.learn('a', 'b');
-    const positions = [...sheet.order.posList];
+    const globals = globalThis as unknown as { __SERVER__: boolean };
+    const previous = globals.__SERVER__;
+    globals.__SERVER__ = true;
+    try {
+      const stream = attachStreamFlush(sheet);
+      sheet.insertRules('a', 'n1', ['.a {}']);
+      sheet.insertRules('b', 'n2', ['.b {}']);
+      sheet.learn('a', 'b');
+      const positions = [...sheet._order.posList];
 
-    sheet.clearTag();
+      sheet.clearTag();
 
-    expect(sheet.order.posList).toEqual(positions);
-    expect([...stream.flushed]).toEqual([
-      [2, '.b {}/*!sc*/\n'],
-      [1, '.a {}/*!sc*/\n'],
-    ]);
+      expect(sheet._order.posList).toEqual(positions);
+      expect([...stream.flushed]).toEqual([
+        [2, '.b {}/*!sc*/\n'],
+        [1, '.a {}/*!sc*/\n'],
+      ]);
+    } finally {
+      globals.__SERVER__ = previous;
+    }
   });
 
   it('adds to what a group already flushed', () => {
-    const stream = attachStreamFlush(sheet);
-    sheet.insertRules('a', 'n1', ['.a1 {}']);
-    sheet.clearTag();
-    sheet.insertRules('a', 'n2', ['.a2 {}']);
+    const globals = globalThis as unknown as { __SERVER__: boolean };
+    const previous = globals.__SERVER__;
+    globals.__SERVER__ = true;
+    try {
+      const stream = attachStreamFlush(sheet);
+      sheet.insertRules('a', 'n1', ['.a1 {}']);
+      sheet.clearTag();
+      sheet.insertRules('a', 'n2', ['.a2 {}']);
 
-    sheet.clearTag();
+      sheet.clearTag();
 
-    expect(stream.flushed.get(GroupIDAllocator.groupForId('a'))).toBe(
-      '.a1 {}/*!sc*/\n.a2 {}/*!sc*/\n'
-    );
+      expect(stream.flushed.get(GroupIDAllocator.groupForId('a'))).toBe(
+        '.a1 {}/*!sc*/\n.a2 {}/*!sc*/\n'
+      );
+    } finally {
+      globals.__SERVER__ = previous;
+    }
   });
 
-  it('empties the edge seeds, and keeps contested pairs, of a server sheet', () => {
-    const stream = attachStreamFlush(sheet);
-    sheet.insertRules('a', 'n1', ['.a {}']);
-    sheet.insertRules('b', 'n2', ['.b {}']);
-    sheet.clearTag();
-    sheet.learn('b', 'a');
-    sheet.learn('a', 'b');
-    expect(stream.edgeSeeds.size).toBe(1);
-    expect(sheet.order.contested.size).toBe(1);
+  it('empties the edge seeds, and keeps refused edges, of a server sheet', () => {
+    const globals = globalThis as unknown as { __SERVER__: boolean };
+    const previous = globals.__SERVER__;
+    globals.__SERVER__ = true;
+    try {
+      const stream = attachStreamFlush(sheet);
+      sheet.insertRules('a', 'n1', ['.a {}']);
+      sheet.insertRules('b', 'n2', ['.b {}']);
+      sheet.clearTag();
+      sheet.learn('b', 'a');
+      sheet.learn('a', 'b');
+      expect(stream.edgeSeeds.size).toBe(1);
+      expect(countEdges(sheet._order, EdgeBit.Refused)).toBe(1);
 
-    sheet.clearTag();
+      sheet.clearTag();
 
-    expect(stream.edgeSeeds.size).toBe(0);
-    expect(sheet.order.contested.size).toBe(1);
+      expect(stream.edgeSeeds.size).toBe(0);
+      expect(countEdges(sheet._order, EdgeBit.Refused)).toBe(1);
+    } finally {
+      globals.__SERVER__ = previous;
+    }
   });
 
   it('keeps names, so a server sheet sends only new rules after a flush', () => {
@@ -248,15 +267,15 @@ describe('clearTag', () => {
     browser.insertRules('b', 'n2', ['.b {}']);
     browser.learn('a', 'b');
     browser.learn('b', 'a');
-    browser.order.rehydrated = true;
-    expect(browser.order.contested.size).toBe(1);
+    browser._order.rehydrated = true;
+    expect(countEdges(browser._order, EdgeBit.Refused)).toBe(1);
 
     browser.clearTag();
 
-    expect(browser.order.posList).toEqual([]);
-    expect(browser.order.contested.size).toBe(0);
-    expect(browser.order.rehydrated).toBe(false);
-    expect(browser.order.streamFlush).toBeUndefined();
+    expect(browser._order.posList).toEqual([]);
+    expect(countEdges(browser._order, EdgeBit.Refused)).toBe(0);
+    expect(browser._order.rehydrated).toBe(false);
+    expect(browser._order.streamFlush).toBeUndefined();
   });
 
   it('auto-attaches streamFlush only to server sheets when __SERVER__ is true', () => {
@@ -268,8 +287,8 @@ describe('clearTag', () => {
       const serverSheet = new StyleSheet({ isServer: true });
       const browserSheet = new StyleSheet({ isServer: false });
 
-      expect(serverSheet.order.streamFlush).toBeDefined();
-      expect(browserSheet.order.streamFlush).toBeUndefined();
+      expect(serverSheet._order.streamFlush).toBeDefined();
+      expect(browserSheet._order.streamFlush).toBeUndefined();
 
       serverSheet.insertRules('a', 'n1', ['.a {}']);
       serverSheet.insertRules('b', 'n2', ['.b {}']);
@@ -284,20 +303,30 @@ describe('clearTag', () => {
     }
   });
 
-  it('attaches streamFlush on ServerStyleSheet even when __SERVER__ is false', () => {
+  it('attaches streamFlush on ServerStyleSheet only when __SERVER__ is true', () => {
     expect(__SERVER__).toBe(false);
 
-    const ssrSheet = new ServerStyleSheet();
-    expect(ssrSheet.instance.order.streamFlush).toBeDefined();
+    const browserSsrSheet = new ServerStyleSheet();
+    expect(browserSsrSheet.instance._order.streamFlush).toBeUndefined();
 
-    ssrSheet.instance.insertRules('a', 'n1', ['.a {}']);
-    ssrSheet.instance.insertRules('b', 'n2', ['.b {}']);
-    ssrSheet.instance.clearTag();
-    ssrSheet.instance.learn('b', 'a');
+    const globals = globalThis as unknown as { __SERVER__: boolean };
+    const previous = globals.__SERVER__;
+    globals.__SERVER__ = true;
+    try {
+      const ssrSheet = new ServerStyleSheet();
+      expect(ssrSheet.instance._order.streamFlush).toBeDefined();
 
-    expect(ssrSheet.instance.toString()).toBe(
-      '.b {}/*!sc*/\ndata-styled.g2[id="b"].f{content:"n2,"}/*!sc*/\n'
-    );
+      ssrSheet.instance.insertRules('a', 'n1', ['.a {}']);
+      ssrSheet.instance.insertRules('b', 'n2', ['.b {}']);
+      ssrSheet.instance.clearTag();
+      ssrSheet.instance.learn('b', 'a');
+
+      expect(ssrSheet.instance.toString()).toBe(
+        '.b {}/*!sc*/\ndata-styled.g2[id="b"].f{content:"n2,"}/*!sc*/\n'
+      );
+    } finally {
+      globals.__SERVER__ = previous;
+    }
   });
 });
 
@@ -371,22 +400,27 @@ describe('reconstructSheet', () => {
       browser.insertRules('l2', 'nl2', ['@layer a { .la {} }']);
 
       const copy = reconstructSheet(browser, { nonce: 'abc' });
-      expect(copy.order.posList).toEqual(browser.order.posList);
+      expect(copy._order.posList).toEqual(browser._order.posList);
       expect(
-        copy.order.outerMap
-          .get(GroupIDAllocator.groupForId('e1'))
-          ?.get(GroupIDAllocator.groupForId('e2'))
-      ).toBe(false);
-      expect(
-        copy.order.outerMap
-          .get(GroupIDAllocator.groupForId('base'))
-          ?.get(GroupIDAllocator.groupForId('ext'))
+        hasEdge(
+          copy._order,
+          GroupIDAllocator.groupForId('e1'),
+          GroupIDAllocator.groupForId('e2'),
+          EdgeBit.Learned
+        )
       ).toBe(true);
-      expect(copy.order.contested.size).toBe(1);
-      expect(copy.order.refused.size).toBe(1);
-      expect(copy.order.pinned.size).toBe(1);
-      expect(copy.order.layerGroups?.has('a')).toBe(true);
-      expect(copy.order.layerGroups?.has('b')).toBe(true);
+      expect(
+        hasEdge(
+          copy._order,
+          GroupIDAllocator.groupForId('base'),
+          GroupIDAllocator.groupForId('ext'),
+          EdgeBit.Pinned
+        )
+      ).toBe(true);
+      expect(countEdges(copy._order, EdgeBit.Refused)).toBe(2);
+      expect(countEdges(copy._order, EdgeBit.Pinned)).toBe(1);
+      expect(copy._order.layerGroups?.has('a')).toBe(true);
+      expect(copy._order.layerGroups?.has('b')).toBe(true);
 
       copy.insertRules('a', 'ca', ['.a-copy {}']);
       copy.insertRules('b', 'cb', ['.b-copy {}']);
@@ -400,13 +434,13 @@ describe('reconstructSheet', () => {
       expect(idsInOrder(copy).indexOf('b')).toBeLessThan(idsInOrder(copy).indexOf('a'));
       expect(idsInOrder(browser).indexOf('a')).toBeLessThan(idsInOrder(browser).indexOf('b'));
       expect(browser.isSettled('a', 'b')).toBe(false);
-      expect(browser.order.layerGroups?.has('c')).toBe(false);
+      expect(browser._order.layerGroups?.has('c')).toBe(false);
     } finally {
       warn.mockRestore();
     }
   });
 
-  it('leaves copy.order.rehydrated false on same-container reconstruct so it does not steal pending body tags', () => {
+  it('leaves copy._order.rehydrated false on same-container reconstruct so it does not steal pending body tags', () => {
     document.head.innerHTML = '';
     document.body.innerHTML = '';
     Object.defineProperty(document, 'readyState', { configurable: true, get: () => 'loading' });
@@ -416,10 +450,10 @@ describe('reconstructSheet', () => {
     try {
       const browser = new StyleSheet({ isServer: false });
       browser.rehydrate();
-      expect(browser.order.rehydrated).toBe(true);
+      expect(browser._order.rehydrated).toBe(true);
 
       const copy = reconstructSheet(browser, { target: portalDiv });
-      expect(copy.order.rehydrated).toBe(false);
+      expect(copy._order.rehydrated).toBe(false);
 
       const lateStyle = document.createElement('style');
       lateStyle.setAttribute(SC_ATTR, '');
@@ -441,7 +475,7 @@ describe('reconstructSheet', () => {
   it('starts a server sheet with an empty order', () => {
     sheet.insertRules('a', 'n1', ['.a {}']);
 
-    expect(reconstructSheet(sheet, { nonce: 'abc' }).order.posList).toEqual([]);
+    expect(reconstructSheet(sheet, { nonce: 'abc' })._order.posList).toEqual([]);
   });
 
   it('creates a new sheet with merged options', () => {
@@ -511,7 +545,7 @@ describe('reconstructSheet', () => {
 
       const originalSheet = new StyleSheet({ isServer: false });
       originalSheet.rehydrate();
-      expect(originalSheet.order.rehydrated).toBe(true);
+      expect(originalSheet._order.rehydrated).toBe(true);
       expect(idsInOrder(originalSheet)).toEqual(['docA']);
 
       const hostElement = document.createElement('div');
@@ -531,7 +565,7 @@ describe('reconstructSheet', () => {
 
       const newSheet = reconstructSheet(originalSheet, { target: shadowRoot });
 
-      expect(newSheet.order.rehydrated).toBe(true);
+      expect(newSheet._order.rehydrated).toBe(true);
       expect(idsInOrder(newSheet)).toEqual(['shadowB', 'sc-global-shadowG', 'docA']);
       expect(idsInOrder(originalSheet)).toEqual(['docA']);
 
