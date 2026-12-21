@@ -158,7 +158,7 @@ export type Styles<Props extends BaseObject> =
   | StyledObject<Props>
   | StyleFunction<Props>;
 
-/** Minimal contract over RN's `StyleSheet` (the `create` method is what the native build calls). @internal */
+/** Minimal contract over RN's `StyleSheet` (the `create` method is what the native build calls). */
 export interface StyleSheet {
   create: Function;
 }

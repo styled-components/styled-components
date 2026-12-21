@@ -827,7 +827,6 @@ describe('rn-web bridge: omniplatform export parity', () => {
   // exports to the native entry.
   const OMNIPLATFORM_VALUE_EXPORTS = [
     'NativeStyleContext',
-    'ParentContext',
     'SafeAreaInsetsProvider',
     'ThemeConsumer',
     'ThemeContext',
@@ -845,7 +844,6 @@ describe('rn-web bridge: omniplatform export parity', () => {
     'useMediaEnv',
     'useMediaQuery',
     'useNativeStyleContext',
-    'useParentContext',
     'useTheme',
     'version',
     'withTheme',

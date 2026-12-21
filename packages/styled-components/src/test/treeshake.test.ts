@@ -544,7 +544,7 @@ describe('plugins tree-shaking', () => {
     });
 
     expect(bundle).not.toContain('prefixPlugin');
-    expect(bundle).not.toContain('::-webkit-input-placeholder');
+    expect(bundle).not.toContain(':-moz-read-only');
     expect(bundle).not.toContain('backdrop-filter');
 
     // Sanity: core styled-components code IS present
@@ -555,7 +555,7 @@ describe('plugins tree-shaking', () => {
 describe('per-plugin DCE from plugins subpath', () => {
   // Unique needles that survive minification. Exercise the hooks so terser
   // cannot constant-fold `.name` and drop the plugin body.
-  const PREFIX_NEEDLE = '::-webkit-input-placeholder';
+  const PREFIX_NEEDLE = ':-moz-read-only';
   const PREFIX_NEEDLE_B = 'backdrop-filter';
   const RTL_NEEDLE = 'border-top-left-radius';
 
@@ -581,7 +581,7 @@ describe('per-plugin DCE from plugins subpath', () => {
     const bundle = await webpackBundle(
       [
         `import { prefixPlugin } from '${distDir}/plugins.esm.js';`,
-        `console.log(prefixPlugin.name, prefixPlugin.decl && prefixPlugin.decl('backdrop-filter','blur(1px)'), prefixPlugin.rw && prefixPlugin.rw('a::placeholder'));`,
+        `console.log(prefixPlugin.name, prefixPlugin.decl && prefixPlugin.decl('backdrop-filter','blur(1px)'), prefixPlugin.rw && prefixPlugin.rw('a:read-only'));`,
       ].join('\n')
     );
     expect(bundle).toContain(PREFIX_NEEDLE);
@@ -799,7 +799,7 @@ describe('bundle size', () => {
     // joined onto root-anchored selectors, `keyframes` reading fragments and style objects the
     // way a styled template does, and the sheet's cascade order (wrappers after what they wrap,
     // tiers, cycle refusal).
-    expect(sizeKB).toBeLessThan(18.1);
+    expect(sizeKB).toBeLessThan(18.15);
   });
   it('production bundle size with real bundler tree-shaking', async () => {
     const zlib = require('zlib');

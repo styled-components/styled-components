@@ -897,8 +897,6 @@ export type {
   NativeCascadeValues,
   NativeStyleContextValue,
 } from '../NativeStyleContext';
-export { ParentContext, useParentContext } from '../ParentContext';
-export type { ParentContextValue } from '../ParentContext';
 
 export type {
   Attrs,
