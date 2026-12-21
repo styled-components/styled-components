@@ -1370,14 +1370,14 @@ describe('compileWeb', () => {
       it('keeps a scope limit split across a value and its template', () => {
         const strings = ['', ' to (.b) { top: 0; }'];
         expect(compileWeb(parseSource(strings, ['@scope (.a)']), {}, '.a')).toEqual([
-          '@scope (.a .a) to (.b){:where(:scope){top:0;}}',
+          '.a{@scope (.a) to (.b){top:0;}}',
         ]);
         expect(compileWeb(parseSource(strings, [() => '@scope (.a)']), {}, '.a')).toEqual([
-          '@scope (.a .a) to (.b){:where(:scope){top:0;}}',
+          '.a{@scope (.a) to (.b){top:0;}}',
         ]);
         expect(
           compileWeb(parseSource(['.x { ', ' to (.b) { top: 0; } }'], ['@scope (.a)']), {}, '.a')
-        ).toEqual(['@scope (.a .x .a) to (.b){:where(:scope){top:0;}}']);
+        ).toEqual(['.a .x{@scope (.a) to (.b){top:0;}}']);
       });
 
       it('keeps a media query split across two values', () => {
@@ -1901,7 +1901,7 @@ describe('zero-AST web compile contracts', () => {
       []
     );
     expect(compileWeb(src, {}, '.parent')).toEqual([
-      '@scope (.parent > .scope) to (& .limit){& .content{color:red;}}',
+      '.parent{@scope (& > .scope) to (& .limit){& .content{color:red;}}}',
     ]);
   });
 

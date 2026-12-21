@@ -292,8 +292,6 @@ function createStyledComponent<
   const baseClassName = joinStrings(foldedComponentIds, styledComponentId);
   const resolvedTarget: WebTarget = base ? base.target : target;
   const resolvedIsDOM = isTag(resolvedTarget);
-  const resolvedClassProp =
-    resolvedIsDOM && (resolvedTarget as string).includes('-') ? 'class' : 'className';
 
   const RenderInner: {
     (props: ExecutionProps & OuterProps & { ref?: Ref<Element> }): React.JSX.Element;
@@ -545,13 +543,7 @@ function createStyledComponent<
     if (generatedClassName) classString += ' ' + generatedClassName;
     if (incomingClassName) classString += ' ' + incomingClassName;
 
-    elementProps[
-      asProp
-        ? isDOMTarget && (asProp as string).includes('-')
-          ? 'class'
-          : 'className'
-        : resolvedClassProp
-    ] = classString;
+    elementProps.className = classString;
 
     if (props.ref) elementProps.ref = props.ref;
 

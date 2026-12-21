@@ -45,7 +45,6 @@ const INTERNAL_PROPERTY_NAMES = [
   'dyns',
   'emBody',
   'emDropBodiless',
-  'emInScope',
   'emMode',
   'emOther',
   'emPending',

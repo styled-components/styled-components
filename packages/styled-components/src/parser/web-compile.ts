@@ -28,7 +28,6 @@ import {
   STOP_COMMA,
   STOP_LBRACE,
   STOP_RBRACE,
-  STOP_RPAREN,
   STOP_SEMI,
   STOP_WS,
   trimRange,
@@ -43,7 +42,6 @@ const LOWER_C = 99;
 const LOWER_V = 118;
 
 const GROUP_MARKER = SC_ATTR + '.g';
-const SCOPE_REF = ':where(:scope)';
 const SEPARATOR = SPLITTER.trim();
 
 const EMPTY_FILLED: ReadonlyArray<string> = EMPTY_ARRAY;
@@ -95,7 +93,7 @@ const AUTO_PROPS =
   'container-name container-type view-transition-class view-transition-name container'.split(' ');
 
 const DECL_AT_RULES =
-  /^(?:font-(?:face|(?:feature|palette)-values)|page|property|c(?:ounter-style|olor-profile)|viewport|position-try|view-transition)$/i;
+  /^(?:font-(?:face|(?:feature|palette)-values)|page|property|c(?:ounter-style|olor-profile)|position-try|view-transition)$/i;
 
 const enum ScanState {
   Off,
@@ -111,15 +109,15 @@ const enum WalkState {
 
 const enum EmitMode {
   Normal = 0,
-  DeclBody = 1,
-  Keyframes = 2,
-  KeyframesFrame = 3,
+  Scope = 1,
+  DeclBody = 2,
+  Keyframes = 3,
+  KeyframesFrame = 4,
 }
 
 interface EmitFrame {
   emBody: string;
   emDropBodiless: boolean;
-  emInScope: boolean;
   emMode: EmitMode;
   emOther: string[] | null;
   emPending: number[] | null;
@@ -127,16 +125,10 @@ interface EmitFrame {
   emWalk: WalkState;
 }
 
-function makeFrame(
-  emSelector = '',
-  emMode = EmitMode.Normal,
-  emWalk = WalkState.Off,
-  emInScope = false
-): EmitFrame {
+function makeFrame(emSelector = '', emMode = EmitMode.Normal, emWalk = WalkState.Off): EmitFrame {
   return {
     emBody: '',
     emDropBodiless: false,
-    emInScope,
     emMode,
     emOther: null,
     emPending: null,
@@ -164,28 +156,10 @@ const splitSelectors = (raw: string): string[] =>
   raw.indexOf(',') === -1 ? (raw ? [raw] : []) : splitTopLevelCommas(raw, true);
 
 const RESET_AUTO_RE = /^(normal|none)(?:[ \t\n\r\f]*![ \t\n\r\f]*important)?$/i;
-const SCOPE_PSEUDO = /:scope(?![\w\\-]|[^\x00-\x7f])/iy;
 
 const isSafeField = (text: string, stop = 0): boolean =>
   ((!stop || text.indexOf(',') === -1) && !NEEDS_FIELD_SCAN.test(text)) ||
   staysOneField(text, stop);
-
-function hasScopeAnchor(s: string): boolean {
-  let quote = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c === $.BACKSLASH) i++;
-    else if (quote) {
-      if (c === quote) quote = 0;
-    } else if (c === $.DOUBLE_QUOTE || c === $.SINGLE_QUOTE) quote = c;
-    else if (c === $.AMPERSAND) return true;
-    else if (c === $.COLON && s.charCodeAt(i - 1) !== $.COLON) {
-      SCOPE_PSEUDO.lastIndex = i;
-      if (SCOPE_PSEUDO.test(s)) return true;
-    }
-  }
-  return false;
-}
 
 const splice = (s: string, slotCount: number): string | null =>
   slotCount ? spliceSentinels(s, curFilled, slotCount) : null;
@@ -434,12 +408,12 @@ function flushFrame(frame: EmitFrame): string[] {
     }
   }
 
-  const declSelector = frame.emSelector || (frame.emInScope ? SCOPE_REF : '');
+  const declSelector = frame.emSelector;
   if (!(body && declSelector)) return other || [];
 
   const result: string[] = [];
   const block = '{' + body + '}';
-  const rw = activeOptions?.rw;
+  const rw = frame.emMode === EmitMode.Normal ? activeOptions?.rw : undefined;
   const rewritten = rw ? rw(declSelector) : declSelector;
   const heads = typeof rewritten === 'string' ? [rewritten] : rewritten;
   let written = 0;
@@ -464,12 +438,11 @@ function runChild(
   ctx: ScanContext,
   emMode: EmitMode,
   emSelector = '',
-  emWalk = WalkState.Off,
-  emInScope = false
+  emWalk = WalkState.Off
 ): EmitFrame {
   const prev = f;
   let prevCompanions = '';
-  const child = (f = makeFrame(emSelector, emMode, emWalk, emInScope));
+  const child = (f = makeFrame(emSelector, emMode, emWalk));
   if (emMode === EmitMode.Normal) {
     if (__NATIVE_WEB__) {
       prevCompanions = curCompanions;
@@ -549,7 +522,7 @@ function emitDecl(prop: string, rawVal: string): void {
   if (mode === EmitMode.Keyframes) return;
 
   let value = rawVal;
-  if (mode === EmitMode.Normal) {
+  if (mode <= EmitMode.Scope) {
     const lower = prop.charCodeAt(0) | $.UPPER_TO_LOWER;
     const idx =
       prop.length >= 9 && (lower === LOWER_C || lower === LOWER_V)
@@ -611,26 +584,15 @@ function emitRuleBody(selectors: string[], ctx: ScanContext): void {
     return;
   }
 
-  if (mode !== EmitMode.Normal) {
+  if (mode > EmitMode.Scope) {
     skipNested(ctx);
     return;
   }
 
-  let resolved: string | null;
-  if (f.emInScope) {
-    const list = selectors.length ? selectors : [SCOPE_REF];
-    const hasRw = Boolean(activeOptions?.rw);
-    let out = '';
-    for (let i = 0; i < list.length; i++) {
-      const s = list[i];
-      const item = hasRw && ('>+~'.includes(s[0]) || !hasScopeAnchor(s)) ? '& ' + s : s;
-      if ((composedSize += item.length) > MAX_COMPOSED_SIZE) break;
-      out += (i ? ',' : '') + item;
-    }
-    resolved = exceededSize(SCOPE_REF) ? null : out;
-  } else {
-    resolved = resolveRuleSelectors(selectors, f.emSelector);
-  }
+  const resolved =
+    mode === EmitMode.Scope && !f.emSelector
+      ? selectors.join(',')
+      : resolveRuleSelectors(selectors, f.emSelector);
   if (resolved === null) {
     skipNested(ctx);
     return;
@@ -638,7 +600,7 @@ function emitRuleBody(selectors: string[], ctx: ScanContext): void {
 
   const childWalk = f.emWalk ? WalkState.On : WalkState.Off;
   if (childWalk) scanStack.push(selectors);
-  const child = runChild(ctx, EmitMode.Normal, resolved, childWalk);
+  const child = runChild(ctx, mode, resolved, childWalk);
   if (childWalk) scanStack.pop();
   const childResults = flushFrame(child);
   if (childResults.length) {
@@ -669,33 +631,8 @@ function emitAtRuleBody(name: string, prelude: string, hasBody: boolean, ctx: Sc
     return;
   }
 
-  const isScope = lowerName === 'scope';
-  let rawStart = '';
   if (lowerName === AUTO_PROPS[AutoProp.Container] && prelude[0] === '.') {
     prelude = prelude.slice(1);
-  } else if (isScope && prelude[0] === '(') {
-    const close = scanQPB(prelude, 1, prelude.length, STOP_RPAREN);
-    if (close < prelude.length) {
-      rawStart = trimRange(prelude, 1, close);
-      const parent = rawStart && trimRange(f.emSelector);
-      let start = rawStart;
-      if (parent) {
-        const ancestor =
-          scanQPB(parent, 0, parent.length, STOP_COMMA) < parent.length
-            ? ':is(' + parent + ')'
-            : parent;
-        start = splitTopLevelCommas(rawStart, true)
-          .map(s =>
-            composedSize > MAX_COMPOSED_SIZE ? '' : applySelfRef(resolveSingle(s, ancestor))
-          )
-          .join(',');
-      }
-      if (exceededSize(parent || SCOPE_REF)) {
-        if (hasBody) skipNested(ctx);
-        return;
-      }
-      prelude = '(' + start + ')' + prelude.slice(close + 1);
-    }
   }
 
   const header = atHeader(name, prelude);
@@ -710,17 +647,31 @@ function emitAtRuleBody(name: string, prelude: string, hasBody: boolean, ctx: Sc
     return;
   }
 
-  const bodySelector = isScope ? '' : f.emSelector;
-  const bodyScope = isScope || (f.emInScope && !f.emSelector);
-  const bodyWalk = f.emWalk && (!isScope || rawStart === '&') ? WalkState.On : WalkState.Off;
-  composedSize += bodySelector ? bodySelector.length : bodyScope ? SCOPE_REF.length : 0;
-  if (exceededSize(bodySelector || SCOPE_REF)) {
+  if (lowerName === 'scope' || f.emMode === EmitMode.Scope) {
+    const scopeWalk =
+      f.emWalk && (lowerName !== 'scope' || prelude === '(&)') ? WalkState.On : WalkState.Off;
+    if (scopeWalk) scanStack.push(null);
+    const child = runChild(ctx, EmitMode.Scope, '', scopeWalk);
+    if (scopeWalk) scanStack.pop();
+    const body = child.emBody + (child.emOther ? child.emOther.join('') : '');
+    if (body) {
+      const rule = wholeRule(header, '{' + body + '}', '');
+      if (trimRange(f.emSelector)) f.emBody += rule;
+      else pushOther(rule);
+    }
+    return;
+  }
+
+  const bodySelector = f.emSelector;
+  const bodyWalk = f.emWalk ? WalkState.On : WalkState.Off;
+  composedSize += bodySelector.length;
+  if (exceededSize(bodySelector)) {
     skipNested(ctx);
     return;
   }
 
   if (bodyWalk) scanStack.push(null);
-  const child = runChild(ctx, EmitMode.Normal, bodySelector, bodyWalk, bodyScope);
+  const child = runChild(ctx, EmitMode.Normal, bodySelector, bodyWalk);
   if (bodyWalk) scanStack.pop();
 
   const childStrings = flushFrame(child);

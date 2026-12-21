@@ -373,73 +373,73 @@ describe('web emitter', () => {
         'parent selector in start boundary with plain relative child rule',
         '@scope (&) to (.limit) { p { color: red; } }',
         '.sc',
-        ['@scope (.sc) to (.limit){p{color:red;}}'],
+        ['.sc{@scope (&) to (.limit){p{color:red;}}}'],
       ],
       [
         'narrowed start boundary with `&` in end boundary and nested rule (CSS Nesting §3.3.1)',
         '@scope (& > .scope) to (& .limit) { & .content { color: red; } }',
         '.parent',
-        ['@scope (.parent > .scope) to (& .limit){& .content{color:red;}}'],
+        ['.parent{@scope (& > .scope) to (& .limit){& .content{color:red;}}}'],
       ],
       [
         'uppercase @SCOPE with `&` in both boundaries',
         '@SCOPE (&) to (& .limit) { p { color: red; } }',
         '.sc',
-        ['@SCOPE (.sc) to (& .limit){p{color:red;}}'],
+        ['.sc{@SCOPE (&) to (& .limit){p{color:red;}}}'],
       ],
       [
-        'comma-separated parent selector list wraps in `:is()` in start boundary',
+        'comma-separated parent selector list nests `@scope` natively',
         '@scope (&) to (& .limit) { & .content { color: red; } }',
         '.a:hover,.a:focus',
-        ['@scope (:is(.a:hover,.a:focus)) to (& .limit){& .content{color:red;}}'],
+        ['.a:hover,.a:focus{@scope (&) to (& .limit){& .content{color:red;}}}'],
       ],
       [
         'comma-separated parent selector list with non-`&` start boundary',
         '@scope (.card) { p { color: red; } }',
         '.a:hover,.a:focus',
-        ['@scope (:is(.a:hover,.a:focus) .card){p{color:red;}}'],
+        ['.a:hover,.a:focus{@scope (.card){p{color:red;}}}'],
       ],
       [
-        'non-`&` start boundary resolves relative to parent and scopes direct decls to `:where(:scope)`',
+        'non-`&` start boundary nests natively with direct declarations',
         '@scope (.card) to (& .limit) { color: red; }',
         '.sc',
-        ['@scope (.sc .card) to (& .limit){:where(:scope){color:red;}}'],
+        ['.sc{@scope (.card) to (& .limit){color:red;}}'],
       ],
       [
         'direct declarations and child rules mixed in component @scope',
         '@scope (.card) { color: red; p { color: blue; } }',
         '.sc',
-        ['@scope (.sc .card){:where(:scope){color:red;}p{color:blue;}}'],
+        ['.sc{@scope (.card){color:red;p{color:blue;}}}'],
       ],
       [
         'direct declarations in global @scope',
         '@scope (.card) { color: red; }',
         '',
-        ['@scope (.card){:where(:scope){color:red;}}'],
+        ['@scope (.card){color:red;}'],
       ],
       [
         'selector list in <scope-start> mixing bare selector and `&`',
         '@scope (.a, &) { p { color: red; } }',
         '.sc',
-        ['@scope (.sc .a,.sc){p{color:red;}}'],
+        ['.sc{@scope (.a, &){p{color:red;}}}'],
       ],
       [
         'prelude-less @scope in a component',
         '@scope { color: red; p { color: blue; } }',
         '.sc',
-        ['@scope{:where(:scope){color:red;}p{color:blue;}}'],
+        ['.sc{@scope{color:red;p{color:blue;}}}'],
       ],
       [
         'prelude-less @scope in global style',
         '@scope { color: red; p { color: blue; } }',
         '',
-        ['@scope{:where(:scope){color:red;}p{color:blue;}}'],
+        ['@scope{color:red;p{color:blue;}}'],
       ],
       [
         '@scope with only a limit in a component',
         '@scope to (& .limit) { p { color: red; } }',
         '.sc',
-        ['@scope to (& .limit){p{color:red;}}'],
+        ['.sc{@scope to (& .limit){p{color:red;}}}'],
       ],
       [
         '@scope with only a limit in global style keeps native `&` in end boundary',
@@ -451,71 +451,69 @@ describe('web emitter', () => {
         'explicit :scope selector inside @scope',
         '@scope (.card) { :scope { border: 1px solid; } }',
         '.sc',
-        ['@scope (.sc .card){:scope{border:1px solid;}}'],
+        ['.sc{@scope (.card){:scope{border:1px solid;}}}'],
       ],
       [
         ':scope:hover inside @scope',
         '@scope (.card) { :scope:hover { color: red; } }',
         '.sc',
-        ['@scope (.sc .card){:scope:hover{color:red;}}'],
+        ['.sc{@scope (.card){:scope:hover{color:red;}}}'],
       ],
       [
         'main :scope p inside @scope',
         '@scope (.card) { main :scope p { color: red; } }',
         '.sc',
-        ['@scope (.sc .card){main :scope p{color:red;}}'],
+        ['.sc{@scope (.card){main :scope p{color:red;}}}'],
       ],
       [
         ':not(:scope) inside @scope',
         '@scope (.card) { :not(:scope) { color: red; } }',
         '.sc',
-        ['@scope (.sc .card){:not(:scope){color:red;}}'],
+        ['.sc{@scope (.card){:not(:scope){color:red;}}}'],
       ],
       [
         'leading combinator selectors inside @scope',
         '@scope (.card) { > p { color: red; } + div { color: blue; } ~ span { color: green; } }',
         '.sc',
-        ['@scope (.sc .card){> p{color:red;}+ div{color:blue;}~ span{color:green;}}'],
+        ['.sc{@scope (.card){> p{color:red;}+ div{color:blue;}~ span{color:green;}}}'],
       ],
       [
         'nested rules inside a scoped child rule resume normal nesting',
         '@scope (.card) { p { span { color: blue; } &:hover { color: red; } } }',
         '.sc',
-        ['@scope (.sc .card){p span{color:blue;}p:hover{color:red;}}'],
+        ['.sc{@scope (.card){p span{color:blue;}p:hover{color:red;}}}'],
       ],
       [
         'nested @scope inside @scope keeps native `&` in inner start and end',
         '@scope (.outer) { @scope (& > .inner) to (& .limit) { color: red; p { color: blue; } } }',
         '.sc',
-        [
-          '@scope (.sc .outer){@scope (& > .inner) to (& .limit){:where(:scope){color:red;}p{color:blue;}}}',
-        ],
+        ['.sc{@scope (.outer){@scope (& > .inner) to (& .limit){color:red;p{color:blue;}}}}'],
       ],
       [
-        'nested @scope inside a style rule inside @scope resolves against that rule',
+        'nested @scope inside a style rule inside @scope nests inside that rule',
         '@scope (.outer) { .box { @scope (.inner) { color: red; } } }',
         '.sc',
-        ['@scope (.sc .outer){@scope (.box .inner){:where(:scope){color:red;}}}'],
+        ['.sc{@scope (.outer){.box{@scope (.inner){color:red;}}}}'],
       ],
       [
         '@media inside @scope forwards scope context for declarations and child rules',
         '@scope (.card) { @media (min-width: 500px) { color: red; p { color: blue; } > span { color: green; } } }',
         '.sc',
         [
-          '@scope (.sc .card){@media (min-width: 500px){:where(:scope){color:red;}p{color:blue;}> span{color:green;}}}',
+          '.sc{@scope (.card){@media (min-width: 500px){color:red;p{color:blue;}> span{color:green;}}}}',
         ],
       ],
       [
         'empty @scope () preserves empty parens instead of turning into parent selector',
         '@scope () { p { color: red; } }',
         '.sc',
-        ['@scope (){p{color:red;}}'],
+        ['.sc{@scope (){p{color:red;}}}'],
       ],
       [
         'empty @scope () with limit preserves () and native `&` in limit',
         '@scope () to (& .limit) { p { color: red; } }',
         '.sc',
-        ['@scope () to (& .limit){p{color:red;}}'],
+        ['.sc{@scope () to (& .limit){p{color:red;}}}'],
       ],
       [
         'whitespace-only currentSelector treated as global',
@@ -527,7 +525,7 @@ describe('web emitter', () => {
         'quoted and escaped `&` preserved in prelude',
         '@scope (&[data-x="&"]) to (.\\&) { p { color: red; } }',
         '.sc',
-        ['@scope (.sc[data-x="&"]) to (.\\&){p{color:red;}}'],
+        ['.sc{@scope (&[data-x="&"]) to (.\\&){p{color:red;}}}'],
       ],
       [
         'global style with no parent selector keeps `&` in start untouched',
@@ -539,98 +537,46 @@ describe('web emitter', () => {
       expect(emit(css, selector)).toEqual(expected);
     });
 
-    it('rewrites self-reference selector in @scope (& + &)', () => {
-      expect(
-        emitWeb(parse('@scope (& + &) { p { color: red; } }'), '.a', {
-          selfRefSelector: '.a',
-          componentId: 'sc-id',
-        })
-      ).toEqual(['@scope (.sc-id + .sc-id){p{color:red;}}']);
-    });
-
-    // CSS Cascade 6 §3.5.3 (Scoped Style Rules):
-    // "Any selector in the <relative-selector-list> that does not start with a combinator
-    //  but does contain the nesting selector or the :scope selector, is interpreted as a
-    //  non-relative selector (but the subject must still be in scope to match)."
-    // "By default, selectors in a scoped style rule are relative selectors, with the
-    //  scoping root and descendant combinator implied at the start."
-    // Under a prefixing `rw` (such as namespace="#app"), leaving a relative selector bare
-    // produces `#app p` (parsed as `:scope #app p`, matching nothing when `#app` wraps the
-    // scope root); prepending `& ` emits `#app & p`, which is non-relative and matches `p`
-    // in scope under `#app`.
     it.each<[string, string, string[]]>([
       [
         'plain relative selector',
         '@scope (.card) { p { color: red; } }',
-        ['@scope (.sc .card){#app & p{color:red;}}'],
+        ['#app .sc{@scope (.card){p{color:red;}}}'],
       ],
       [
         'leading combinator selector',
         '@scope (.card) { > p { color: red; } }',
-        ['@scope (.sc .card){#app & > p{color:red;}}'],
+        ['#app .sc{@scope (.card){> p{color:red;}}}'],
       ],
       [
         'explicit :scope selector',
         '@scope (.card) { :scope { color: red; } }',
-        ['@scope (.sc .card){#app :scope{color:red;}}'],
-      ],
-      [
-        'uppercase :SCOPE selector',
-        '@scope (.card) { :SCOPE:hover { color: red; } }',
-        ['@scope (.sc .card){#app :SCOPE:hover{color:red;}}'],
-      ],
-      [
-        'explicit & selector',
-        '@scope (.card) { main & p { color: red; } }',
-        ['@scope (.sc .card){#app main & p{color:red;}}'],
+        ['#app .sc{@scope (.card){:scope{color:red;}}}'],
       ],
       [
         'direct declarations',
         '@scope (.card) { color: red; }',
-        ['@scope (.sc .card){#app :where(:scope){color:red;}}'],
+        ['#app .sc{@scope (.card){color:red;}}'],
       ],
       [
-        'pseudo-class merely starting with :scope (like :scoped)',
-        '@scope (.card) { :scoped { color: red; } }',
-        ['@scope (.sc .card){#app & :scoped{color:red;}}'],
-      ],
-      [
-        'quoted ":scope" in attribute selector',
-        '@scope (.card) { [data-x=":scope"] { color: red; } }',
-        ['@scope (.sc .card){#app & [data-x=":scope"]{color:red;}}'],
-      ],
-      [
-        'quoted "&" in attribute selector',
-        '@scope (.card) { [data-x="&"] { color: red; } }',
-        ['@scope (.sc .card){#app & [data-x="&"]{color:red;}}'],
-      ],
-      [
-        'escaped \\:scope',
-        '@scope (.card) { .a\\:scope { color: red; } }',
-        ['@scope (.sc .card){#app & .a\\:scope{color:red;}}'],
-      ],
-      [
-        'leading combinator also containing `&` prefixes `&` before the combinator',
+        'leading combinator also containing `&`',
         '@scope (.card) { > p:has(&) { color: red; } }',
-        ['@scope (.sc .card){#app & > p:has(&){color:red;}}'],
+        ['#app .sc{@scope (.card){> p:has(&){color:red;}}}'],
       ],
-      [
-        'pseudo-element ::scope',
-        '@scope (.card) { ::scope { color: red; } }',
-        ['@scope (.sc .card){#app & ::scope{color:red;}}'],
-      ],
-    ])('applies namespace="#app" inside @scope for %s', (_label, css, expected) => {
-      expect(emitWeb(parse(css), '.sc', { rw: nsTransform('#app') })).toEqual(expected);
-    });
+    ])(
+      'applies namespace="#app" on the enclosing rule for @scope with %s',
+      (_label, css, expected) => {
+        expect(emitWeb(parse(css), '.sc', { rw: nsTransform('#app') })).toEqual(expected);
+      }
+    );
 
     it('emits view-transition-class auto-prop for @scope (&) but not @scope (.card)', () => {
       const options: EmitOptions = { componentId: 'sc-id' };
       expect(
         emitWeb(parse('@scope (.card) { view-transition-name: hero; }'), '.sc', options)
-      ).toEqual(['@scope (.sc .card){:where(:scope){view-transition-name:hero;}}']);
+      ).toEqual(['.sc{@scope (.card){view-transition-name:hero;}}']);
       expect(emitWeb(parse('@scope (&) { view-transition-name: hero; }'), '.sc', options)).toEqual([
-        '.sc{view-transition-class:sc-id;}',
-        '@scope (.sc){:where(:scope){view-transition-name:hero;}}',
+        '.sc{@scope (&){view-transition-name:hero;}view-transition-class:sc-id;}',
       ]);
     });
   });
