@@ -997,9 +997,52 @@ describe('parser', () => {
         7,
       ],
       ['a hex escape takes a CRLF after it', '\\31\r\nb c', 6],
+      ['a hex escape takes a form feed after it', '\\31\fb c', 5],
+      ['a hex escape takes a lone CR after it', '\\31\rb c', 5],
+      ['a lowercase hex range a-f counts', '\\abcdef g h', 9],
+      ['an uppercase hex range A-F counts', '\\ABCDEF g h', 9],
       ['a backslash as the last character leaves the text open', 'a\\', 3],
     ])('%s', (_label, text, stop) => {
       expect(scanQPB(text, 0, text.length, STOP_WS | STOP_COMBINATOR)).toBe(stop);
+    });
+
+    it('scans long inner blocks and quoted strings accurately', () => {
+      const paren = 'calc(100% - var(--gutter-wide, 16px) + rgba(255, 255, 255, 0.5));';
+      expect(scanQPB(paren, 0, paren.length, STOP_SEMI)).toBe(paren.length - 1);
+
+      const dqWithSq = '"it\'s a long; string {with} parens (and) brackets [1]";';
+      expect(scanQPB(dqWithSq, 0, dqWithSq.length, STOP_SEMI)).toBe(dqWithSq.length - 1);
+
+      const sqWithDq = '\'say "hello; world" inside [single] quotes\';';
+      expect(scanQPB(sqWithDq, 0, sqWithDq.length, STOP_SEMI)).toBe(sqWithDq.length - 1);
+
+      const commentInParen = 'calc(100% /* comment */ - 10px);';
+      expect(scanQPB(commentInParen, 0, commentInParen.length, STOP_SEMI)).toBe(
+        commentInParen.length + 1
+      );
+
+      const urlInParen = "image-set(url(a'b) 1x);";
+      expect(scanQPB(urlInParen, 0, urlInParen.length, STOP_SEMI)).toBe(urlInParen.length - 1);
+
+      const escapedCloseParen = 'calc(\\));';
+      expect(scanQPB(escapedCloseParen, 0, escapedCloseParen.length, STOP_SEMI)).toBe(
+        escapedCloseParen.length - 1
+      );
+
+      const openEscapedCloseParen = 'calc(\\)';
+      expect(scanQPB(openEscapedCloseParen, 0, openEscapedCloseParen.length, STOP_SEMI)).toBe(
+        openEscapedCloseParen.length + 1
+      );
+
+      const commentInBrace = '{a /* comment */ b};';
+      expect(scanQPB(commentInBrace, 0, commentInBrace.length, STOP_SEMI)).toBe(
+        commentInBrace.length + 1
+      );
+
+      const commentInBracket = '[a /* comment */ b];';
+      expect(scanQPB(commentInBracket, 0, commentInBracket.length, STOP_SEMI)).toBe(
+        commentInBracket.length + 1
+      );
     });
   });
 
@@ -1048,10 +1091,46 @@ describe('parser', () => {
       warn.mockRestore();
     });
 
-    it('preserves whitespace after top-level commas in custom property values', () => {
+    it('preserves whitespace after top-level commas in custom and standard property values', () => {
       expect(parse('--list: a, b, c; font-family: a, b, c;')).toEqual([
         { kind: NodeKind.Decl, prop: '--list', value: 'a, b, c' },
-        { kind: NodeKind.Decl, prop: 'font-family', value: 'a,b,c' },
+        { kind: NodeKind.Decl, prop: 'font-family', value: 'a, b, c' },
+      ]);
+    });
+
+    it.each<[string, string, string]>([
+      ['compact commas', 'font-family: a,b,c;', 'a,b,c'],
+      ['mixed compact then spaced commas', 'font-family: a,b, c;', 'a,b, c'],
+      ['mixed spaced then compact commas', 'font-family: a, b,c;', 'a, b,c'],
+      ['leading comma with spaces', 'font-family: , b;', ', b'],
+      ['trailing comma with spaces before semicolon', 'font-family: a,   ;', 'a,'],
+      ['trailing comma with spaces at EOF', 'font-family: a,   ', 'a,'],
+      ['commas only inside parens', 'background: rgba(0, 0, 0, 0.5);', 'rgba(0, 0, 0, 0.5)'],
+      [
+        'nested parens and top-level comma',
+        'background: rgba(0, 0, 0, 0.5), linear-gradient(red, blue);',
+        'rgba(0, 0, 0, 0.5), linear-gradient(red, blue)',
+      ],
+      ['escaped trailing space after comma', 'font-family: a, b\\ ;', 'a, b\\ '],
+      ['escaped space before comma', 'font-family: a\\ , b;', 'a\\ , b'],
+      [
+        'vendor-prefixed property with comma spaces',
+        '-webkit-transition: opacity 1s, transform 2s;',
+        'opacity 1s, transform 2s',
+      ],
+    ])('preserves intra-value comma spacing for %s', (_label, css, expected) => {
+      const nodes = parse(css);
+      expect(nodes).toHaveLength(1);
+      expect(nodes[0]).toMatchObject({ kind: NodeKind.Decl, value: expected });
+    });
+
+    it('keeps multi-colon comma-separated selectors intact as a Rule', () => {
+      expect(parse('&:hover:focus, &:active:focus { color: red; }')).toEqual([
+        {
+          kind: NodeKind.Rule,
+          selectors: ['&:hover:focus', '&:active:focus'],
+          children: [{ kind: NodeKind.Decl, prop: 'color', value: 'red' }],
+        },
       ]);
     });
 
@@ -1110,15 +1189,12 @@ describe('parser', () => {
       expect(trimRange('\fa\f')).toBe('a');
     });
 
-    it('treats \\f as whitespace in takeSlots, stripCommaSpaces, and parseAtRule', () => {
+    it('treats \\f as whitespace in takeSlots and parseAtRule', () => {
       expect(
         parse('\x000\x00\f\x001\x00', [InterpolationKind.Static, InterpolationKind.Static])
       ).toEqual([
         { dyn: true, kind: NodeKind.Interpolation, index: 0 },
         { dyn: true, kind: NodeKind.Interpolation, index: 1 },
-      ]);
-      expect(parse('font-family: a,\fb,\fc;')).toEqual([
-        { kind: NodeKind.Decl, prop: 'font-family', value: 'a,b,c' },
       ]);
       expect(parse('@media\f(min-width: 1px) { color: red; }')).toEqual([
         {
@@ -1198,6 +1274,10 @@ describe('parser', () => {
       expect(scanQPB('"a;b', 0, 4, STOP_SEMI)).toBe(5);
       expect(scanQPB('(a;b', 0, 4, STOP_SEMI)).toBe(5);
       expect(scanQPB('"a\nb";', 0, 6, STOP_SEMI)).toBe(7);
+      expect(scanQPB('"a\rb";', 0, 6, STOP_SEMI)).toBe(7);
+      expect(scanQPB('"a\fb";', 0, 6, STOP_SEMI)).toBe(7);
+      expect(scanQPB("'a\rb';", 0, 6, STOP_SEMI)).toBe(7);
+      expect(scanQPB("'a\fb';", 0, 6, STOP_SEMI)).toBe(7);
       expect(scanQPB('a/*b;', 0, 5, STOP_SEMI)).toBe(6);
       expect(scanQPB('a;b', 0, 1, STOP_SEMI)).toBe(1);
     });

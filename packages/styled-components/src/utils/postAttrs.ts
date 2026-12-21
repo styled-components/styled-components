@@ -13,9 +13,10 @@
  */
 import { NodeKind, type Root } from '../parser/ast';
 import { fieldText } from '../parser/compile';
-import { isCustomProperty } from '../parser/parser';
+import { isCustomProperty } from '../parser/scan';
 import type { CompiledAst, Dict } from '../types';
 import { CAN_HOLD_REFERENCE, hasReferenceMarker } from './serverReference';
+import { themeValue } from './themePath';
 
 export interface PostAttrsPlan {
   /**
@@ -39,23 +40,6 @@ type PostAttrsLookup = (keyOrPath: string) => unknown;
  */
 type StaticDeclLookup = (prop: string) => string | undefined | null;
 
-/** What a platform supplies to {@link applyPostAttrs} for one render. */
-interface PostAttrsHost<Context extends object> {
-  /** @internal */
-  lookup: PostAttrsLookup;
-  /**
-   * Merge a callback's or plan's output into the context (attrs always win).
-   * @internal
-   */
-  merge: (context: Context, resolved: Dict<unknown>) => void;
-  /**
-   * Record a popped declaration key, as the author spelled it; each host
-   * normalizes the spelling it needs.
-   * @internal
-   */
-  onPop: (key: string) => void;
-}
-
 type PostAttrCallback = (p: object, ast: CompiledAst) => unknown;
 
 /** True for an arity-2 attrs entry, the form that receives `ast`. */
@@ -65,28 +49,14 @@ export function isPostAttr(attr: unknown): attr is PostAttrCallback {
 
 /** True when any entry in the attrs chain is an arity-2 callback. */
 export function hasPostAttrs(attrs: ReadonlyArray<unknown>): boolean {
-  for (let i = 0; i < attrs.length; i++) {
-    if (isPostAttr(attrs[i])) return true;
-  }
-  return false;
+  return attrs.some(isPostAttr);
 }
 
 /** Convert a kebab-case CSS prop to its camelCase form (no allocation when already camel); a custom property (`--x`) stays verbatim. */
 export function camelizeProp(prop: string): string {
-  if (isCustomProperty(prop)) return prop;
-  if (prop.indexOf('-') === -1) return prop;
-  let out = '';
-  let toUpper = false;
-  for (let i = 0; i < prop.length; i++) {
-    const c = prop[i];
-    if (c === '-') {
-      toUpper = true;
-      continue;
-    }
-    out += toUpper ? c.toUpperCase() : c;
-    toUpper = false;
-  }
-  return out;
+  return isCustomProperty(prop) || prop.indexOf('-') === -1
+    ? prop
+    : prop.replace(/-+(.?)/g, (_, c: string) => c.toUpperCase());
 }
 
 /**
@@ -113,8 +83,7 @@ export function findBaseDecl(
     const v = node.value;
     const text = typeof v === 'string' ? v : filled === null ? null : fieldText(v, filled);
     // A declaration holding a reference is dropped from the emitted CSS, so it is unwritten here.
-    const dropped = CAN_HOLD_REFERENCE && text !== null && hasReferenceMarker(text);
-    if (!dropped) found = text;
+    if (!(CAN_HOLD_REFERENCE && text !== null && hasReferenceMarker(text))) found = text;
   }
   return found;
 }
@@ -125,25 +94,24 @@ export function findBaseDecl(
  * stays idempotent and a peek after a pop still reads the value; a pop of a
  * present declaration key reports through `onPop`.
  */
-function createAstAccessor(lookup: PostAttrsLookup, onPop: (key: string) => void): CompiledAst {
+function createAstAccessor(
+  lookup: PostAttrsLookup,
+  onPop: (key: string) => void,
+  onDot: (path: string) => unknown
+): CompiledAst {
   const cache = new Map<string, unknown>();
-  const get = (keyOrPath: string): unknown => {
+  const get = (keyOrPath: string, fallback: unknown, pop?: boolean): unknown => {
+    const isDot = keyOrPath.indexOf('.') !== -1;
     let v: unknown = cache.get(keyOrPath);
-    if (v !== undefined || cache.has(keyOrPath)) return v;
-    v = lookup(keyOrPath);
-    cache.set(keyOrPath, v);
-    return v;
+    if (v === undefined && !cache.has(keyOrPath)) {
+      cache.set(keyOrPath, (v = isDot ? onDot(keyOrPath) : lookup(keyOrPath)));
+    }
+    if (pop && !isDot && v !== undefined) onPop(keyOrPath);
+    return v !== undefined ? v : fallback;
   };
   return {
-    pop(keyOrPath: string, fallback?: unknown): unknown {
-      const v = get(keyOrPath);
-      if (v !== undefined && keyOrPath.indexOf('.') === -1) onPop(keyOrPath);
-      return v !== undefined ? v : fallback;
-    },
-    peek(keyOrPath: string, fallback?: unknown): unknown {
-      const v = get(keyOrPath);
-      return v !== undefined ? v : fallback;
-    },
+    peek: (keyOrPath: string, fallback?: unknown) => get(keyOrPath, fallback),
+    pop: (keyOrPath: string, fallback?: unknown) => get(keyOrPath, fallback, true),
   } as CompiledAst;
 }
 
@@ -151,54 +119,61 @@ function createAstAccessor(lookup: PostAttrsLookup, onPop: (key: string) => void
  * Trace each arity-2 callback in `attrs` against the static declarations
  * `find` resolves. Output is parallel-indexed with the arity-2 entries in
  * iteration order; a `null` slot means the render path invokes the callback.
+ * Returns `undefined` when `attrs` contains no arity-2 callbacks.
  */
 export function buildPostAttrsPlans(
   attrs: ReadonlyArray<unknown>,
   find: StaticDeclLookup
-): ReadonlyArray<PostAttrsPlan | null> {
-  const plans: (PostAttrsPlan | null)[] = [];
+): ReadonlyArray<PostAttrsPlan | null> | undefined {
+  let plans: (PostAttrsPlan | null)[] | undefined;
   for (let i = 0; i < attrs.length; i++) {
     const a = attrs[i];
-    if (isPostAttr(a)) plans.push(tracePostAttr(a, find));
+    if (!isPostAttr(a)) continue;
+
+    let bailed = false;
+    let popped: Set<string> | null = null;
+    let result: unknown;
+    try {
+      // Empty target so unknown reads return undefined cleanly. Only the `get`
+      // trap is needed: `has` and `ownKeys` short-circuit on an empty target.
+      result = a(
+        new Proxy(
+          {},
+          {
+            get(_, prop) {
+              if (typeof prop !== 'symbol') bailed = true;
+            },
+          }
+        ),
+        createAstAccessor(
+          key => {
+            const v = find(key);
+            if (v === null) {
+              bailed = true;
+              return;
+            }
+            return v;
+          },
+          key => {
+            (popped || (popped = new Set())).add(key);
+          },
+          () => {
+            bailed = true;
+          }
+        )
+      );
+    } catch {
+      bailed = true;
+    }
+
+    (plans || (plans = [])).push(
+      bailed || !result || typeof result !== 'object' || Array.isArray(result)
+        ? null
+        : // Shallow-clone so the plan owns its `output` independent of the user's literal.
+          { output: { ...(result as Dict<unknown>) }, popped }
+    );
   }
   return plans;
-}
-
-function tracePostAttr(attr: PostAttrCallback, find: StaticDeclLookup): PostAttrsPlan | null {
-  let bailed = false;
-  // Empty target so unknown reads return undefined cleanly. Only the `get`
-  // trap is needed: `has` and `ownKeys` short-circuit on an empty target.
-  const propsProxy = new Proxy(
-    {},
-    {
-      get(_, prop) {
-        if (typeof prop !== 'symbol') bailed = true;
-        return undefined;
-      },
-    }
-  );
-  let popped: Set<string> | null = null;
-  const ast = createAstAccessor(
-    keyOrPath => {
-      const v = keyOrPath.indexOf('.') === -1 ? find(keyOrPath) : null;
-      if (v === null) bailed = true;
-      return v === null ? undefined : v;
-    },
-    key => {
-      if (popped === null) popped = new Set();
-      popped.add(key);
-    }
-  );
-
-  let result: unknown;
-  try {
-    result = attr(propsProxy, ast);
-  } catch {
-    return null;
-  }
-  if (bailed || result === null || typeof result !== 'object' || Array.isArray(result)) return null;
-  // Shallow-clone so the plan owns its `output` independent of the user's literal.
-  return { output: { ...(result as Dict<unknown>) }, popped };
 }
 
 /**
@@ -210,7 +185,9 @@ export function applyPostAttrs<Context extends object>(
   context: Context,
   attrs: ReadonlyArray<unknown>,
   plans: ReadonlyArray<PostAttrsPlan | null>,
-  host: PostAttrsHost<Context>
+  lookup: PostAttrsLookup,
+  merge: (context: Context, resolved: Dict<unknown>) => void,
+  onPop: (key: string) => void
 ): void {
   let ast: CompiledAst | null = null;
   let planIdx = 0;
@@ -219,13 +196,20 @@ export function applyPostAttrs<Context extends object>(
     if (!isPostAttr(attr)) continue;
     const plan = plans[planIdx++];
 
-    if (plan !== null) {
-      host.merge(context, plan.output);
-      if (plan.popped !== null) plan.popped.forEach(host.onPop);
-      continue;
+    if (plan) {
+      merge(context, plan.output);
+      plan.popped?.forEach(onPop);
+    } else {
+      merge(
+        context,
+        attr(
+          { ...context },
+          ast ||
+            (ast = createAstAccessor(lookup, onPop, path =>
+              themeValue((context as { theme?: unknown }).theme, path)
+            ))
+        ) as Dict<unknown>
+      );
     }
-
-    if (ast === null) ast = createAstAccessor(host.lookup, host.onPop);
-    host.merge(context, attr({ ...context }, ast) as Dict<unknown>);
   }
 }

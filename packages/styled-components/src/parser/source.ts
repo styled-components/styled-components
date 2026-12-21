@@ -1,3 +1,4 @@
+import type { BaseObject, RuleSet } from '../types';
 import {
   CLOSE_BRACE,
   COLON,
@@ -7,97 +8,158 @@ import {
   SEMICOLON,
   SLASH,
 } from '../utils/charCodes';
-import type { BaseObject, RuleSet } from '../types';
 import { EMPTY_ARRAY } from '../utils/empties';
-import { normalize } from '../utils/normalize';
 import {
   CAN_HOLD_REFERENCE,
   isServerOpaqueReference,
   referenceText,
 } from '../utils/serverReference';
 import { warnOnce } from '../utils/warnOnce';
-import { InterpolationKind, Root } from './ast';
-import { parse, scanQPB, SENTINEL_RE, STOP_COLON, STOP_FIELD } from './parser';
+import { InterpolationKind, type Root } from './ast';
+import {
+  type BlockVisitor,
+  enterBlock,
+  makeCtx,
+  normalize,
+  readBlock,
+  scanQPB,
+  SENTINEL_RE,
+  STOP_COLON,
+  STOP_FIELD,
+  trimRange,
+} from './scan';
 
 /**
- * Frozen, parsed tagged-template. Constructed once per `styled()` call
+ * Frozen, normalized tagged-template. Constructed once per `styled()` call
  * (lazily, on first render) and reused across every subsequent render.
- * Standalone interpolation slots become `InterpolationNode`s in the AST;
- * embedded slots inside value/selector strings become `TemplateValue`
- * fields. `kinds`/`staticValues` are parallel to `interpolations` for
- * fast dispatch; a `kinds` entry packs the {@link InterpolationKind} in
- * `InterpolationKind.Mask` and sets `InterpolationKind.Standalone` for a
- * block-position slot.
+ * `_css` holds the normalized template text with `\0<n>\0` sentinels.
+ * `kinds`/`staticValues` are parallel to `interpolations` for fast dispatch;
+ * a `kinds` entry packs the {@link InterpolationKind} in `InterpolationKind.Mask`
+ * and sets `InterpolationKind.Standalone` for a block-position slot.
+ * `ast` is populated lazily on React Native via `ensureAst` and stays absent on web.
  */
 export interface Source {
   /** @internal */
-  ast: Root;
+  _css: string;
   /** @internal */
-  strings: ReadonlyArray<string>;
+  ast?: Root;
   /** @internal */
   interpolations: ReadonlyArray<unknown>;
   /** @internal */
   kinds: ReadonlyArray<number>;
   /** @internal */
   staticValues: ReadonlyArray<string>;
+  /** @internal */
+  strings: ReadonlyArray<string>;
 }
 
 /**
- * Parse a template once. The strings and slots interleave as `\0<n>\0` sentinels, and the
- * parser reads each slot as a whole statement (lifted to an `InterpolationNode`) or as part of
- * a value, selector, or prelude (a `TemplateValue` field), recording the former on `kinds`.
+ * Resolved `${mixin}` fragment. Carried via a parallel side table so
+ * the emitter can splice the child's source without re-parsing.
+ */
+export interface FastPathFragment {
+  /** @internal */
+  filled: string[];
+  /** @internal */
+  fragments: (FastPathFragment | null)[] | null;
+  source: Source;
+}
+
+/**
+ * Reconstruct the joined CSS string from `Source.strings` and resolved
+ * interpolation values, the text class names hash so they stay stable across
+ * server and client. Fragment slots expand recursively.
+ */
+export function buildHashCSS(
+  strings: ReadonlyArray<string>,
+  filled: ReadonlyArray<string>,
+  fragments?: ReadonlyArray<FastPathFragment | null> | null
+): string {
+  let out = strings[0] || '';
+  for (let i = 0; i < filled.length; i++) {
+    const frag = fragments?.[i];
+    out +=
+      (frag ? buildHashCSS(frag.source.strings, frag.filled, frag.fragments) : filled[i]) +
+      (strings[i + 1] || '');
+  }
+  return out;
+}
+
+/**
+ * Stringify a fragment for embedded substitution. Trims outer whitespace
+ * so multi-line fragment templates flow correctly in mid-value position
+ * (e.g. `animation: ${frag} linear`).
+ */
+export function stringifyEmbeddedFragment(frag: FastPathFragment): string {
+  return trimRange(buildHashCSS(frag.source.strings, frag.filled, frag.fragments));
+}
+
+let slotKinds: number[];
+
+const slotVisitor: BlockVisitor = {
+  onAtRule(_ns, _ne, _ps, _pe, hasBody, c) {
+    if (hasBody) enterBlock(c, slotVisitor);
+  },
+  onDecl() {},
+  onRule(_ss, _se, c) {
+    enterBlock(c, slotVisitor);
+  },
+  onSlot(index) {
+    slotKinds[index] |= InterpolationKind.Standalone;
+  },
+};
+
+/**
+ * Normalize and classify a template once. The strings and slots interleave as
+ * `\0<n>\0` sentinels, and a lightweight `readBlock` scan marks block-position
+ * slots with `InterpolationKind.Standalone` without allocating any AST nodes.
  */
 export function parseSource(
   strings: ReadonlyArray<string>,
   interpolations: ReadonlyArray<unknown>
 ): Source {
   const n = interpolations.length;
-  if (n === 0) {
-    return {
-      ast: parse(normalize(strings[0] || '')),
-      strings,
-      interpolations,
-      kinds: EMPTY_ARRAY,
-      staticValues: EMPTY_ARRAY,
-    };
-  }
-
-  const kinds: number[] = [];
-  const staticValues: string[] = [];
   let css = strings[0] || '';
-  for (let i = 0; i < n; i++) {
-    const slot = interpolations[i];
-    const t = typeof slot;
-    let kind = InterpolationKind.Static;
-    let value = '';
-    let id: string | undefined;
-    if (t === 'string') {
-      value = slot as string;
-    } else if (t === 'number') {
-      value = String(slot);
-    } else if (slot === null || slot === undefined || slot === false) {
-      // Static-empty.
-    } else if (CAN_HOLD_REFERENCE && isServerOpaqueReference(slot)) {
-      // A reference has no class and throws on most reads, so it is checked before any is made.
-      value = referenceText(slot);
-    } else if (
-      (t === 'function' || t === 'object') &&
-      (id = (slot as { styledComponentId?: string }).styledComponentId) !== undefined
-    ) {
-      // Styled-component ref: pre-stringify the class selector and dispatch as Static.
-      value = '.' + id;
-    } else if (isCssProduct(slot)) {
-      // `css\`...\`` fragment ref; the child's Source is lazy-parsed at fill time.
-      kind = InterpolationKind.Fragment;
-    } else {
-      kind = t === 'function' ? InterpolationKind.StatelessFn : InterpolationKind.General;
+  let kinds: ReadonlyArray<number> = EMPTY_ARRAY;
+  let staticValues: ReadonlyArray<string> = EMPTY_ARRAY;
+  if (n) {
+    const k: number[] = [];
+    const sv: string[] = [];
+    for (let i = 0; i < n; i++) {
+      const slot = interpolations[i];
+      const t = typeof slot;
+      let kind = InterpolationKind.Static;
+      let value = '';
+      let id: string | undefined;
+      if (t === 'string') {
+        value = slot as string;
+      } else if (t === 'number' || t === 'bigint') {
+        value = String(slot);
+      } else if (slot == null || slot === false) {
+      } else if (CAN_HOLD_REFERENCE && isServerOpaqueReference(slot)) {
+        value = referenceText(slot);
+      } else if (
+        (t === 'function' || t === 'object') &&
+        (id = (slot as { styledComponentId?: string }).styledComponentId) !== undefined
+      ) {
+        value = '.' + id;
+      } else if (isCssProduct(slot)) {
+        kind = InterpolationKind.Fragment;
+      } else {
+        kind = t === 'function' ? InterpolationKind.StatelessFn : InterpolationKind.General;
+      }
+      k[i] = kind;
+      sv[i] = value;
+      css += '\0' + i + '\0' + (strings[i + 1] || '');
     }
-    kinds[i] = kind;
-    staticValues[i] = value;
-    css += '\0' + i + '\0' + (strings[i + 1] || '');
+    kinds = k;
+    staticValues = sv;
+    slotKinds = k;
   }
 
-  const ast = parse(normalize(css), kinds);
+  const _css = normalize(css);
+  if (n) readBlock(makeCtx(_css, n), slotVisitor);
+
   if (__DEV__) {
     let built = 0;
     let soFar = '';
@@ -116,7 +178,7 @@ export function parseSource(
       }
     }
   }
-  return { ast, strings, interpolations, kinds, staticValues };
+  return { _css, interpolations, kinds, staticValues, strings };
 }
 
 /**
@@ -157,37 +219,41 @@ export function isCssProduct(arr: unknown): arr is RulesWithSlot & { [SOURCE_SLO
   return Array.isArray(arr) && (arr as RulesWithSlot)[SOURCE_SLOT] !== undefined;
 }
 
-export function getSource(rules: RuleSet<never>): Source | undefined {
-  const slot = (rules as unknown as RulesWithSlot)[SOURCE_SLOT];
-  if (slot === undefined) return undefined;
-  if (!Array.isArray(slot)) return slot;
-  const source = parseSource(slot[0], slot[1]);
+function parseAndCache(
+  rules: RuleSet<never>,
+  strings: ReadonlyArray<string>,
+  interpolations: ReadonlyArray<unknown>
+): Source {
+  const source = parseSource(strings, interpolations);
   if (!Object.isFrozen(rules)) {
     (rules as unknown as { [SOURCE_SLOT]: SourceSlot })[SOURCE_SLOT] = source;
   }
   return source;
 }
 
+export function getSource(rules: RuleSet<never>): Source | undefined {
+  const slot = (rules as unknown as RulesWithSlot)[SOURCE_SLOT];
+  return Array.isArray(slot) ? parseAndCache(rules, slot[0], slot[1]) : slot;
+}
+
 /**
  * Synthesize a Source for a RuleSet built outside `css(...)`. Walks the
  * array, accumulating string chunks into template parts and lifting non-
- * string entries to interpolation slots. Idempotent: returns `false` when
- * a Source is already attached.
+ * string entries to interpolation slots. Idempotent: returns the existing
+ * Source when already attached.
  */
-export function synthesizeSourceForRuleSet(rules: RuleSet<never>): boolean {
-  if ((rules as unknown as RulesWithSlot)[SOURCE_SLOT] !== undefined) return false;
+export function synthesizeSourceForRuleSet(rules: RuleSet<never>): Source | null {
+  const existing = getSource(rules);
+  if (existing) return existing;
   const strings: string[] = [];
   const interpolations: unknown[] = [];
   let pending = '';
   const walk = (arr: ReadonlyArray<unknown>): void => {
-    for (let i = 0; i < arr.length; i++) {
-      const chunk = arr[i];
-      if (chunk === undefined || chunk === null || chunk === false || chunk === '') continue;
-      if (typeof chunk === 'string') {
-        pending += chunk;
-      } else if (Array.isArray(chunk)) {
-        walk(chunk);
-      } else {
+    for (const chunk of arr) {
+      if (chunk == null || chunk === false || chunk === '') continue;
+      if (typeof chunk === 'string') pending += chunk;
+      else if (Array.isArray(chunk)) walk(chunk);
+      else {
         strings.push(pending);
         pending = '';
         interpolations.push(chunk);
@@ -196,8 +262,7 @@ export function synthesizeSourceForRuleSet(rules: RuleSet<never>): boolean {
   };
   walk(rules);
   strings.push(pending);
-  attachSourceInputs(rules, strings, interpolations);
-  return true;
+  return parseAndCache(rules, strings, interpolations);
 }
 
 function slotInputs(slot: SourceSlot): Pick<Source, 'strings' | 'interpolations'> {
@@ -219,10 +284,6 @@ export function concatSourceInputs<Props extends BaseObject>(
   if (baseSlot === undefined || extSlot === undefined) return combinedRules;
   const { strings: baseStrings, interpolations: baseInterpolations } = slotInputs(baseSlot);
   const { strings: extStrings, interpolations: extInterpolations } = slotInputs(extSlot);
-  // Seam: last string of base + first string of extension joins as one
-  // CSS chunk. The slots in between stay positionally addressable because
-  // the resulting string array still satisfies
-  // `strings.length === interpolations.length + 1`.
   const combinedStrings: string[] = [];
   for (let i = 0; i < baseStrings.length - 1; i++) combinedStrings.push(baseStrings[i]);
   combinedStrings.push((baseStrings[baseStrings.length - 1] || '') + (extStrings[0] || ''));
@@ -255,8 +316,6 @@ function warnSwallowedFragment(sourceSoFar: string, prefix: string, slot: Source
     for (let j = 0; j < s.length; j++) {
       const c = s.charCodeAt(j);
       if (c === SEMICOLON || c === OPEN_BRACE || c === CLOSE_BRACE) {
-        // The swallowing declaration starts after the last top-level `;` `{`
-        // `}` of the whole source so far, so it can span earlier slots.
         const text = normalize(sourceSoFar);
         const textEnd = text.length;
         let from = 0;
@@ -266,7 +325,6 @@ function warnSwallowedFragment(sourceSoFar: string, prefix: string, slot: Source
         }
         const statement = text.slice(from).trim();
         const colon = scanQPB(statement, 0, statement.length, STOP_COLON);
-        // No colon means the slot starts a selector, where a fragment's statements are fine.
         if (colon >= statement.length) return;
         const property = statement.slice(0, colon).trim().replace(SENTINEL_RE, '${...}');
         warnOnce(

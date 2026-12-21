@@ -1,4 +1,4 @@
-import { staysOneField, wholeStatements } from '../parser/parser';
+import { staysOneField, wholeStatements } from '../parser/scan';
 import { isCssProduct } from '../parser/source';
 import addUnitIfNeeded from './addUnitIfNeeded';
 import hyphenate from './hyphenateStyleName';
@@ -47,7 +47,6 @@ function walkStyleObject(
   for (const key in obj) {
     if (!hasOwn.call(obj, key)) continue;
     let val: unknown = obj[key];
-    // A reference is never called: it throws on the server.
     while (
       isFunction(val) &&
       fillContext !== undefined &&
@@ -55,37 +54,29 @@ function walkStyleObject(
     ) {
       val = (val as (ctx: unknown) => unknown)(fillContext);
     }
-    if (val === undefined || val === null || val === false || val === '') continue;
+    if (val == null || val === false || val === '') continue;
     if (isPlainObject(val) && !hasOwn.call(val, 'toString')) {
       write(key + '{');
       if (!walkStyleObject(val as Record<string, unknown>, write, slot, fillContext)) return false;
       write('}');
-    } else if (
-      isFunction(val) ||
-      isCssProduct(val) ||
-      (CAN_HOLD_REFERENCE && isServerOpaqueReference(val))
-    ) {
-      write(hyphenate(key) + ':');
-      if (!slot(val)) return false;
-      write(';');
-    } else {
-      const formatted = addUnitIfNeeded(key, val);
-      if (formatted === '') continue;
-
-      write(hyphenate(key) + ':');
-      // `normalize` reads a `//` right after a colon as part of a value, as in `a:http://x`.
-      const declaration = 'a:' + formatted;
-      if (
-        formatted.indexOf('\0') === -1 &&
-        (formatted.indexOf('//') === -1 || normalize(declaration) === declaration) &&
-        staysOneField(formatted)
-      ) {
-        write(formatted);
-      } else if (!slot(formatted)) {
-        return false;
-      }
-      write(';');
+      continue;
     }
+    const direct =
+      isFunction(val) || isCssProduct(val) || (CAN_HOLD_REFERENCE && isServerOpaqueReference(val));
+    const formatted = direct ? '' : addUnitIfNeeded(key, val);
+    if (!direct && !formatted) continue;
+    write(hyphenate(key) + ':');
+    if (
+      !direct &&
+      formatted.indexOf('\0') === -1 &&
+      (formatted.indexOf('//') === -1 || normalize('a:' + formatted) === 'a:' + formatted) &&
+      staysOneField(formatted)
+    ) {
+      write(formatted);
+    } else if (!slot(direct ? val : formatted)) {
+      return false;
+    }
+    write(';');
   }
   return true;
 }

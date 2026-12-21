@@ -2,6 +2,7 @@ import { render } from '@testing-library/react';
 import React from 'react';
 import { StyleSheetManager } from '../../models/StyleSheetManager';
 import { getRenderedCSS, resetStyled } from '../../test/utils';
+import createCompiler from '../../utils/compiler';
 import prefixPlugin from '../prefix';
 
 let styled: ReturnType<typeof resetStyled>;
@@ -536,6 +537,153 @@ describe('prefixPlugin', () => {
           appearance: auto;
         }"
       `);
+    });
+  });
+
+  describe('composed property+value prefixing and selector lists', () => {
+    const compile = (css: string, selector = '.a') =>
+      createCompiler({ plugins: [prefixPlugin] }).compile(css, selector);
+
+    it('prefixes both mask-image and image-set() together', () => {
+      expect(compile('mask-image: image-set(url(a.png) 1x, url(a-2x.png) 2x);')).toEqual([
+        '.a{-webkit-mask-image:-webkit-image-set(url(a.png) 1x, url(a-2x.png) 2x);mask-image:-webkit-image-set(url(a.png) 1x, url(a-2x.png) 2x);mask-image:image-set(url(a.png) 1x, url(a-2x.png) 2x);}',
+      ]);
+    });
+
+    it('does not double-prefix mask-image when -webkit-image-set() is already authored', () => {
+      expect(compile('mask-image: -webkit-image-set(url(a.png) 1x);')).toEqual([
+        '.a{-webkit-mask-image:-webkit-image-set(url(a.png) 1x);mask-image:-webkit-image-set(url(a.png) 1x);}',
+      ]);
+    });
+
+    it('rewrites each selector independently in a comma-joined ::placeholder and :read-only list', () => {
+      expect(compile('.a::placeholder, .b:read-only { color: gray; }', '')).toEqual([
+        '.a::-webkit-input-placeholder{color:gray;}',
+        '.a::-moz-placeholder{color:gray;}',
+        '.a:-ms-input-placeholder{color:gray;}',
+        '.a::placeholder{color:gray;}',
+        '.b:-moz-read-only{color:gray;}',
+        '.b:read-only{color:gray;}',
+      ]);
+    });
+
+    it('rewrites each selector independently in a comma-joined ::placeholder and :read-write list', () => {
+      expect(prefixPlugin.rw?.('.a::placeholder, .b:read-write')).toEqual([
+        '.a::-webkit-input-placeholder',
+        '.a::-moz-placeholder',
+        '.a:-ms-input-placeholder',
+        '.a::placeholder',
+        '.b:-moz-read-write',
+        '.b:read-write',
+      ]);
+    });
+
+    it('does not split commas inside functional pseudo-classes', () => {
+      expect(prefixPlugin.rw?.(':is(.a, .b)::placeholder')).toEqual([
+        ':is(.a, .b)::-webkit-input-placeholder',
+        ':is(.a, .b)::-moz-placeholder',
+        ':is(.a, .b):-ms-input-placeholder',
+        ':is(.a, .b)::placeholder',
+      ]);
+    });
+
+    it('preserves trailing escaped spaces in comma-separated selector lists', () => {
+      expect(prefixPlugin.rw?.('.a\\ , .b::placeholder')).toEqual([
+        '.a\\ ',
+        '.b::-webkit-input-placeholder',
+        '.b::-moz-placeholder',
+        '.b:-ms-input-placeholder',
+        '.b::placeholder',
+      ]);
+    });
+
+    it('skips empty segments in comma-separated selector lists', () => {
+      expect(prefixPlugin.rw?.('.a::placeholder, , .b:read-only')).toEqual([
+        '.a::-webkit-input-placeholder',
+        '.a::-moz-placeholder',
+        '.a:-ms-input-placeholder',
+        '.a::placeholder',
+        '.b:-moz-read-only',
+        '.b:read-only',
+      ]);
+    });
+
+    it('ends unclosed strings on raw newlines when splitting selector lists', () => {
+      expect(prefixPlugin.rw?.('[a="x\n], .b::placeholder')).toEqual([
+        '[a="x\n]',
+        '.b::-webkit-input-placeholder',
+        '.b::-moz-placeholder',
+        '.b:-ms-input-placeholder',
+        '.b::placeholder',
+      ]);
+      expect(prefixPlugin.rw?.('[a="x\\\r\n,"], .b::placeholder')).toEqual([
+        '[a="x\\\r\n,"]',
+        '.b::-webkit-input-placeholder',
+        '.b::-moz-placeholder',
+        '.b:-ms-input-placeholder',
+        '.b::placeholder',
+      ]);
+    });
+
+    it('matches nested block closers with a stack when splitting selector lists', () => {
+      expect(prefixPlugin.rw?.(':is([a)], .b)::placeholder')).toEqual([
+        ':is([a)], .b)::-webkit-input-placeholder',
+        ':is([a)], .b)::-moz-placeholder',
+        ':is([a)], .b):-ms-input-placeholder',
+        ':is([a)], .b)::placeholder',
+      ]);
+      expect(prefixPlugin.rw?.('{a, b}, .c::placeholder')).toEqual([
+        '{a, b}',
+        '.c::-webkit-input-placeholder',
+        '.c::-moz-placeholder',
+        '.c:-ms-input-placeholder',
+        '.c::placeholder',
+      ]);
+    });
+
+    it('leaves -moz-image-set() and quoted image-set() inside url() untouched', () => {
+      expect(
+        prefixPlugin.decl?.('background-image', '-moz-image-set(url(a.png) 1x)')
+      ).toBeUndefined();
+      expect(prefixPlugin.decl?.('background-image', 'url("image-set(a)")')).toBeUndefined();
+      expect(prefixPlugin.decl?.('background-image', 'url(image-set(a))')).toBeUndefined();
+      expect(compile('mask-image: -moz-image-set(url(a.png) 1x);')).toEqual([
+        '.a{-webkit-mask-image:-moz-image-set(url(a.png) 1x);mask-image:-moz-image-set(url(a.png) 1x);}',
+      ]);
+      expect(compile('mask-image: url("image-set(a)");')).toEqual([
+        '.a{-webkit-mask-image:url("image-set(a)");mask-image:url("image-set(a)");}',
+      ]);
+      expect(compile('mask-image: image-set(url(a.png) 1x);')).toEqual([
+        '.a{-webkit-mask-image:-webkit-image-set(url(a.png) 1x);mask-image:-webkit-image-set(url(a.png) 1x);mask-image:image-set(url(a.png) 1x);}',
+      ]);
+    });
+
+    it('keeps strings open across hex escapes followed by a newline in selectors and image-set values', () => {
+      expect(prefixPlugin.rw?.('[a="\\31\n],"], .b::placeholder')).toEqual([
+        '[a="\\31\n],"]',
+        '.b::-webkit-input-placeholder',
+        '.b::-moz-placeholder',
+        '.b:-ms-input-placeholder',
+        '.b::placeholder',
+      ]);
+      expect(
+        prefixPlugin.decl?.('background-image', 'url("a\\31\n x image-set(b)")')
+      ).toBeUndefined();
+      expect(
+        prefixPlugin.decl?.(
+          'background-image',
+          'cross-fade(url("a\\31\nx"), image-set(url(b.png) 1x))'
+        )
+      ).toEqual([
+        {
+          prop: 'background-image',
+          value: 'cross-fade(url("a\\31\nx"), -webkit-image-set(url(b.png) 1x))',
+        },
+        {
+          prop: 'background-image',
+          value: 'cross-fade(url("a\\31\nx"), image-set(url(b.png) 1x))',
+        },
+      ]);
     });
   });
 });

@@ -220,8 +220,71 @@ describe('rtl plugin', () => {
         '1px\n2px\n3px\n4px',
         { prop: 'margin', value: '1px 4px 3px 2px' },
       ],
+      ['3-value shorthand with !important', '10px 20px 30px !important', undefined],
+      [
+        '4-value shorthand with !important',
+        '1px 2px 3px 4px !important',
+        { prop: 'margin', value: '1px 4px 3px 2px !important' },
+      ],
+      [
+        '4-value shorthand with no space before !important',
+        '1px 2px 3px 4px!important',
+        { prop: 'margin', value: '1px 4px 3px 2px!important' },
+      ],
+      [
+        '4-value shorthand with space after !',
+        '1px 2px 3px 4px ! important',
+        { prop: 'margin', value: '1px 4px 3px 2px ! important' },
+      ],
+      [
+        'form feeds between values',
+        '1px\f2px\f3px\f4px',
+        { prop: 'margin', value: '1px 4px 3px 2px' },
+      ],
+      [
+        '4-value shorthand with form feed before !important',
+        '1px 2px 3px 4px\f!important',
+        { prop: 'margin', value: '1px 4px 3px 2px\f!important' },
+      ],
+      [
+        '4-value shorthand with form feed after !',
+        '1px 2px 3px 4px !\fimportant',
+        { prop: 'margin', value: '1px 4px 3px 2px !\fimportant' },
+      ],
+      [
+        '4-value shorthand with trailing form feed after !important',
+        '1px 2px 3px 4px !important\f',
+        { prop: 'margin', value: '1px 4px 3px 2px !important\f' },
+      ],
+      [
+        '4-value shorthand with trailing space after !important',
+        '1px 2px 3px 4px !important ',
+        { prop: 'margin', value: '1px 4px 3px 2px !important ' },
+      ],
+      [
+        '4-value shorthand with trailing token after !important',
+        '1px 2px 3px 4px !important extra',
+        undefined,
+      ],
+      [
+        'var() fallback holding !important as a single value',
+        'var(--x, 4px !important)',
+        undefined,
+      ],
+      [
+        '4-value shorthand with var() fallback holding !important',
+        '1px 2px 3px var(--x, 4px !important)',
+        { prop: 'margin', value: '1px var(--x, 4px !important) 3px 2px' },
+      ],
     ])('leaves or swaps %s without changing what a token means', (_label, value, expected) => {
       expect(rtl.decl?.('margin', value)).toEqual(expected);
+    });
+
+    it('preserves uppercase !IMPORTANT casing when swapping 4-value padding', () => {
+      expect(rtl.decl?.('padding', '1px 2px 3px 4px !IMPORTANT')).toEqual({
+        prop: 'padding',
+        value: '1px 4px 3px 2px !IMPORTANT',
+      });
     });
   });
 

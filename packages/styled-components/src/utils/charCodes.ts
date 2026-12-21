@@ -63,7 +63,7 @@ export function isWS(c: number): boolean {
 
 /** {@link isWS} plus `\f`: every character CSS reads as whitespace. */
 export function isSpace(c: number): boolean {
-  return isWS(c) || c === FF;
+  return c <= SPACE && (c === SPACE || (c >= TAB && c <= CR && c !== 11));
 }
 
 /**
@@ -72,20 +72,15 @@ export function isSpace(c: number): boolean {
  * char-scanning loops in the parser and native selector classifiers.
  */
 export function isIdentChar(c: number): boolean {
+  const lower = c | UPPER_TO_LOWER;
   return (
     (c >= DIGIT_0 && c <= DIGIT_9) ||
-    (c >= UPPER_A && c <= UPPER_Z) ||
-    (c >= LOWER_A && c <= LOWER_Z) ||
+    (lower >= LOWER_A && lower <= LOWER_Z) ||
     c === HYPHEN ||
     c === UNDERSCORE
   );
 }
 
-/**
- * A character that takes the name before a `(` into a longer token: `&` becomes a
- * class name when emitted, `@` and `#` start an at-keyword and a hash, and a browser
- * reads NUL as a name character.
- */
 function extendsName(c: number): boolean {
   return isIdentChar(c) || c > 127 || c === 0 || c === AMPERSAND || c === AT || c === HASH;
 }
@@ -93,6 +88,31 @@ function extendsName(c: number): boolean {
 function isHexDigit(c: number): boolean {
   const lower = c | UPPER_TO_LOWER;
   return (c >= DIGIT_0 && c <= DIGIT_9) || (lower >= LOWER_A && lower <= LOWER_F);
+}
+
+/**
+ * Check if a quote at position i is escaped. A quote is escaped when preceded
+ * by an ODD number of backslashes (\", \\\", etc.). An even number means the
+ * backslashes themselves are escaped and the quote is real (\\", \\\\", etc.).
+ */
+export function isEscaped(css: string, i: number): boolean {
+  let backslashes = 0;
+  while (--i >= 0 && css.charCodeAt(i) === BACKSLASH) backslashes++;
+  return (backslashes & 1) === 1;
+}
+
+/**
+ * Index past a CSS escape starting at the backslash at `i`. Hex escapes clamp
+ * to `end`; an unpaired trailing backslash at `end - 1` returns `end + 1` so
+ * `scanQPB` recognizes an open escape.
+ */
+export function skipCssEscape(s: string, i: number, end: number): number {
+  let j = i + 1;
+  const lim = Math.min(j + 6, end);
+  while (j < lim && isHexDigit(s.charCodeAt(j))) j++;
+  const c = s.charCodeAt(j);
+  const crlf = c === CR && j + 1 < end && s.charCodeAt(j + 1) === LF ? 2 : 1;
+  return j > i + 1 ? j + (j < end && isSpace(c) ? crlf : 0) : i + 1 + crlf;
 }
 
 /** Whether the `(` at `paren` follows the three letters `url`, in any case. */
@@ -123,13 +143,11 @@ export function urlTokenEnd(s: string, i: number, end: number, escape: number): 
 
     // Whitespace joins the name only as the end of a hex escape. Walking back stays linear.
     let j = start;
-    while (isWS(s.charCodeAt(j)) || s.charCodeAt(j) === FF) j--;
+    while (isSpace(s.charCodeAt(j))) j--;
     while (isHexDigit(s.charCodeAt(j))) j--;
     unsure = escape >= start - 1 || j === escape;
   }
 
-  // Inline rather than `followsUrl`/`isSpace`: the calls measured about 6% slower on this parser hot path.
-  // `| 32` lowercases an ASCII letter; no other code lands on these three.
   const spellsUrl =
     (s.charCodeAt(i - 1) | 32) === 108 &&
     (s.charCodeAt(i - 2) | 32) === 114 &&
@@ -139,7 +157,7 @@ export function urlTokenEnd(s: string, i: number, end: number, escape: number): 
   else if (!unsure && (!spellsUrl || extendsName(before))) return -1;
 
   let j = i + 1;
-  while (j < end && (isWS(s.charCodeAt(j)) || s.charCodeAt(j) === FF)) j++;
+  while (j < end && isSpace(s.charCodeAt(j))) j++;
   if (j >= end) return end;
   const first = s.charCodeAt(j);
   if (first === DOUBLE_QUOTE || first === SINGLE_QUOTE) return -1;
@@ -148,16 +166,11 @@ export function urlTokenEnd(s: string, i: number, end: number, escape: number): 
     const code = s.charCodeAt(j);
     if (code === BACKSLASH) j++;
     else if (code === CLOSE_PAREN) return j;
-    // A backslash after unescaped whitespace makes a bad url, whose end is unsafe to rely on.
-    else if (j + 1 < end && s.charCodeAt(j + 1) === BACKSLASH && (isWS(code) || code === FF)) {
+    else if (j + 1 < end && s.charCodeAt(j + 1) === BACKSLASH && isSpace(code)) {
       return end;
     } else if (
       unsure &&
-      (code === DOUBLE_QUOTE ||
-        code === SINGLE_QUOTE ||
-        code === OPEN_PAREN ||
-        code === OPEN_BRACKET ||
-        code === OPEN_BRACE ||
+      ('"\'([{'.includes(s[j]) ||
         (code === SLASH && j + 1 < end && s.charCodeAt(j + 1) === ASTERISK))
     ) {
       return end;

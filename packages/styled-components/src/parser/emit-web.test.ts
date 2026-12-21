@@ -1,14 +1,16 @@
-import type { EmitOptions } from './emit-web';
-import { NodeKind } from './ast';
-import { emitWeb } from './emit-web';
-import { parse, wrapAst } from './parser';
+import { compileWeb } from './compile';
+import { parseSource } from './source';
+import { compileWebString, emitWebCss, type EmitOptions } from './web-compile';
 import { normalize } from '../utils/compiler';
 import { createNamespaceTransform, namespaceForm } from '../utils/namespace';
 import { resetWarnOnce } from '../utils/warnOnce';
 
 function emit(css: string, selector = '.a'): string[] {
-  return emitWeb(parse(normalize(css)), selector);
+  return emitWebCss(normalize(css), selector);
 }
+
+const emitWeb = emitWebCss;
+const parse = (css: string) => css;
 
 function nsTransform(namespace: string) {
   const form = namespaceForm(namespace);
@@ -123,27 +125,13 @@ describe('web emitter', () => {
     it('drops a keyframes block whose stop holds the server-rendering separator', () => {
       jest.spyOn(console, 'warn').mockImplementation(() => {});
       resetWarnOnce();
-      const ast = parse('@keyframes k { from { top: 0; } }');
-      const block = ast[0];
-      if (block.kind !== NodeKind.AtRule || block.children === null) throw new Error('no block');
-      const frame = block.children[0];
-      if (frame.kind !== NodeKind.Rule) throw new Error('no frame');
-      frame.selectors = [`a/*!sc*/b`];
-      expect(emitWeb(ast, '.a')).toEqual([]);
+      expect(emitWeb('@keyframes k { a"/*!sc*/"b { top: 0; } }', '.a')).toEqual([]);
     });
 
     it('drops a keyframes block whose declaration holds the server-rendering separator', () => {
       jest.spyOn(console, 'warn').mockImplementation(() => {});
       resetWarnOnce();
-      const ast = parse('@keyframes k { from { top: 0; } }');
-      const block = ast[0];
-      if (block.kind !== NodeKind.AtRule || block.children === null) throw new Error('no block');
-      const frame = block.children[0];
-      if (frame.kind !== NodeKind.Rule) throw new Error('no frame');
-      const decl = frame.children[0];
-      if (decl.kind !== NodeKind.Decl) throw new Error('no declaration');
-      decl.value = '0/*!sc*/';
-      expect(emitWeb(ast, '.a')).toEqual([]);
+      expect(emitWeb('@keyframes k { from { top: "/*!sc*/"; } }', '.a')).toEqual([]);
     });
   });
 
@@ -318,7 +306,7 @@ describe('web emitter', () => {
   it('emits @layer block-less (layer order declaration)', () => {
     expect(emit(`@layer reset, framework, utilities;`)).toMatchInlineSnapshot(`
       [
-        "@layer reset,framework,utilities;",
+        "@layer reset, framework, utilities;",
       ]
     `);
   });
@@ -391,21 +379,19 @@ describe('web emitter', () => {
         'narrowed start boundary with `&` in end boundary and nested rule (CSS Nesting §3.3.1)',
         '@scope (& > .scope) to (& .limit) { & .content { color: red; } }',
         '.parent',
-        ['@scope (.parent>.scope) to (:where(:scope) .limit){:where(:scope) .content{color:red;}}'],
+        ['@scope (.parent > .scope) to (& .limit){& .content{color:red;}}'],
       ],
       [
         'uppercase @SCOPE with `&` in both boundaries',
         '@SCOPE (&) to (& .limit) { p { color: red; } }',
         '.sc',
-        ['@SCOPE (.sc) to (:where(:scope) .limit){p{color:red;}}'],
+        ['@SCOPE (.sc) to (& .limit){p{color:red;}}'],
       ],
       [
         'comma-separated parent selector list wraps in `:is()` in start boundary',
         '@scope (&) to (& .limit) { & .content { color: red; } }',
         '.a:hover,.a:focus',
-        [
-          '@scope (:is(.a:hover,.a:focus)) to (:where(:scope) .limit){:where(:scope) .content{color:red;}}',
-        ],
+        ['@scope (:is(.a:hover,.a:focus)) to (& .limit){& .content{color:red;}}'],
       ],
       [
         'comma-separated parent selector list with non-`&` start boundary',
@@ -417,7 +403,7 @@ describe('web emitter', () => {
         'non-`&` start boundary resolves relative to parent and scopes direct decls to `:where(:scope)`',
         '@scope (.card) to (& .limit) { color: red; }',
         '.sc',
-        ['@scope (.sc .card) to (:where(:scope) .limit){:where(:scope){color:red;}}'],
+        ['@scope (.sc .card) to (& .limit){:where(:scope){color:red;}}'],
       ],
       [
         'direct declarations and child rules mixed in component @scope',
@@ -453,13 +439,13 @@ describe('web emitter', () => {
         '@scope with only a limit in a component',
         '@scope to (& .limit) { p { color: red; } }',
         '.sc',
-        ['@scope to (:where(:scope) .limit){p{color:red;}}'],
+        ['@scope to (& .limit){p{color:red;}}'],
       ],
       [
-        '@scope with only a limit in global style expands `&` in end boundary',
+        '@scope with only a limit in global style keeps native `&` in end boundary',
         '@scope to (& .limit) { p { color: red; } }',
         '',
-        ['@scope to (:where(:scope) .limit){p{color:red;}}'],
+        ['@scope to (& .limit){p{color:red;}}'],
       ],
       [
         'explicit :scope selector inside @scope',
@@ -489,9 +475,7 @@ describe('web emitter', () => {
         'leading combinator selectors inside @scope',
         '@scope (.card) { > p { color: red; } + div { color: blue; } ~ span { color: green; } }',
         '.sc',
-        [
-          '@scope (.sc .card){:where(:scope)>p{color:red;}:where(:scope)+div{color:blue;}:where(:scope)~span{color:green;}}',
-        ],
+        ['@scope (.sc .card){> p{color:red;}+ div{color:blue;}~ span{color:green;}}'],
       ],
       [
         'nested rules inside a scoped child rule resume normal nesting',
@@ -500,11 +484,11 @@ describe('web emitter', () => {
         ['@scope (.sc .card){p span{color:blue;}p:hover{color:red;}}'],
       ],
       [
-        'nested @scope inside @scope expands `&` in inner start and end to `:where(:scope)`',
+        'nested @scope inside @scope keeps native `&` in inner start and end',
         '@scope (.outer) { @scope (& > .inner) to (& .limit) { color: red; p { color: blue; } } }',
         '.sc',
         [
-          '@scope (.sc .outer){@scope (:where(:scope) > .inner) to (:where(:scope) .limit){:where(:scope){color:red;}p{color:blue;}}}',
+          '@scope (.sc .outer){@scope (& > .inner) to (& .limit){:where(:scope){color:red;}p{color:blue;}}}',
         ],
       ],
       [
@@ -518,7 +502,7 @@ describe('web emitter', () => {
         '@scope (.card) { @media (min-width: 500px) { color: red; p { color: blue; } > span { color: green; } } }',
         '.sc',
         [
-          '@scope (.sc .card){@media (min-width: 500px){:where(:scope){color:red;}p{color:blue;}:where(:scope)>span{color:green;}}}',
+          '@scope (.sc .card){@media (min-width: 500px){:where(:scope){color:red;}p{color:blue;}> span{color:green;}}}',
         ],
       ],
       [
@@ -528,10 +512,10 @@ describe('web emitter', () => {
         ['@scope (){p{color:red;}}'],
       ],
       [
-        'empty @scope () with limit preserves () and expands `&` in limit',
+        'empty @scope () with limit preserves () and native `&` in limit',
         '@scope () to (& .limit) { p { color: red; } }',
         '.sc',
-        ['@scope () to (:where(:scope) .limit){p{color:red;}}'],
+        ['@scope () to (& .limit){p{color:red;}}'],
       ],
       [
         'whitespace-only currentSelector treated as global',
@@ -561,19 +545,29 @@ describe('web emitter', () => {
           selfRefSelector: '.a',
           componentId: 'sc-id',
         })
-      ).toEqual(['@scope (.sc-id+.sc-id){p{color:red;}}']);
+      ).toEqual(['@scope (.sc-id + .sc-id){p{color:red;}}']);
     });
 
+    // CSS Cascade 6 §3.5.3 (Scoped Style Rules):
+    // "Any selector in the <relative-selector-list> that does not start with a combinator
+    //  but does contain the nesting selector or the :scope selector, is interpreted as a
+    //  non-relative selector (but the subject must still be in scope to match)."
+    // "By default, selectors in a scoped style rule are relative selectors, with the
+    //  scoping root and descendant combinator implied at the start."
+    // Under a prefixing `rw` (such as namespace="#app"), leaving a relative selector bare
+    // produces `#app p` (parsed as `:scope #app p`, matching nothing when `#app` wraps the
+    // scope root); prepending `& ` emits `#app & p`, which is non-relative and matches `p`
+    // in scope under `#app`.
     it.each<[string, string, string[]]>([
       [
         'plain relative selector',
         '@scope (.card) { p { color: red; } }',
-        ['@scope (.sc .card){#app :where(:scope) p{color:red;}}'],
+        ['@scope (.sc .card){#app & p{color:red;}}'],
       ],
       [
         'leading combinator selector',
         '@scope (.card) { > p { color: red; } }',
-        ['@scope (.sc .card){#app :where(:scope)>p{color:red;}}'],
+        ['@scope (.sc .card){#app & > p{color:red;}}'],
       ],
       [
         'explicit :scope selector',
@@ -586,34 +580,44 @@ describe('web emitter', () => {
         ['@scope (.sc .card){#app :SCOPE:hover{color:red;}}'],
       ],
       [
+        'explicit & selector',
+        '@scope (.card) { main & p { color: red; } }',
+        ['@scope (.sc .card){#app main & p{color:red;}}'],
+      ],
+      [
         'direct declarations',
         '@scope (.card) { color: red; }',
         ['@scope (.sc .card){#app :where(:scope){color:red;}}'],
       ],
       [
-        'pseudo-class merely starting with :scope (like :scoped) gets :where(:scope) prefix',
+        'pseudo-class merely starting with :scope (like :scoped)',
         '@scope (.card) { :scoped { color: red; } }',
-        ['@scope (.sc .card){#app :where(:scope) :scoped{color:red;}}'],
+        ['@scope (.sc .card){#app & :scoped{color:red;}}'],
       ],
       [
-        'quoted ":scope" in attribute selector is not treated as :scope pseudo-class',
+        'quoted ":scope" in attribute selector',
         '@scope (.card) { [data-x=":scope"] { color: red; } }',
-        ['@scope (.sc .card){#app :where(:scope) [data-x=":scope"]{color:red;}}'],
+        ['@scope (.sc .card){#app & [data-x=":scope"]{color:red;}}'],
       ],
       [
-        'escaped \\:scope is not treated as :scope pseudo-class',
+        'quoted "&" in attribute selector',
+        '@scope (.card) { [data-x="&"] { color: red; } }',
+        ['@scope (.sc .card){#app & [data-x="&"]{color:red;}}'],
+      ],
+      [
+        'escaped \\:scope',
         '@scope (.card) { .a\\:scope { color: red; } }',
-        ['@scope (.sc .card){#app :where(:scope) .a\\:scope{color:red;}}'],
+        ['@scope (.sc .card){#app & .a\\:scope{color:red;}}'],
       ],
       [
-        'leading combinator also containing `&` keeps :where(:scope) before the combinator',
+        'leading combinator also containing `&` prefixes `&` before the combinator',
         '@scope (.card) { > p:has(&) { color: red; } }',
-        ['@scope (.sc .card){#app :where(:scope)>p:has(:where(:scope)){color:red;}}'],
+        ['@scope (.sc .card){#app & > p:has(&){color:red;}}'],
       ],
       [
-        'pseudo-element ::scope is not treated as :scope pseudo-class',
+        'pseudo-element ::scope',
         '@scope (.card) { ::scope { color: red; } }',
-        ['@scope (.sc .card){#app :where(:scope) ::scope{color:red;}}'],
+        ['@scope (.sc .card){#app & ::scope{color:red;}}'],
       ],
     ])('applies namespace="#app" inside @scope for %s', (_label, css, expected) => {
       expect(emitWeb(parse(css), '.sc', { rw: nsTransform('#app') })).toEqual(expected);
@@ -693,51 +697,49 @@ describe('web emitter', () => {
     expect(emit('&[b="c"] { d: e; }', '.x$&y')).toEqual(['.x$&y[b="c"]{d:e;}']);
   });
 
-  it('handles nested & + & self-reference (combinator spaces stripped)', () => {
+  it('handles nested & + & self-reference (preserves combinator spaces)', () => {
     expect(emit(`& + & { margin-left: 8px; }`)).toMatchInlineSnapshot(`
       [
-        ".a+.a{margin-left:8px;}",
+        ".a + .a{margin-left:8px;}",
       ]
     `);
   });
 
-  // CSS Syntax, "Consume an escaped code point": a backslash escapes the following
-  // code point, so an odd run of backslashes escapes a space before a combinator while
-  // an even run escapes the preceding backslash and leaves the space unescaped.
+  // Escaped spaces and combinator spacing are preserved verbatim.
   it.each([
-    ['an escaped space before >', '.a\\ > .b { color: red; }', '.a\\ >.b{color:red;}'],
+    ['an escaped space before >', '.a\\ > .b { color: red; }', '.a\\ > .b{color:red;}'],
     [
       'an escaped space and trailing space before +',
       '.a\\  + .b { color: red; }',
-      '.a\\ +.b{color:red;}',
+      '.a\\  + .b{color:red;}',
     ],
     [
       'three backslashes before a space and >',
       '.a\\\\\\ > .b { color: red; }',
-      '.a\\\\\\ >.b{color:red;}',
+      '.a\\\\\\ > .b{color:red;}',
     ],
     [
       'an escaped backslash before an unescaped space and >',
       '.a\\\\ > .b { color: red; }',
-      '.a\\\\>.b{color:red;}',
+      '.a\\\\ > .b{color:red;}',
     ],
     [
       'an escaped space immediately after a prior combinator',
       '.x > \\  + .b { color: red; }',
-      '.x>\\ +.b{color:red;}',
+      '.x > \\  + .b{color:red;}',
     ],
-  ])('handles backslash parity before a combinator for %s', (_label, css, expected) => {
+  ])('preserves escapes and spacing around combinators for %s', (_label, css, expected) => {
     expect(emit(css, '')).toEqual([expected]);
   });
 
-  it('strips form-feed whitespace around combinators', () => {
-    expect(emit('.a\f>\f.b { color: red; }', '')).toEqual(['.a>.b{color:red;}']);
+  it('preserves form-feed whitespace around combinators', () => {
+    expect(emit('.a\f>\f.b { color: red; }', '')).toEqual(['.a\f>\f.b{color:red;}']);
   });
 
   it('rewrites & + & to a withConfig componentId verbatim, even one holding replacement patterns', () => {
     const root = parse(normalize(`& + & { margin-left: 8px; }`));
     expect(emitWeb(root, '.a', { componentId: 'x$&y', selfRefSelector: '.a' })).toEqual([
-      '.x$&y+.x$&y{margin-left:8px;}',
+      '.x$&y + .x$&y{margin-left:8px;}',
     ]);
   });
 
@@ -842,7 +844,7 @@ describe('web emitter', () => {
     });
 
     it('leaves a wrapped root unnamed', () => {
-      expect(emitWeb(wrapAst(parse('container-type: size;'), '.a'), '', options)).toEqual([
+      expect(compileWebString('container-type: size;', '.a', options)).toEqual([
         '.a{container-type:size;}',
       ]);
     });
@@ -1060,13 +1062,13 @@ describe('web emitter', () => {
       [
         'a name on a child of a state',
         '&:hover > li { view-transition-name: card; }',
-        '.a:hover>li{view-transition-name:card;}',
+        '.a:hover > li{view-transition-name:card;}',
       ],
       ['a different property', 'view-transition-class: x;', '.a{view-transition-class:x;}'],
       [
         'a name on a descendant of a function selector',
         '&:is(.x, .y) > li { view-transition-name: card; }',
-        '.a:is(.x, .y)>li{view-transition-name:card;}',
+        '.a:is(.x, .y) > li{view-transition-name:card;}',
       ],
       [
         'a name on a descendant after a tab',
@@ -1081,7 +1083,7 @@ describe('web emitter', () => {
       [
         'a name on a child after a newline and a combinator',
         '&\n  > .child { view-transition-name: card; }',
-        '.a>.child{view-transition-name:card;}',
+        '.a\n  > .child{view-transition-name:card;}',
       ],
       [
         'a name on a descendant past a quoted space',
@@ -1363,7 +1365,7 @@ describe('web emitter', () => {
         '& .child { &:hover { vertical-align: top; } }',
         '.a .child:hover{vertical-align:top;}',
       ],
-      ['a sibling', '& + & { vertical-align: top; }', '.a+.a{vertical-align:top;}'],
+      ['a sibling', '& + & { vertical-align: top; }', '.a + .a{vertical-align:top;}'],
       [
         'a list with a descendant',
         '&, & .child { vertical-align: top; }',
@@ -1388,7 +1390,7 @@ describe('web emitter', () => {
       expect(emitWeb(parse('.x { vertical-align: top; }'), '', options)).toEqual([
         '.x{vertical-align:top;}',
       ]);
-      expect(emitWeb(wrapAst(parse('vertical-align: top;'), '.a'), '', options)).toEqual([
+      expect(compileWebString('vertical-align: top;', '.a', options)).toEqual([
         '.a{vertical-align:top;}',
       ]);
     });
@@ -1910,6 +1912,33 @@ describe('web emitter', () => {
       expect(rules).toEqual([`${indexes.map(i => `html#app.a${i} .c`).join(',')}{top:0;}`]);
       expect(elapsedMs).toBeLessThan(500);
     });
+
+    it.each<[string, string]>([
+      ['a bare group marker head', 'data-styled.g1'],
+      ['a space-padded group marker head', '  data-styled.g1'],
+      ['a non-breaking-space-padded group marker head', '\u00a0data-styled.g1'],
+      ['a selector holding the server separator in a string', '.a[data-x="/*!sc*/"]'],
+    ])('drops a rule with %s', (_label, head) => {
+      resetWarnOnce();
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+      expect(emitWeb(parse('color: red;'), head)).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(1);
+    });
+
+    it('emits near-miss c* and v* properties untouched while handling uppercase auto-props', () => {
+      expect(
+        emitWeb(
+          parse(
+            'vertical-align: middle; visibility: hidden; column-gap: 8px; color-scheme: dark; clip-path: inset(0); caret-color: red; content-visibility: auto; CONTAINER-TYPE: inline-size; VIEW-TRANSITION-NAME: card;'
+          ),
+          '.a',
+          { componentId: 'sc-id' }
+        )
+      ).toEqual([
+        '.a{vertical-align:middle;visibility:hidden;column-gap:8px;color-scheme:dark;clip-path:inset(0);caret-color:red;content-visibility:auto;CONTAINER-TYPE:inline-size;VIEW-TRANSITION-NAME:card;container-name:sc-id;view-transition-class:sc-id;}',
+      ]);
+    });
   });
 });
 
@@ -1965,10 +1994,10 @@ describe('namespace on root-anchored items', () => {
     ['html:has(.a .b) &', '#app', 'html#app:has(.a .b) .c' + block],
     ['html[data-x="a b"] &', '#app', 'html#app[data-x="a b"] .c' + block],
     ['html.\\31 0 &', '#app', 'html#app.\\31 0 .c' + block],
-    ['html > body &', '#app', 'html#app>body .c' + block],
+    ['html > body &', '#app', 'html#app > body .c' + block],
     ['html>body &', '#app', 'html#app>body .c' + block],
-    ['html + body &', '#app', 'html#app+body .c' + block],
-    ['html ~ body &', '#app', 'html#app~body .c' + block],
+    ['html + body &', '#app', 'html#app + body .c' + block],
+    ['html ~ body &', '#app', 'html#app ~ body .c' + block],
     ['html body.dark &', '#app', 'html#app body.dark .c' + block],
     ['html || td &', '#app', 'html#app || td .c' + block],
     ['html#app &', '#app', 'html#app#app .c' + block],
@@ -2082,5 +2111,27 @@ describe('namespace on root-anchored items', () => {
 
   it('keeps a whitespace-separated root compound apart from what follows', () => {
     expect(namespaced('html\n.dark &', '#app')).toBe('html#app\n.dark .c' + block);
+  });
+
+  it('keeps protected commas inside selector slots without leaking falsy sibling selectors', () => {
+    const attrSource = parseSource(['', ', &[title="', '"] { color: red; }'], [0, 'Hello, world']);
+    expect(compileWeb(attrSource, {}, '.a')).toEqual(['.a[title="Hello, world"]{color:red;}']);
+
+    const isSource = parseSource(['', ', &:is(', ') { color: red; }'], [0, '.x, .y']);
+    expect(compileWeb(isSource, {}, '.a')).toEqual(['.a:is(.x, .y){color:red;}']);
+  });
+
+  it('evaluates container-type and view-transition-name in linear time on long interior spaces', () => {
+    const spaces = 'x' + ' '.repeat(40_000) + 'y';
+    const start = performance.now();
+    const ct = compileWeb(parseSource(['container-type: ', ';'], [spaces]), {}, '.a', {
+      componentId: 'sc',
+    });
+    const vt = compileWeb(parseSource(['view-transition-name: ', ';'], [spaces]), {}, '.a', {
+      componentId: 'sc',
+    });
+    expect(performance.now() - start).toBeLessThan(200);
+    expect(ct).toEqual([`.a{container-type:${spaces};container-name:sc;}`]);
+    expect(vt).toEqual([`.a{view-transition-name:${spaces};view-transition-class:sc;}`]);
   });
 });

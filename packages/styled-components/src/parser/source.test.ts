@@ -1,5 +1,6 @@
-import css from '../constructors/css';
+import css, { cssWithInterpolations } from '../constructors/css';
 import { InterpolationKind, NodeKind, TemplateValue } from './ast';
+import { ensureAst } from './parser';
 import { getSource, parseSource } from './source';
 
 // Helper to make tagged-template test inputs feel natural.
@@ -50,13 +51,13 @@ describe('parseSource', () => {
   describe('static templates (no interpolations)', () => {
     it('parses an empty template', () => {
       const src = parseSource([''], []);
-      expect(src.ast).toEqual([]);
+      expect(ensureAst(src)).toEqual([]);
       expect(src.interpolations).toEqual([]);
     });
 
     it('parses a simple decl', () => {
       const src = parseSource(['color: red;'], []);
-      expect(src.ast).toEqual([{ kind: NodeKind.Decl, prop: 'color', value: 'red' }]);
+      expect(ensureAst(src)).toEqual([{ kind: NodeKind.Decl, prop: 'color', value: 'red' }]);
     });
   });
 
@@ -64,7 +65,7 @@ describe('parseSource', () => {
     it('embeds sentinel when slot follows a colon', () => {
       const src = tagged`color: ${'red'};`;
       // The slot rides inside the value as a TemplateValue; no Interpolation node.
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         { dyn: true, kind: NodeKind.Decl, prop: 'color', value: tv('{0}') },
       ]);
       expect(src.interpolations).toEqual(['red']);
@@ -72,14 +73,14 @@ describe('parseSource', () => {
 
     it('embeds sentinel when slot is wedged between value tokens', () => {
       const src = tagged`padding: 0 ${10}px;`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         { dyn: true, kind: NodeKind.Decl, prop: 'padding', value: tv('0 {0}px') },
       ]);
     });
 
     it('keeps both slots embedded when value has two space-separated slots before `;`', () => {
       const src = tagged`padding: ${'8px'} ${'16px'};`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         { dyn: true, kind: NodeKind.Decl, prop: 'padding', value: tv('{0} {1}') },
       ]);
     });
@@ -91,7 +92,7 @@ describe('parseSource', () => {
   describe('multi-slot decl values stay embedded', () => {
     it('padding 4-value shorthand', () => {
       const src = tagged`padding: ${'1px'} ${'2px'} ${'3px'} ${'4px'};`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         {
           dyn: true,
           kind: NodeKind.Decl,
@@ -103,7 +104,7 @@ describe('parseSource', () => {
 
     it('margin 3-value shorthand', () => {
       const src = tagged`margin: ${'1px'} ${'2px'} ${'3px'};`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         {
           dyn: true,
           kind: NodeKind.Decl,
@@ -115,14 +116,14 @@ describe('parseSource', () => {
 
     it('border shorthand: width style color', () => {
       const src = tagged`border: ${'1px'} solid ${'#000'};`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         { dyn: true, kind: NodeKind.Decl, prop: 'border', value: tv('{0} solid {1}') },
       ]);
     });
 
     it('box-shadow with x y blur color', () => {
       const src = tagged`box-shadow: ${'0'} ${'2px'} ${'4px'} ${'rgba(0,0,0,0.1)'};`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         {
           dyn: true,
           kind: NodeKind.Decl,
@@ -134,19 +135,19 @@ describe('parseSource', () => {
 
     it('multi box-shadow separated by commas', () => {
       const src = tagged`box-shadow: ${'0'} ${'1px'} ${'2px'} ${'red'}, ${'0'} ${'4px'} ${'8px'} ${'blue'};`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         {
           dyn: true,
           kind: NodeKind.Decl,
           prop: 'box-shadow',
-          value: tv('{0} {1} {2} {3},{4} {5} {6} {7}'),
+          value: tv('{0} {1} {2} {3}, {4} {5} {6} {7}'),
         },
       ]);
     });
 
     it('transition shorthand: prop dur ease', () => {
       const src = tagged`transition: ${'opacity'} ${'200ms'} ${'ease-in'};`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         {
           dyn: true,
           kind: NodeKind.Decl,
@@ -158,7 +159,7 @@ describe('parseSource', () => {
 
     it('animation shorthand: name dur ease', () => {
       const src = tagged`animation: ${'fadeIn'} ${'1s'} ${'ease-out'};`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         {
           dyn: true,
           kind: NodeKind.Decl,
@@ -170,7 +171,7 @@ describe('parseSource', () => {
 
     it('font shorthand with slash for line-height', () => {
       const src = tagged`font: ${'14px'}/${'1.4'} ${'system-ui'};`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         {
           dyn: true,
           kind: NodeKind.Decl,
@@ -182,7 +183,7 @@ describe('parseSource', () => {
 
     it('grid-template with slash separator', () => {
       const src = tagged`grid-template: ${'auto 1fr'} / ${'1fr 2fr'};`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         {
           dyn: true,
           kind: NodeKind.Decl,
@@ -194,7 +195,7 @@ describe('parseSource', () => {
 
     it('background shorthand: color image position', () => {
       const src = tagged`background: ${'#fff'} ${'url(/x.png)'} ${'center'};`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         {
           dyn: true,
           kind: NodeKind.Decl,
@@ -206,7 +207,7 @@ describe('parseSource', () => {
 
     it('transform with multiple function calls', () => {
       const src = tagged`transform: translate(${'10px'}, ${'20px'}) rotate(${'45deg'});`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         {
           dyn: true,
           kind: NodeKind.Decl,
@@ -218,7 +219,7 @@ describe('parseSource', () => {
 
     it('calc with two operand slots', () => {
       const src = tagged`width: calc(${'100%'} - ${'2rem'});`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         {
           dyn: true,
           kind: NodeKind.Decl,
@@ -230,7 +231,7 @@ describe('parseSource', () => {
 
     it('clamp with three slots', () => {
       const src = tagged`font-size: clamp(${'14px'}, ${'2vw'}, ${'24px'});`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         {
           dyn: true,
           kind: NodeKind.Decl,
@@ -242,7 +243,7 @@ describe('parseSource', () => {
 
     it('linear-gradient with direction and color stops', () => {
       const src = tagged`background: linear-gradient(${'to right'}, ${'red'}, ${'blue'});`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         {
           dyn: true,
           kind: NodeKind.Decl,
@@ -254,7 +255,7 @@ describe('parseSource', () => {
 
     it('color-mix with slots in arms', () => {
       const src = tagged`color: color-mix(in srgb, ${'red'} 50%, ${'blue'});`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         {
           dyn: true,
           kind: NodeKind.Decl,
@@ -266,7 +267,7 @@ describe('parseSource', () => {
 
     it('multiple decls with multi-slot values do not cross-contaminate', () => {
       const src = tagged`padding: ${'8px'} ${'16px'}; margin: ${'4px'} ${'8px'};`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         { dyn: true, kind: NodeKind.Decl, prop: 'padding', value: tv('{0} {1}') },
         { dyn: true, kind: NodeKind.Decl, prop: 'margin', value: tv('{2} {3}') },
       ]);
@@ -279,7 +280,7 @@ describe('parseSource', () => {
       const src = tagged`${otherComponent} & { color: red; }`;
       // Selector text contains `{0} &`; the sentinel passes through and the
       // compiler resolves it at fill time. No Interpolation node.
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         {
           dyn: true,
           kind: NodeKind.Rule,
@@ -292,7 +293,7 @@ describe('parseSource', () => {
 
     it('embeds sentinel inside an attribute selector', () => {
       const src = tagged`&[${'aria-pressed'}='true'] { color: red; }`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         {
           dyn: true,
           kind: NodeKind.Rule,
@@ -309,7 +310,7 @@ describe('parseSource', () => {
       // selector collapses to `&` and the descendant prefix evaporates.
       const otherComponent = { sentinel: true };
       const src = tagged`color: green; ${otherComponent} & { color: red; }`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         { kind: NodeKind.Decl, prop: 'color', value: 'green' },
         {
           dyn: true,
@@ -323,7 +324,7 @@ describe('parseSource', () => {
     it('embeds sentinel for the `${Foo} > &` child-combinator form after `;`', () => {
       const otherComponent = { sentinel: true };
       const src = tagged`color: green; ${otherComponent} > & { color: red; }`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         { kind: NodeKind.Decl, prop: 'color', value: 'green' },
         {
           dyn: true,
@@ -337,7 +338,7 @@ describe('parseSource', () => {
     it('embeds sentinel for the `${Foo} { ... }` selector-only form after `;`', () => {
       const otherComponent = { sentinel: true };
       const src = tagged`color: green; ${otherComponent} { color: red; }`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         { kind: NodeKind.Decl, prop: 'color', value: 'green' },
         {
           dyn: true,
@@ -353,7 +354,7 @@ describe('parseSource', () => {
     it('emits Interpolation node when slot follows `;`', () => {
       const fn = () => 'background: blue;';
       const src = tagged`color: red; ${fn} margin: 0;`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         { kind: NodeKind.Decl, prop: 'color', value: 'red' },
         { dyn: true, kind: NodeKind.Interpolation, index: 0 },
         { kind: NodeKind.Decl, prop: 'margin', value: '0' },
@@ -364,14 +365,14 @@ describe('parseSource', () => {
     it('emits Interpolation node when slot is the entire template', () => {
       const fn = () => 'color: red;';
       const src = tagged`${fn}`;
-      expect(src.ast).toEqual([{ dyn: true, kind: NodeKind.Interpolation, index: 0 }]);
+      expect(ensureAst(src)).toEqual([{ dyn: true, kind: NodeKind.Interpolation, index: 0 }]);
       expect(src.interpolations).toEqual([fn]);
     });
 
     it('emits Interpolation nodes for slots that follow `{`', () => {
       const fn = () => 'color: red;';
       const src = tagged`& { ${fn} }`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         {
           dyn: true,
           kind: NodeKind.Rule,
@@ -384,7 +385,7 @@ describe('parseSource', () => {
     it('emits Interpolation nodes for slots that follow `}`', () => {
       const fn = () => 'margin: 0;';
       const src = tagged`& { color: red; } ${fn}`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         {
           kind: NodeKind.Rule,
           selectors: ['&'],
@@ -399,7 +400,7 @@ describe('parseSource', () => {
     it('disambiguates value vs block in the same template', () => {
       const fn = () => 'background: blue;';
       const src = tagged`color: ${'red'}; ${fn} margin: 0;`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         { dyn: true, kind: NodeKind.Decl, prop: 'color', value: tv('{0}') },
         { dyn: true, kind: NodeKind.Interpolation, index: 1 },
         { kind: NodeKind.Decl, prop: 'margin', value: '0' },
@@ -411,7 +412,7 @@ describe('parseSource', () => {
       const a = () => 'color: red;';
       const b = () => 'background: blue;';
       const src = tagged`${a} ${b}`;
-      expect(src.ast).toEqual([
+      expect(ensureAst(src)).toEqual([
         { dyn: true, kind: NodeKind.Interpolation, index: 0 },
         { dyn: true, kind: NodeKind.Interpolation, index: 1 },
       ]);
@@ -457,7 +458,42 @@ describe('parseSource', () => {
     it('reads a shallow-frozen css product without throwing on first getSource()', () => {
       const rules = Object.freeze(css`color: red;`);
       const src = getSource(rules);
-      expect(src?.ast).toEqual([{ kind: NodeKind.Decl, prop: 'color', value: 'red' }]);
+      expect(src && ensureAst(src)).toEqual([{ kind: NodeKind.Decl, prop: 'color', value: 'red' }]);
+    });
+
+    it('classifies bigint slots statically with stringified values', () => {
+      const src = tagged`z-index: ${10n};`;
+      expect(src.kinds).toEqual([InterpolationKind.Static]);
+      expect(src.staticValues).toEqual(['10']);
+    });
+  });
+
+  describe('cssWithInterpolations RuleSet contract', () => {
+    it('preserves flattened array shape and attached Source across 0-slot, 1-slot, and nested inputs', () => {
+      const empty = css``;
+      expect([...empty]).toEqual([]);
+      const emptySrc = getSource(empty);
+      expect(emptySrc && ensureAst(emptySrc)).toEqual([]);
+
+      const plain = css`color: red;`;
+      expect([...plain]).toEqual(['color: red;']);
+      const plainSrc = getSource(plain);
+      expect(plainSrc && ensureAst(plainSrc)).toEqual([
+        { kind: NodeKind.Decl, prop: 'color', value: 'red' },
+      ]);
+
+      const fn = () => 'blue';
+      const single = css`color: ${fn};`;
+      expect([...single]).toEqual(['color: ', fn, ';']);
+      expect(getSource(single)?.interpolations).toEqual([fn]);
+
+      const child = css`margin: 0;`;
+      const nested = cssWithInterpolations(
+        ['a: ', '; ', ''],
+        [['1px', false, null, undefined, '', ['2px']], child]
+      );
+      expect([...nested]).toEqual(['a: ', '1px', '2px', '; ', child]);
+      expect(getSource(nested)).toBeDefined();
     });
   });
 });

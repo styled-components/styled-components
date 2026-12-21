@@ -8,6 +8,7 @@ import _NativeStyle, { substituteThemeSlots } from '../models/NativeStyle';
 import _StyledNativeComponent from '../models/StyledNativeComponent';
 import ThemeProvider, { ThemeConsumer, ThemeContext, useTheme } from '../models/ThemeProvider';
 import { evaluateForFastPath, FastPathFragment, fillAst } from '../parser/compile';
+import { ensureAst } from '../parser/parser';
 import { getSource, synthesizeSourceForRuleSet } from '../parser/source';
 import { NativeTarget, RuleSet, TargetProps } from '../types';
 import isStyledComponent from '../utils/isStyledComponent';
@@ -135,7 +136,10 @@ const toStyleSheet = (rules: RuleSet<object>) => {
     if (filled !== null) {
       // No provider outside a render: theme values read as their defaults.
       substituteThemeSlots(filled, source.kinds, fragments, undefined);
-      return astToNativeStyles(fillAst(source.ast, filled, fragments), reactNative.StyleSheet).base;
+      return astToNativeStyles(
+        fillAst(ensureAst(source), filled, fragments),
+        reactNative.StyleSheet
+      ).base;
     }
   }
   return toNativeStyles('', reactNative.StyleSheet).base;

@@ -14,6 +14,7 @@ import { renderToString } from 'react-dom/server';
 
 import styled, {
   createGlobalStyle,
+  css,
   keyframes,
   ServerStyleSheet,
   StyleSheetManager,
@@ -772,9 +773,9 @@ describe('rn-web bridge: web-native primitives and arbitrary components', () => 
 });
 
 describe('rn-web bridge: web baselines', () => {
-  it('opts the document into both color schemes so light-dark() and useColorScheme resolve', () => {
-    // Importing the bridge module set this at evaluation time; check it.
-    expect(document.documentElement.style.colorScheme).toBe('light dark');
+  it('opts the document into both color schemes with zero specificity so light-dark() and useColorScheme resolve without mutating <html>', () => {
+    expect(document.documentElement.style.colorScheme).toBe('');
+    expect(readAllCss()).toMatch(/:where\(:root\)\s*\{\s*color-scheme:\s*light dark;\s*\}/);
   });
 
   it('declares cursor: pointer on Pressable so web affordance survives', () => {
@@ -1045,6 +1046,83 @@ describe('rn-web bridge: parity gaps surfaced from native-showcase', () => {
         expect(readAllCss()).toMatch(expected);
       });
     }
+
+    /** Returns the background-size value declared for the Image's inner backdrop div. */
+    function bgSizeValue(container: HTMLElement, testId: string): string | undefined {
+      const inner = container.querySelector(
+        `[data-testid="${testId}"] > div`
+      ) as HTMLElement | null;
+      if (!inner) return undefined;
+      const cls = (inner.getAttribute('class') ?? '')
+        .split(/\s+/)
+        .find(c => c.startsWith('r-backgroundSize-'));
+      if (!cls) return undefined;
+      const match = readAllCss().match(
+        new RegExp(`\\.${cls}\\s*\\{[^}]*background-size:\\s*([^;}]+)`, 'i')
+      );
+      return match?.[1].trim();
+    }
+
+    it('does not lift a commented-out object-fit declaration', () => {
+      const Pic = styled.Image`
+        /* object-fit: contain; */
+        // object-fit: fill;
+      `;
+      const { container } = render(
+        <Pic testID="pic-commented" source={{ uri: 'data:image/png;base64,iVBORw0KGgo=' }} />
+      );
+      // rn-web Image defaults to background-size: cover when resizeMode is not lifted.
+      expect(bgSizeValue(container, 'pic-commented')).toBe('cover');
+    });
+
+    it('does not lift an object-fit declaration nested inside @media', () => {
+      const Pic = styled.Image`
+        @media (min-width: 1px) {
+          object-fit: contain;
+        }
+      `;
+      const { container } = render(
+        <Pic testID="pic-media" source={{ uri: 'data:image/png;base64,iVBORw0KGgo=' }} />
+      );
+      expect(bgSizeValue(container, 'pic-media')).toBe('cover');
+    });
+
+    it('lifts the last top-level declaration when object-fit is overridden', () => {
+      const Pic = styled.Image`
+        object-fit: cover;
+        object-fit: contain;
+      `;
+      const { container } = render(
+        <Pic testID="pic-override" source={{ uri: 'data:image/png;base64,iVBORw0KGgo=' }} />
+      );
+      expect(bgSizeValue(container, 'pic-override')).toBe('contain');
+    });
+
+    it('does not lift a static object-fit overridden by an interpolated declaration', () => {
+      const Pic = styled.Image<{ $fit: string }>`
+        object-fit: contain;
+        object-fit: ${p => p.$fit};
+      `;
+      const { container } = render(
+        <Pic
+          testID="pic-dyn-override"
+          $fit="fill"
+          source={{ uri: 'data:image/png;base64,iVBORw0KGgo=' }}
+        />
+      );
+      expect(bgSizeValue(container, 'pic-dyn-override')).toBe('cover');
+    });
+
+    it('lifts a static object-fit next to an unrelated interpolation', () => {
+      const Pic = styled.Image`
+        ${() => 'opacity: 0.9;'}
+        object-fit: contain;
+      `;
+      const { container } = render(
+        <Pic testID="pic-adjacent-dyn" source={{ uri: 'data:image/png;base64,iVBORw0KGgo=' }} />
+      );
+      expect(bgSizeValue(container, 'pic-adjacent-dyn')).toBe('contain');
+    });
   });
 
   describe('lift factories preserve .withConfig / .attrs chains', () => {
@@ -1307,6 +1385,163 @@ describe('rn-web bridge: parity gaps surfaced from native-showcase', () => {
       // We can't easily assert on the rn-web atomic class hashes, but the
       // node must NOT have WebkitLineClamp (which only applies for >1).
       expect(node.outerHTML).not.toMatch(/-webkit-line-clamp/i);
+    });
+  });
+
+  describe('extractCssLifts edge cases', () => {
+    function bgSizeValue(container: HTMLElement, testId: string): string | undefined {
+      const inner = container.querySelector(
+        `[data-testid="${testId}"] > div`
+      ) as HTMLElement | null;
+      if (!inner) return undefined;
+      const cls = (inner.getAttribute('class') ?? '')
+        .split(/\s+/)
+        .find(c => c.startsWith('r-backgroundSize-'));
+      if (!cls) return undefined;
+      const match = readAllCss().match(
+        new RegExp(`\\.${cls}\\s*\\{[^}]*background-size:\\s*([^;}]+)`, 'i')
+      );
+      return match?.[1].trim();
+    }
+
+    it('does not crash on style functions or RuleSet arrays', () => {
+      const FnImage = styled.Image<{ $w: number }>(p => ({ width: p.$w }));
+      const FnText = styled.Text<{ $c: string }>(p => ({ color: p.$c }));
+      const FnView = styled.View(() => ({ flex: 1 }));
+      const RuleSetImage = styled.Image(
+        css`
+          object-fit: cover;
+        ` as unknown as TemplateStringsArray
+      );
+      expect(() =>
+        styled.Image([
+          css`
+            object-fit: cover;
+          `,
+        ] as unknown as TemplateStringsArray)
+      ).not.toThrow();
+
+      const { container } = render(
+        <>
+          <FnImage testID="fn-img" $w={24} source={{ uri: 'data:image/png;base64,iVBORw0KGgo=' }} />
+          <FnText testID="fn-txt" $c="rebeccapurple">
+            hello
+          </FnText>
+          <FnView testID="fn-view" />
+          <RuleSetImage
+            testID="ruleset-img"
+            source={{ uri: 'data:image/png;base64,iVBORw0KGgo=' }}
+          />
+        </>
+      );
+
+      expect(container.querySelector('[data-testid="fn-img"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="fn-txt"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="fn-view"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="ruleset-img"]')).not.toBeNull();
+    });
+
+    it('lifts uppercase CSS values for object-fit, text-wrap, and field-sizing', () => {
+      const Pic = styled.Image`
+        OBJECT-FIT: FILL;
+      `;
+      const Label = styled.Text`
+        text-wrap: NOWRAP;
+      `;
+      const Field = styled.TextInput`
+        field-sizing: CONTENT;
+      `;
+
+      const { container } = render(
+        <>
+          <Pic testID="upper-fit" source={{ uri: 'data:image/png;base64,iVBORw0KGgo=' }} />
+          <Label testID="upper-wrap">long content...</Label>
+          <Field testID="upper-field" defaultValue="" />
+        </>
+      );
+
+      expect(bgSizeValue(container, 'upper-fit')).toMatch(/^100%\s+100%$/);
+      const label = container.querySelector('[data-testid="upper-wrap"]') as HTMLElement;
+      expect(label.outerHTML).toMatch(/white-space|r-whiteSpace|textOneLine|r-textOverflow/i);
+      const field = container.querySelector('[data-testid="upper-field"]') as HTMLElement;
+      expect(field.tagName.toLowerCase()).toBe('textarea');
+    });
+
+    it('respects !important precedence when lifting declarations', () => {
+      const KeepImportant = styled.Image`
+        object-fit: contain !important;
+        object-fit: fill;
+      `;
+      const LaterImportant = styled.Image`
+        object-fit: contain !important;
+        object-fit: fill !important;
+      `;
+      const ImportantBeatsDyn = styled.Image<{ $fit: string }>`
+        object-fit: contain !important;
+        object-fit: ${p => p.$fit};
+      `;
+      const DynImportantBeatsStatic = styled.Image<{ $fit: string }>`
+        object-fit: contain !important;
+        object-fit: ${p => p.$fit} !important;
+      `;
+
+      const { container } = render(
+        <>
+          <KeepImportant testID="imp-keep" source={{ uri: 'data:image/png;base64,iVBORw0KGgo=' }} />
+          <LaterImportant
+            testID="imp-later"
+            source={{ uri: 'data:image/png;base64,iVBORw0KGgo=' }}
+          />
+          <ImportantBeatsDyn
+            testID="imp-dyn"
+            $fit="fill"
+            source={{ uri: 'data:image/png;base64,iVBORw0KGgo=' }}
+          />
+          <DynImportantBeatsStatic
+            testID="imp-dyn-imp"
+            $fit="fill"
+            source={{ uri: 'data:image/png;base64,iVBORw0KGgo=' }}
+          />
+        </>
+      );
+
+      expect(bgSizeValue(container, 'imp-keep')).toBe('contain');
+      expect(bgSizeValue(container, 'imp-later')).toMatch(/^100%\s+100%$/);
+      expect(bgSizeValue(container, 'imp-dyn')).toBe('contain');
+      expect(bgSizeValue(container, 'imp-dyn-imp')).toBe('cover');
+    });
+
+    it('uses last-declaration-wins across line-clamp and text-wrap targeting numberOfLines without letting orthogonal text-wrap values erase line-clamp', () => {
+      const NowrapWins = styled.Text`
+        line-clamp: 3;
+        text-wrap: nowrap;
+      `;
+      const ClampWins = styled.Text`
+        text-wrap: nowrap;
+        line-clamp: 3;
+      `;
+      const BalanceKeepsClamp = styled.Text`
+        line-clamp: 3;
+        text-wrap: balance;
+      `;
+
+      const { container } = render(
+        <>
+          <NowrapWins testID="cross-nowrap">long content...</NowrapWins>
+          <ClampWins testID="cross-clamp">long content...</ClampWins>
+          <BalanceKeepsClamp testID="cross-balance">long content...</BalanceKeepsClamp>
+        </>
+      );
+
+      const nowrapNode = container.querySelector('[data-testid="cross-nowrap"]') as HTMLElement;
+      expect(nowrapNode.outerHTML).not.toMatch(/-webkit-line-clamp/i);
+      expect(nowrapNode.outerHTML).toMatch(/white-space|r-whiteSpace|textOneLine|r-textOverflow/i);
+
+      const clampNode = container.querySelector('[data-testid="cross-clamp"]') as HTMLElement;
+      expect(clampNode.getAttribute('style') ?? '').toMatch(/-webkit-line-clamp:\s*3/i);
+
+      const balanceNode = container.querySelector('[data-testid="cross-balance"]') as HTMLElement;
+      expect(balanceNode.getAttribute('style') ?? '').toMatch(/-webkit-line-clamp:\s*3/i);
     });
   });
 
@@ -1973,9 +2208,13 @@ describe('rn-web bridge: :where() wrap of :not() on the component selector', () 
   it.each([
     ['a context compound', '.dark:not(.x) &', '.dark:not(.x) .c'],
     ['a descendant', '& .child:not([data-a])', '.c .child:not([data-a])'],
-    ['a child combinator', '&:not([data-a]) > *', '.c:not([data-a])>*'],
-    ['a general sibling', '&:not([data-a]) ~ &:not([data-b])', '.c:not([data-a])~.c:not([data-b])'],
-    ['an adjacent sibling', '&:not([data-a]) + &', '.c:not([data-a])+.c'],
+    ['a child combinator', '&:not([data-a]) > *', '.c:not([data-a]) > *'],
+    [
+      'a general sibling',
+      '&:not([data-a]) ~ &:not([data-b])',
+      '.c:not([data-a]) ~ .c:not([data-b])',
+    ],
+    ['an adjacent sibling', '&:not([data-a]) + &', '.c:not([data-a]) + .c'],
   ])('leaves %s as authored', (_name, authored, emitted) => {
     const Field = styled.View`
       ${authored} {

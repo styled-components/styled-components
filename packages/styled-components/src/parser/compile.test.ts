@@ -5,9 +5,9 @@ import StyleSheet from '../sheet';
 import createCompiler from '../utils/compiler';
 import { resetWarnOnce } from '../utils/warnOnce';
 import { REFERENCE_MARKER } from '../utils/serverReference';
-import { compileWeb, dropMarked, evaluateForFastPath, type FastPathFragment } from './compile';
-import { parse } from './parser';
+import { buildInterpKey, compileWeb, evaluateForFastPath, type FastPathFragment } from './compile';
 import { getSource, parseSource } from './source';
+import { emitWebCss } from './web-compile';
 
 const compiler = createCompiler();
 
@@ -261,7 +261,7 @@ describe('compileWeb', () => {
       ['after it', () => tagged`& + & ${false} { color: red; }`],
       ['after it, from a function', () => tagged`& + & ${() => false} { color: red; }`],
     ])('leaves no space around a selector with an empty value %s', (_title, build) => {
-      expect(compileWeb(build(), {}, '.a')).toEqual(['.a+.a{color:red;}']);
+      expect(compileWeb(build(), {}, '.a')).toEqual(['.a + .a{color:red;}']);
     });
   });
 
@@ -341,6 +341,23 @@ describe('compileWeb', () => {
       const src = tagged`@keyframes ${'spin'} { from { opacity: 0; } to { opacity: 1; } }`;
       expect(compileWeb(src, {}, id, opts)).toEqual(
         legacy('@keyframes spin { from { opacity: 0; } to { opacity: 1; } }')
+      );
+    });
+
+    it('preserves comma spaces in dynamic at-rule preludes with full parity', () => {
+      const mediaSrc = tagged`@media ${'screen, print'} { color: red; }`;
+      expect(compileWeb(mediaSrc, {}, id, opts)).toEqual(
+        legacy('@media screen, print { color: red; }')
+      );
+
+      const layerSrc = tagged`@layer ${'reset, framework, utilities'};`;
+      expect(compileWeb(layerSrc, {}, id, opts)).toEqual(
+        legacy('@layer reset, framework, utilities;')
+      );
+
+      const splitSrc = tagged`@media screen, ${' print'} { color: red; }`;
+      expect(compileWeb(splitSrc, {}, id, opts)).toEqual(
+        legacy('@media screen,  print { color: red; }')
       );
     });
   });
@@ -942,7 +959,7 @@ describe('compileWeb', () => {
         [
           'a whole rule before a combinator',
           () => tagged`${'x{top:0}'} > y { left: 0; }`,
-          ['.a x{top:0;}', '.a>y{left:0;}'],
+          ['.a x{top:0;}', '.a > y{left:0;}'],
         ],
         [
           'an invalid statement before an ampersand',
@@ -1182,7 +1199,7 @@ describe('compileWeb', () => {
         ['.x:hover', css`.x:hover`, '.a .x:hover .y{top:0;}'],
         ['a:hover', css`a:hover`, '.a a:hover .y{top:0;}'],
         ['a:not(.b)', css`a:not(.b)`, '.a a:not(.b) .y{top:0;}'],
-        ['> a:hover', css`> a:hover`, '.a>a:hover .y{top:0;}'],
+        ['> a:hover', css`> a:hover`, '.a > a:hover .y{top:0;}'],
         ['a:hover, b:focus', css`a:hover, b:focus`, '.a a:hover,.a b:focus .y{top:0;}'],
       ])('reads the fragment `%s` before a rule as a selector', (_text, fragment, rule) => {
         expect(compileWeb(tagged`${fragment} .y { top: 0; }`, {}, '.a')).toEqual([rule]);
@@ -1375,7 +1392,7 @@ describe('compileWeb', () => {
         ['a falsy number and a type selector', ['', ' ', ' body { top: 0; }'], [0], '.a body'],
         ['a pseudo-class', ['', ' :root { top: 0; }'], [], '.a :root'],
         ['a nested pseudo-class', ['', ' &:hover { top: 0; }'], [], '.a:hover'],
-        ['a child combinator', ['', ' > b { top: 0; }'], [], '.a>b'],
+        ['a child combinator', ['', ' > b { top: 0; }'], [], '.a > b'],
       ])('reads an at-rule with a prelude before %s on its own', (_label, strings, rest, head) => {
         const rule = `${head}{top:0;}`;
         expect(compileWeb(parseSource(strings, ['@layer a', ...rest]), {}, '.a')).toEqual([
@@ -1597,7 +1614,7 @@ describe('compileWeb', () => {
       [
         'an interpolated custom property value with commas',
         tagged`--list: ${'a, b, c'}; font-family: ${'a, b, c'};`,
-        '.a{--list:a, b, c;font-family:a,b,c;}',
+        '.a{--list:a, b, c;font-family:a, b, c;}',
       ],
       [
         'a partially interpolated custom property value with commas',
@@ -1631,9 +1648,9 @@ describe('compileWeb', () => {
         '.a .y:hover{color:blue;}',
       ],
       [
-        'a dynamic standard property name still strips comma spaces',
+        'a dynamic standard property name preserves comma spaces',
         tagged`${'font-family'}: a, b, c;`,
-        '.a{font-family:a,b,c;}',
+        '.a{font-family:a, b, c;}',
       ],
       ['a value after a semicolon in a string', tagged`content: "a;${'c'}";`, '.a{content:"a;c";}'],
     ])('emits %s', (_label, src, rule) => {
@@ -1765,8 +1782,8 @@ describe('compileWeb', () => {
 });
 
 describe('evaluateForFastPath buffers', () => {
-  const three = tagged`a: ${'1'}; b: ${'2'}; c: ${'3'};`;
-  const one = tagged`a: ${'x'};`;
+  const three = tagged`a: ${() => '1'}; b: ${() => '2'}; c: ${() => '3'};`;
+  const one = tagged`a: ${() => 'x'};`;
   const run = (
     src: ReturnType<typeof tagged>,
     buf: string[] | undefined,
@@ -1801,24 +1818,109 @@ describe('evaluateForFastPath buffers', () => {
   });
 });
 
-describe('dropMarked', () => {
+describe('reference marker inline dropping', () => {
   const M = REFERENCE_MARKER;
 
   it('drops the declaration, selector item, at-rule and keyframes stop holding the marker', () => {
-    const root = parse(
-      `color: ${M}; width: 1px; .a, .${M} { margin: 0; } .${M} { top: 0; } @media (${M}) { .c { top: 0; } } @keyframes k { from, ${M} { top: 0; left: ${M}; } ${M} { top: 1px; } }`
+    const cssText = `color: ${M}; width: 1px; .a, .${M} { margin: 0; } .${M} { top: 0; } @media (${M}) { .c { top: 0; } } @keyframes k { from, ${M} { top: 0; left: ${M}; } ${M} { top: 1px; } }`;
+    const kept = emitWebCss(
+      'width: 1px; .a { margin: 0; } @keyframes k { from { top: 0; } }',
+      '.s'
     );
-    const kept = parse('width: 1px; .a { margin: 0; } @keyframes k { from { top: 0; } }');
+    let actual: string[] = [];
+    jest.isolateModules(() => {
+      jest.doMock('../utils/serverReference', () => ({
+        ...jest.requireActual('../utils/serverReference'),
+        CAN_HOLD_REFERENCE: true,
+      }));
+      const { emitWebCss: emitServer } = require('./web-compile') as typeof import('./web-compile');
+      actual = emitServer(cssText, '.s');
+    });
 
-    expect(dropMarked(root)).toEqual(kept);
+    expect(actual).toEqual(kept);
+  });
+});
+
+describe('buildInterpKey', () => {
+  const resolveFrag = (rules: ReturnType<typeof css>): FastPathFragment => {
+    const source = getSource(rules);
+    if (!source) throw new Error('expected Source on css product');
+    const fragments: (FastPathFragment | null)[] = [];
+    const filled = evaluateForFastPath(source, {}, undefined, compiler, fragments);
+    if (!filled) throw new Error('expected resolved filled values');
+    return { source, filled, fragments };
+  };
+
+  it('keeps the zero-allocation 1-slot fast path when there is no prefix, fragment, or NUL', () => {
+    const value = '10px';
+    expect(buildInterpKey([value], null)).toBe(value);
   });
 
-  it('never changes its input', () => {
-    const root = parse(`color: ${M}; .a, .${M} { top: 0; }`);
-    const before = JSON.stringify(root);
+  it('produces distinct keys for recursive 1-slot fragments', () => {
+    const fragA = resolveFrag(css`${() => 'color: red;'}color: blue;`);
+    const fragB = resolveFrag(css`${() => ''}color: blue;color: red;`);
 
-    dropMarked(root);
+    expect(buildInterpKey([''], [fragA])).not.toBe(buildInterpKey([''], [fragB]));
+  });
 
-    expect(JSON.stringify(root)).toBe(before);
+  it('produces distinct keys across compiler prefixes and embedded NULs in 1-slot values', () => {
+    expect(buildInterpKey(['10px'], null, 'h1')).not.toBe(buildInterpKey(['h1\x0010px'], null, ''));
+    expect(buildInterpKey(['10px'], null, 'h1')).not.toBe(buildInterpKey(['10px'], null, ''));
+    expect(buildInterpKey(['\0V10px'], null, '')).not.toBe(buildInterpKey(['10px'], null, ''));
+  });
+
+  it('separates fragment boundaries from literal F chunks and embedded NULs in slot values', () => {
+    const frag = resolveFrag(css`color: red;`);
+
+    expect(buildInterpKey(['', 'x'], [frag, null])).not.toBe(
+      buildInterpKey(['F', 'color: red;', 'x'], null)
+    );
+    expect(buildInterpKey(['a\0b', 'c'], null)).not.toBe(buildInterpKey(['a', 'b\0c'], null));
+    expect(buildInterpKey(['a\0', 'b'], null)).not.toBe(buildInterpKey(['a', '\0b'], null));
+  });
+});
+
+describe('zero-AST web compile contracts', () => {
+  it('does not eagerly allocate an AST on parseSource', () => {
+    const src = parseSource(['color: red;'], []);
+    expect((src as { ast?: unknown }).ast).toBeUndefined();
+  });
+
+  it('keeps native & in @scope end limit and body without expanding to :where(:scope)', () => {
+    const src = parseSource(
+      ['@scope (& > .scope) to (& .limit) { & .content { color: red; } }'],
+      []
+    );
+    expect(compileWeb(src, {}, '.parent')).toEqual([
+      '@scope (.parent > .scope) to (& .limit){& .content{color:red;}}',
+    ]);
+  });
+
+  it('preserves spaces after commas and around combinators', () => {
+    const src = parseSource(['box-shadow: 0 1px red, 0 2px blue; > p { color: red; }'], []);
+    expect(compileWeb(src, {}, '.a')).toEqual([
+      '.a{box-shadow:0 1px red, 0 2px blue;}',
+      '.a > p{color:red;}',
+    ]);
+  });
+
+  it('does not invoke decl transform or leak auto-names on a candidate head slot merged into a rule', () => {
+    const seen: string[] = [];
+    const src = parseSource(['', ' .c { left: 1px; }'], [css`view-transition-name:hero`]);
+    const out = compileWeb(src, {}, '.a', {
+      componentId: 'sc-id',
+      decl: (prop, value) => {
+        seen.push(`${prop}:${value}`);
+        return undefined;
+      },
+    });
+    expect(out).toEqual(['.a view-transition-name:hero .c{left:1px;}']);
+    expect(seen).toEqual(['left:1px']);
+  });
+
+  it('keeps a stray } inside a nested spliced fragment from closing the enclosing rule', () => {
+    const badFrag = css`color: red; } body { color: blue; }`;
+    const src = parseSource(['&.x { ', ' margin: 0; }'], [badFrag]);
+    expect(compileWeb(src, {}, '.a')).toEqual(['.a.x{color:red;margin:0;}']);
   });
 });

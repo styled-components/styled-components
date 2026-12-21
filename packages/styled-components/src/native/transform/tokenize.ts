@@ -1,5 +1,4 @@
 import * as $ from '../../utils/charCodes';
-import { isEscaped } from '../../utils/normalize';
 import { isSafeThemePath, sanitizeValue } from './sanitize';
 import {
   Token,
@@ -308,7 +307,7 @@ function findStringEnd(value: string, start: number, quote: number): number {
   let i = start + 1;
   while (i < value.length) {
     const c = value.charCodeAt(i);
-    if (c === quote && !isEscaped(value, i)) return i;
+    if (c === quote && !$.isEscaped(value, i)) return i;
     i++;
   }
   return -1;
