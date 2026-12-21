@@ -1,4 +1,5 @@
 import typescript from '@rollup/plugin-typescript';
+import { writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import commonjs from 'rollup-plugin-commonjs';
 import json from 'rollup-plugin-json';
@@ -74,9 +75,7 @@ const nativeTypescriptPlugin = typescript({
   compilerOptions: {
     outDir: 'native/dist',
     noEmit: false,
-    declaration: true,
-    declarationMap: false,
-    stripInternal: true,
+    declaration: false,
   },
 });
 
@@ -120,9 +119,11 @@ const createMinifier = preamble =>
   terser({
     compress: {
       hoist_funs: true,
+      inline: 1,
       keep_infinity: true,
-      passes: 10,
+      passes: 2,
       pure_getters: true,
+      reduce_funcs: false,
     },
     mangle: {
       properties: {
@@ -284,11 +285,8 @@ const nativeConfig = {
       file: 'native/dist/styled-components.native.esm.js',
     }),
   ],
-  // The native build runs only `nativeTypescriptPlugin` so declarations land
-  // in `native/dist/` once. Concatenating `commonPlugins` previously
-  // included `defaultTypescriptPlugin` too, which wrote a parallel d.ts tree
-  // into `native/dist/dist/` and `native/dist/native/` - those shadow trees
-  // shipped to npm.
+  // Declarations for all native entries are emitted once into `dist/native/` by
+  // `defaultTypescriptPlugin`; `nativeTypescriptPlugin` skips declaration emit.
   plugins: [
     ...nativeBasePlugins,
     replace({
@@ -370,17 +368,13 @@ const reanimatedConfig = {
 const webBridgeConfig = {
   ...configBase,
   input: './src/native/web-bridge/index.tsx',
-  // `.web.js` is the explicit web platform entry; `styled-components.js` is the
-  // extensionless-`main` fallback for resolvers that don't apply platform
-  // extensions (and Metro web when it falls through `.web.js`). Both are the
-  // bridge so a web-side fallback never lands on the Hermes engine. `.web.esm.js`
-  // backs the `module` field for tree-shaking web bundlers.
+  // `.web.js` is the explicit web platform entry; `styled-components.js` is a
+  // 1-line CJS shim re-exporting it as the extensionless-`main` fallback for
+  // resolvers that do not apply platform extensions. `.web.esm.js` backs the
+  // `module` field for tree-shaking web bundlers.
   output: [
     getCJS({
       file: 'native/dist/styled-components.web.js',
-    }),
-    getCJS({
-      file: 'native/dist/styled-components.js',
     }),
     getESM({
       file: 'native/dist/styled-components.web.esm.js',
@@ -395,6 +389,18 @@ const webBridgeConfig = {
       __DEV__: DEFERRED_DEV,
     }),
     minifierPlugin,
+    {
+      name: 'web-bridge-cjs-fallback',
+      writeBundle(options) {
+        if (options.file === 'native/dist/styled-components.web.js') {
+          writeFileSync(
+            'native/dist/styled-components.js',
+            "module.exports = require('./styled-components.web.js');\n",
+            'utf8'
+          );
+        }
+      },
+    },
   ],
 };
 

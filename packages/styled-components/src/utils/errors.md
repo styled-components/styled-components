@@ -17,21 +17,21 @@ Streaming SSR is only supported in a Node.js environment; Please do not try to c
 
 ## 4
 
-The `StyleSheetManager` expects a valid target or sheet prop!
+_This code is retired and nothing raises it._ The `StyleSheetManager` expects a valid target or sheet prop!
 
 - Does this error occur on the client and is your target falsy?
 - Does this error occur on the server and is the sheet falsy?
 
 ## 5
 
-The clone method cannot be used on the client!
+_This code is retired and nothing raises it._ The clone method cannot be used on the client!
 
 - Are you running in a client-like environment on the server?
 - Are you trying to run SSR on the client?
 
 ## 6
 
-Trying to insert a new style tag, but the given Node is unmounted!
+_This code is retired and nothing raises it._ Trying to insert a new style tag, but the given Node is unmounted!
 
 - Are you using a custom target that isn't mounted?
 - Does your document not have a valid head element?
@@ -51,11 +51,11 @@ ThemeProvider: Please make your "theme" prop an object.
 
 ## 9
 
-Missing document `<head>`
+_This code is retired and nothing raises it._ Missing document `<head>`
 
 ## 10
 
-Cannot find a StyleSheet instance. Usually this happens if there are multiple copies of styled-components loaded at once. Check out this issue for how to troubleshoot and fix the common cases where this situation can happen: https://github.com/styled-components/styled-components/issues/1941#issuecomment-417862021
+_This code is retired and nothing raises it._ Cannot find a StyleSheet instance. Usually this happens if there are multiple copies of styled-components loaded at once. Check out this issue for how to troubleshoot and fix the common cases where this situation can happen: https://github.com/styled-components/styled-components/issues/1941#issuecomment-417862021
 
 ## 11
 
@@ -67,7 +67,7 @@ It seems you are interpolating a keyframe declaration (%s) into an untagged stri
 
 ## 13
 
-%s is not a styled component and cannot be referred to via component selector. See https://styled-components.com/docs/advanced#referring-to-other-components for more details.
+_This code is retired and nothing raises it._ %s is not a styled component and cannot be referred to via component selector. See https://styled-components.com/docs/advanced#referring-to-other-components for more details.
 
 ## 14
 

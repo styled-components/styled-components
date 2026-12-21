@@ -423,18 +423,15 @@ describe('native subpath platform-extension entries', () => {
   });
 
   it('the .web.js and .js entries are the rn-web bridge', () => {
-    // A web-side fallback must never land on the Hermes engine; both carry the
-    // styleq `$$css` escape hatch and drop the native Animated bridge.
+    // A web-side fallback must never land on the Hermes engine; `.web.js` carries
+    // the styleq `$$css` escape hatch and drops the native Animated bridge, and
+    // `.js` is a 1-line CJS shim re-exporting `.web.js`.
     const webJS = readNative('styled-components.web.js');
     const fallbackJS = readNative('styled-components.js');
     expect(webJS).toContain('$$css');
-    expect(fallbackJS).toContain('$$css');
     expect(webJS).not.toContain('createAnimatedComponent');
-    expect(fallbackJS).not.toContain('createAnimatedComponent');
-    // `.js` is the extensionless-main fallback: the same bridge bundle, differing
-    // only in its trailing sourceMappingURL comment.
-    const stripSourceMap = (s: string) => s.replace(/\/\/# sourceMappingURL=\S+/g, '');
-    expect(stripSourceMap(fallbackJS)).toBe(stripSourceMap(webJS));
+    expect(fallbackJS).toBe("module.exports = require('./styled-components.web.js');\n");
+    expect(fs.existsSync(path.join(nativeDistDir, 'styled-components.js.map'))).toBe(false);
   });
 
   it('every native subpath package.json resolves main/module/types to real files', () => {
@@ -750,7 +747,7 @@ describe('built bundles reach only declared packages', () => {
     'server-styles.esm.js': [ownName],
     'styled-components.cjs.js': ['react', ownName],
     'styled-components.esm.js': ['react', ownName],
-    'native/styled-components.js': ['react', 'react-native', 'react-native-web'],
+    'native/styled-components.js': [],
     'native/styled-components.native.esm.js': ['react', 'react-native'],
     'native/styled-components.native.js': ['react', 'react-native'],
     'native/styled-components.native.reanimated.cjs.js': ['react', 'react-native-reanimated'],

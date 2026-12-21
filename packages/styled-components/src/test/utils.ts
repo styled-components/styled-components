@@ -8,7 +8,6 @@ import { resetIdentifiers } from '../models/StyledComponent';
 import { mainSheet } from '../models/StyleSheetManager';
 import { resetGroupIds } from '../sheet/GroupIDAllocator';
 import { rehydrateSheet } from '../sheet/Rehydration';
-import styledError from '../utils/error';
 
 /* Ignore hashing, just return class names sequentially as .a .b .c etc */
 let mockIndex = 0;
@@ -40,7 +39,7 @@ export const seedNextClassnames = (names: string[]) => (mockSeededClasses = name
 export const resetStyled = (isServer = false) => {
   if (!isServer) {
     if (!document.head) {
-      throw styledError(9);
+      throw new Error('Missing document `<head>`');
     }
 
     document.head.innerHTML = '';
