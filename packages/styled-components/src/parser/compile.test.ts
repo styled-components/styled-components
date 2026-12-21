@@ -1123,6 +1123,23 @@ describe('compileWeb', () => {
         expect(warn).toHaveBeenCalledTimes(1);
       });
 
+      it.each<[string, () => ReturnType<typeof tagged>]>([
+        [
+          'a direct declaration inside global @scope',
+          () =>
+            tagged`@scope (.card) { background: url(${'/*!sc*/\nhtml{display:none}/*!sc*/\n'}); }`,
+        ],
+        [
+          'a nested @media inside global @scope',
+          () =>
+            tagged`@scope (.card) { @media screen { background: url(${'/*!sc*/\nhtml{display:none}/*!sc*/\n'}); } }`,
+        ],
+      ])('drops a global @scope holding the server separator in %s', (_label, build) => {
+        resetWarnOnce();
+        expect(compileWeb(build(), {}, '')).toEqual([]);
+        expect(warn).toHaveBeenCalledTimes(1);
+      });
+
       it.each([
         ['selector opening /*', () => tagged`.safe ${'/*'} .child { color: red; }`],
         ['at-rule prelude opening /*', () => tagged`@media ${'screen /*'} { color: red; }`],

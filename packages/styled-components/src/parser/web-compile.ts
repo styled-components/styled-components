@@ -655,7 +655,7 @@ function emitAtRuleBody(name: string, prelude: string, hasBody: boolean, ctx: Sc
     if (scopeWalk) scanStack.pop();
     const body = child.emBody + (child.emOther ? child.emOther.join('') : '');
     if (body) {
-      const rule = wholeRule(header, '{' + body + '}', '');
+      const rule = wholeRule(header, '{' + body + '}', child.emBody);
       if (trimRange(f.emSelector)) f.emBody += rule;
       else pushOther(rule);
     }
