@@ -799,7 +799,7 @@ describe('bundle size', () => {
     // joined onto root-anchored selectors, `keyframes` reading fragments and style objects the
     // way a styled template does, and the sheet's cascade order (wrappers after what they wrap,
     // tiers, cycle refusal).
-    expect(sizeKB).toBeLessThan(18.15);
+    expect(sizeKB).toBeLessThan(18.35);
   });
   it('production bundle size with real bundler tree-shaking', async () => {
     const zlib = require('zlib');
@@ -844,7 +844,7 @@ describe('bundle size', () => {
     // the automatic `view-transition-class` and chain-wide `container-name`, `keyframes`
     // reading fragments and style objects the way a styled template does, and the sheet's
     // cascade order, which every client sheet runs.
-    expect(sizeKB).toBeLessThan(16.1);
+    expect(sizeKB).toBeLessThan(16.25);
   }, 30000);
 });
 

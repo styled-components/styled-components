@@ -33,6 +33,8 @@ const MAX_DYNAMIC_NAME_CACHE = TOO_MANY_CLASSES_LIMIT;
 
 type TupleCacheEntry = {
   name: string;
+  /** Cached single-level `GeneratedStyle` when `!baseStyle && keyframes.length === 0`, avoiding per-render allocations on cache hits. */
+  result?: GeneratedStyle | undefined;
   /** Compiled rules, or `null` when a post-eviction hit skipped compilation on a sheet that already held `name`. */
   rules: string[] | null;
 };
@@ -178,6 +180,9 @@ export default class WebStyle {
     const baseKf = baseGenerated?.keyframes ?? EMPTY_LIST;
     const keyframes = baseKf.length || localKf.length ? baseKf.concat(localKf) : EMPTY_LIST;
 
+    const cached = source && fastFilled ? this.tupleCache?.get(interpKey) : undefined;
+    if (cached?.result && !baseStyle && !keyframes.length) return cached.result;
+
     const levels = baseGenerated ? baseGenerated.levels.slice() : [];
     let className = baseGenerated ? baseGenerated.className : '';
 
@@ -185,10 +190,10 @@ export default class WebStyle {
       return { className, keyframes, levels };
     }
 
-    const cached = this.tupleCache?.get(interpKey);
     let name: string | undefined;
     let rules: string[] = EMPTY_LIST;
     let emit: (() => string[]) | undefined;
+    let entry = cached;
 
     if (cached !== undefined) {
       name = cached.name;
@@ -235,10 +240,11 @@ export default class WebStyle {
           const needsRules = IS_RSC || isStatic || !styleSheet.hasNameForId(componentId, name);
           if (needsRules) rules = this.emitCss(source, fastFilled, fastFragments, name, compiler);
           if (!isStatic || this.staticCompiler !== undefined) {
+            entry = { name, rules: needsRules ? rules : null };
             fifoSet(
               this.tupleCache || (this.tupleCache = new Map()),
               interpKey,
-              { name, rules: needsRules ? rules : null },
+              entry,
               MAX_DYNAMIC_NAME_CACHE
             );
           }
@@ -255,6 +261,7 @@ export default class WebStyle {
     }
 
     const result: GeneratedStyle = { className, keyframes, levels };
+    if (entry?.rules && !baseStyle && !keyframes.length) entry.result = result;
     return isStatic ? ((this.staticCompiler = compiler), (this.staticResult = result)) : result;
   }
 
@@ -274,7 +281,7 @@ export default class WebStyle {
   }
 
   inject(styleSheet: StyleSheet, generated: GeneratedStyle): string {
-    flushKeyframes(styleSheet, generated.keyframes);
+    if (generated.keyframes.length > 0) flushKeyframes(styleSheet, generated.keyframes);
     const levels = generated.levels;
     for (let i = 0; i < levels.length; i++) {
       const level = levels[i];

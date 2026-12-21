@@ -80,9 +80,9 @@ export default function hoistNonReactStatics<
       const key = keys[i];
       if (
         typeof key === 'string' &&
-        (key in Object.prototype ||
+        (excludelist?.[key] ||
+          key in Object.prototype ||
           KNOWN_STATICS_RE.test(key) ||
-          excludelist?.[key] ||
           isComponentStatic(sourceComponent, key) ||
           isComponentStatic(targetComponent, key))
       ) {

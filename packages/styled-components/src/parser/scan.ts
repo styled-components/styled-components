@@ -341,15 +341,34 @@ export function spliceSentinels(
   filled: ReadonlyArray<string>,
   slotCount: number
 ): string | null {
-  if (raw.indexOf('\0') === -1) return null;
+  let pos = raw.indexOf('\0');
+  if (pos === -1) return null;
+
+  let out = '';
+  let last = 0;
   let matched = false;
-  const out = raw.replace(SENTINEL_RE, (m, digits) => {
-    const idx = +digits;
-    if (idx >= slotCount) return m;
-    matched = true;
-    return filled[idx];
-  });
-  return matched ? out : null;
+
+  while (pos !== -1) {
+    let j = pos + 1;
+    let idx = 0;
+    let c: number;
+    while ((c = raw.charCodeAt(j)) >= $.DIGIT_0 && c <= $.DIGIT_9) {
+      idx = idx * 10 + (c - $.DIGIT_0);
+      j++;
+    }
+
+    if (j > pos + 1 && raw.charCodeAt(j) === $.NUL && idx < slotCount) {
+      if (!matched && pos === 0 && j === raw.length - 1) return filled[idx];
+      out += raw.slice(last, pos) + filled[idx];
+      last = pos = j + 1;
+      matched = true;
+    } else {
+      pos++;
+    }
+    pos = raw.indexOf('\0', pos);
+  }
+
+  return matched ? out + raw.slice(last) : null;
 }
 
 /** True when `raw` holds at least one valid `\0<index>\0` slot sentinel (`index < slotCount`). */

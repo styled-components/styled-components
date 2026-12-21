@@ -100,11 +100,16 @@ function styledToString(this: { styledComponentId: string }): string {
  * hoist pass must skip them or it would stomp the wrapper's own values.
  */
 const HOIST_EXCLUDE = {
+  $$typeof: true,
   attrs: true,
+  compare: true,
+  displayName: true,
   foldedComponentIds: true,
   shouldForwardProp: true,
   styledComponentId: true,
   target: true,
+  toString: true,
+  type: true,
   webStyle: true,
 } as const;
 
@@ -278,14 +283,19 @@ function createStyledComponent<
 
   const webStyle = new WebStyle(rules, styledComponentId, base?.webStyle);
 
-  const postAttrsPlans = buildPostAttrsPlans(finalAttrs, prop => findChainDecl(webStyle, prop));
+  const hasAttrs = finalAttrs.length > 0;
+  const postAttrsPlans = hasAttrs
+    ? buildPostAttrsPlans(finalAttrs, prop => findChainDecl(webStyle, prop))
+    : undefined;
 
   const foldedComponentIds = base
     ? joinStrings(base.foldedComponentIds, base.styledComponentId)
     : '';
   const baseClassName = joinStrings(foldedComponentIds, styledComponentId);
   const resolvedTarget: WebTarget = base ? base.target : target;
-  const hasAttrs = finalAttrs.length > 0;
+  const resolvedIsDOM = isTag(resolvedTarget);
+  const resolvedClassProp =
+    resolvedIsDOM && (resolvedTarget as string).includes('-') ? 'class' : 'className';
 
   const RenderInner: {
     (props: ExecutionProps & OuterProps & { ref?: Ref<Element> }): React.JSX.Element;
@@ -416,7 +426,7 @@ function createStyledComponent<
       // ServerStyleSheet SSR (in either a server or a browser build) never runs
       // insertion effects, so the CSSOM write must stay synchronous.
       generatedClassName = webStyle.flush(executionContext, styleSheet, compiler);
-      learnOuters(styleSheet, outers, styledComponentId);
+      if (outers.length) learnOuters(styleSheet, outers, styledComponentId);
     } else {
       // Browser path: generate during render and inject in useInsertionEffect below.
       const generated = webStyle.generate(executionContext, styleSheet, compiler);
@@ -485,8 +495,9 @@ function createStyledComponent<
       WrappedStyledComponent.warnTooManyClasses(generatedClassName);
     }
 
-    const elementToBeCreated: WebTarget = propsSource.as || resolvedTarget;
-    const isDOMTarget = isTag(elementToBeCreated);
+    const asProp = propsSource.as;
+    const elementToBeCreated: WebTarget = asProp || resolvedTarget;
+    const isDOMTarget = asProp ? isTag(asProp) : resolvedIsDOM;
 
     const elementProps: Dict<unknown> = {};
     for (const key in propsSource) {
@@ -495,13 +506,11 @@ function createStyledComponent<
       // component can fall back to its own default, and never reaches a DOM tag.
       // `className` is assigned after the loop, so an unset or non-string one
       // must not claim key order here.
+      if (key[0] === '$' || key === 'as' || key === 'ref') continue;
       const value: unknown = (propsSource as Dict<unknown>)[key];
       if (
         (value === undefined && (isDOMTarget || key === 'forwardedAs')) ||
         (key === 'className' && typeof value !== 'string') ||
-        key[0] === '$' ||
-        key === 'as' ||
-        key === 'ref' || // React 19 ref-as-prop: the ref is re-attached explicitly below.
         (key === 'theme' && (!hasAttrs || value === theme))
       ) {
         continue;
@@ -539,8 +548,13 @@ function createStyledComponent<
     if (generatedClassName) classString += ' ' + generatedClassName;
     if (incomingClassName) classString += ' ' + incomingClassName;
 
-    elementProps[isDOMTarget && elementToBeCreated.includes('-') ? 'class' : 'className'] =
-      classString;
+    elementProps[
+      asProp
+        ? isDOMTarget && (asProp as string).includes('-')
+          ? 'class'
+          : 'className'
+        : resolvedClassProp
+    ] = classString;
 
     if (props.ref) elementProps.ref = props.ref;
 
