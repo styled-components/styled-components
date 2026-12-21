@@ -1,6 +1,6 @@
 import { C } from 'ts-toolbelt';
 import { SC_ATTR, SC_ATTR_ACTIVE, SC_ATTR_VERSION } from '../../constants';
-import { CSSOMTag, VirtualTag } from '../Tag';
+import { VirtualTag } from '../Tag';
 import { getSheet, makeStyleTag } from '../dom';
 import { Tag } from '../types';
 
@@ -87,17 +87,6 @@ describe('Tag', () => {
       expect(tag.getRule(0)).toBe('');
     });
   };
-
-  describe('CSSOMTag', () => {
-    describeTag(CSSOMTag);
-
-    it('contains an empty TextNode to prevent an Edge quirk', () => {
-      const tag = new CSSOMTag();
-      const { childNodes } = tag.element;
-      expect(childNodes.length).toBe(1);
-      expect(childNodes[0].nodeName).toBe('#text');
-    });
-  });
 
   describe('VirtualTag', () => {
     describeTag(VirtualTag);

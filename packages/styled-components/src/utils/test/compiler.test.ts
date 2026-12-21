@@ -2151,14 +2151,10 @@ background-color: green;`)
             plugins: [prefixPlugin],
           });
 
-          expect(prefixed.compile('&::placeholder { color: gray; }', '.a', undefined, 'a')).toEqual(
-            [
-              '#app .a::-webkit-input-placeholder{color:gray;}',
-              '#app .a::-moz-placeholder{color:gray;}',
-              '#app .a:-ms-input-placeholder{color:gray;}',
-              '#app .a::placeholder{color:gray;}',
-            ]
-          );
+          expect(prefixed.compile('&:read-only { color: gray; }', '.a', undefined, 'a')).toEqual([
+            '#app .a:-moz-read-only{color:gray;}',
+            '#app .a:read-only{color:gray;}',
+          ]);
 
           const seen: string[] = [];
           const custom = createCompiler({

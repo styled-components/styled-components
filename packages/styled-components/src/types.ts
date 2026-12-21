@@ -158,7 +158,7 @@ export type Styles<Props extends BaseObject> =
   | StyledObject<Props>
   | StyleFunction<Props>;
 
-/** Minimal contract over RN's `StyleSheet` (the `create` method is what the native build calls). */
+/** Minimal contract over RN's `StyleSheet` (the `create` method is what the native build calls). @internal */
 export interface StyleSheet {
   create: Function;
 }
@@ -201,6 +201,7 @@ export interface Compiler {
    * `evaluateForFastPath` for slots that resolved to a `css\`...\`` fragment.
    * Same parser, emitter, plugin set, namespace, and decl/selector transforms
    * as `compile`.
+   * @internal
    */
   emit: (
     source: import('./parser/source').Source,
@@ -210,6 +211,7 @@ export interface Compiler {
   ) => string[];
 }
 
+/** @internal */
 export interface CompilerEmitOptions {
   componentId: string;
   /** @internal */

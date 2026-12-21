@@ -1,5 +1,6 @@
+import { SPLITTER } from '../../constants';
 import * as GroupIDAllocator from '../GroupIDAllocator';
-import { makeGroupedTag } from '../GroupedTag';
+import { makeServerGroupedTag } from '../GroupedTag';
 import {
   createOrder,
   GROUP_KIND,
@@ -9,7 +10,6 @@ import {
   placeGroup,
   TIER,
 } from '../Order';
-import { VirtualTag } from '../Tag';
 
 describe('GroupIDAllocator', () => {
   beforeEach(GroupIDAllocator.resetGroupIds);
@@ -144,9 +144,8 @@ describe('GroupIDAllocator', () => {
   });
 });
 
-let tag: InstanceType<typeof VirtualTag>;
 let order: Order;
-let groupedTag: ReturnType<typeof makeGroupedTag>;
+let groupedTag: ReturnType<typeof makeServerGroupedTag>;
 
 /** Wire the order's moves to the tag the way a sheet does. */
 const followMoves = () => {
@@ -161,10 +160,12 @@ const placeAll = (...groups: number[]) => {
     placeGroup(order, group, makeKey(TIER.client, group), GROUP_KIND.component);
 };
 
+const rulesInTag = () =>
+  order.posList.flatMap(group => groupedTag.getGroup(group).split(SPLITTER).filter(Boolean));
+
 beforeEach(() => {
-  tag = new VirtualTag();
   order = createOrder();
-  groupedTag = makeGroupedTag(tag, order);
+  groupedTag = makeServerGroupedTag(order);
 });
 
 it('inserts and retrieves rules by groups correctly', () => {
@@ -176,7 +177,7 @@ it('inserts and retrieves rules by groups correctly', () => {
   groupedTag.insertRules(2, ['.g2-c {}', '.g2-d {}']);
 
   expect(groupedTag.length).toBeGreaterThan(2);
-  expect(tag.length).toBe(6);
+  expect(groupedTag.tag.length).toBe(6);
 
   // Expect groups to contain inserted rules
   expect(groupedTag.getGroup(0)).toBe('');
@@ -185,9 +186,9 @@ it('inserts and retrieves rules by groups correctly', () => {
     '.g2-a {}/*!sc*/\n.g2-b {}/*!sc*/\n' + '.g2-c {}/*!sc*/\n.g2-d {}/*!sc*/\n'
   );
 
-  // Check some rules in the tag as well
-  expect(tag.getRule(3)).toBe('.g2-b {}');
-  expect(tag.getRule(0)).toBe('.g1-a {}');
+  // Check rule order across groups
+  expect(rulesInTag()[3]).toBe('.g2-b {}');
+  expect(rulesInTag()[0]).toBe('.g1-a {}');
 
   // And where each positioned group starts; a group with no place starts after every rule
   expect(groupedTag.indexOfGroup(1)).toBe(0);
@@ -195,28 +196,17 @@ it('inserts and retrieves rules by groups correctly', () => {
   expect(groupedTag.indexOfGroup(3)).toBe(6);
 });
 
-it('inserts rules at correct indices if some rules are dropped', () => {
-  const tag = new VirtualTag();
-  jest.spyOn(tag, 'insertRule').mockImplementationOnce(() => false);
-  const groupedTag = makeGroupedTag(tag, createOrder());
-
-  groupedTag.insertRules(1, ['.skipped {}', '.inserted {}']);
-
-  expect(tag.length).toBe(1);
-  expect(groupedTag.getGroup(1)).toBe('.inserted {}/*!sc*/\n');
-});
-
 it('inserts and deletes groups correctly', () => {
   groupedTag.insertRules(1, ['.g1-a {}']);
-  expect(tag.length).toBe(1);
+  expect(groupedTag.tag.length).toBe(1);
   expect(groupedTag.getGroup(1)).not.toBe('');
   groupedTag.clearGroup(1);
-  expect(tag.length).toBe(0);
+  expect(groupedTag.tag.length).toBe(0);
   expect(groupedTag.getGroup(1)).toBe('');
 
   // Noop test for non-existent group
   groupedTag.clearGroup(0);
-  expect(tag.length).toBe(0);
+  expect(groupedTag.tag.length).toBe(0);
 });
 
 it('does supports large group numbers', () => {
@@ -228,7 +218,7 @@ it('does supports large group numbers', () => {
   expect(groupedTag.length).toBeGreaterThan(baseSize);
 
   expect(groupedTag.length).toBeGreaterThan(group);
-  expect(tag.length).toBe(1);
+  expect(groupedTag.tag.length).toBe(1);
   expect(groupedTag.indexOfGroup(group)).toBe(0);
   expect(groupedTag.getGroup(group)).toBe('.test {}/*!sc*/\n');
 });
@@ -246,8 +236,6 @@ it('throws when the upper group limit is reached', () => {
 });
 
 describe('positions', () => {
-  const rulesInTag = () => Array.from({ length: tag.length }, (_, index) => tag.getRule(index));
-
   it('lays groups out in position order, not group number order', () => {
     placeGroup(order, 9, makeKey(TIER.client, 1), GROUP_KIND.component);
     placeGroup(order, 2, makeKey(TIER.client, 2), GROUP_KIND.component);
@@ -340,13 +328,13 @@ describe('positions', () => {
     });
   });
 
-  describe('VirtualTag per-group storage', () => {
+  describe('ServerGroupedTag per-group storage', () => {
     it('isolates stored rules when caller mutates the passed rules array', () => {
       const rules = ['.a {}', '.b {}'];
       groupedTag.insertRules(1, rules);
       rules.length = 0;
 
-      expect(tag.length).toBe(2);
+      expect(groupedTag.tag.length).toBe(2);
       expect(groupedTag.groupSizes[1]).toBe(2);
       expect(groupedTag.getGroup(1)).toBe('.a {}/*!sc*/\n.b {}/*!sc*/\n');
       expect(rulesInTag()).toEqual(['.a {}', '.b {}']);
@@ -357,14 +345,14 @@ describe('positions', () => {
       groupedTag.insertRules(2, ['.two {}']);
 
       expect(order.posList).toEqual([1, 2]);
-      expect(tag.length).toBe(1);
+      expect(groupedTag.tag.length).toBe(1);
       expect(groupedTag.getGroup(1)).toBe('');
       expect(groupedTag.getGroup(2)).toBe('.two {}/*!sc*/\n');
       expect(groupedTag.indexOfGroup(1)).toBe(0);
       expect(groupedTag.indexOfGroup(2)).toBe(0);
     });
 
-    it('keeps tag length, getRule, and getGroup consistent across inserts, clears, and moves', () => {
+    it('keeps tag length and getGroup consistent across inserts, clears, and moves', () => {
       followMoves();
       placeAll(1, 2, 3);
       groupedTag.insertRules(3, ['.3a {}']);
@@ -373,7 +361,7 @@ describe('positions', () => {
       groupedTag.insertRules(3, ['.3b {}']);
 
       groupedTag.clearGroup(2);
-      expect(tag.length).toBe(4);
+      expect(groupedTag.tag.length).toBe(4);
       expect(groupedTag.groupSizes[2]).toBe(0);
       expect(groupedTag.getGroup(2)).toBe('');
       expect(rulesInTag()).toEqual(['.1a {}', '.1b {}', '.3a {}', '.3b {}']);
@@ -396,7 +384,7 @@ describe('positions', () => {
       }
       const elapsed = performance.now() - started;
 
-      expect(tag.length).toBe(count);
+      expect(groupedTag.tag.length).toBe(count);
       expect(order.posList[0]).toBe(1);
       expect(order.posList[count - 1]).toBe(count);
       expect(groupedTag.getGroup(1)).toBe('.g1{color:red;}/*!sc*/\n');

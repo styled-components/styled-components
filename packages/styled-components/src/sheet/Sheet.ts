@@ -1,12 +1,13 @@
 import { IS_BROWSER } from '../constants';
 import { InsertionTarget } from '../types';
 import { EMPTY_OBJECT } from '../utils/empties';
-import { makeBrowserGroupedTag, makeGroupedTag } from './GroupedTag';
+import { makeBrowserGroupedTag, makeServerGroupedTag } from './GroupedTag';
 import { groupForId, lookupGroup, registerBase } from './GroupIDAllocator';
 import {
   createOrder,
+  EdgeBit,
+  hasEdge,
   hasKey,
-  isSettled,
   keyFor,
   kindOfId,
   learnOrder,
@@ -18,7 +19,6 @@ import {
 } from './Order';
 import { adoptServerTags, getTargetDocument, outputSheet, rehydrateSheet } from './Rehydration';
 import { attachStreamFlush } from './serverOrder';
-import { makeTag } from './Tag';
 import { GroupedTag, Sheet, SheetOptions } from './types';
 
 let SHOULD_REHYDRATE = IS_BROWSER;
@@ -121,7 +121,7 @@ export default class StyleSheet implements Sheet {
       this.tag ||
       (this.tag =
         __SERVER__ && this.options.isServer
-          ? makeGroupedTag(makeTag(this.options), this._order)
+          ? makeServerGroupedTag(this._order)
           : makeBrowserGroupedTag(this.options, this._order))
     );
   }
@@ -170,7 +170,11 @@ export default class StyleSheet implements Sheet {
   isSettled(outerId: string, innerId: string): boolean {
     const outer = lookupGroup(outerId);
     const inner = lookupGroup(innerId);
-    return outer !== undefined && inner !== undefined && isSettled(this._order, outer, inner);
+    return (
+      outer !== undefined &&
+      inner !== undefined &&
+      hasEdge(this._order, inner, outer, EdgeBit.Outer | EdgeBit.Refused)
+    );
   }
 
   /** Learn that `outerId` wraps `innerId`: the outer's group moves after the inner's when it sat before it. @internal */

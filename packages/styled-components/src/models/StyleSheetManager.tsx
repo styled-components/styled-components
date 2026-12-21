@@ -189,8 +189,6 @@ export const StyleSheetContext = !IS_RSC
 
 export const StyleSheetConsumer = StyleSheetContext.Consumer;
 
-export type ICompilerContext = Compiler | void;
-
 export function useStyleSheetContext() {
   // biome-ignore lint/correctness/useHookAtTopLevel: IS_RSC is a load-time constant, so this branch is fixed for the whole bundle rather than varying per render
   if (!IS_RSC) return React.useContext(StyleSheetContext);

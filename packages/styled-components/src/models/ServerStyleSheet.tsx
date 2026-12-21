@@ -51,14 +51,15 @@ export default class ServerStyleSheet {
     this.sealed = false;
   }
 
-  _emitSheetCSS = (): string => {
+  /** @internal */
+  _emitSheetCSS(): string {
     const css = this.instance.toString();
     if (!css) return '';
     const nonce = sheetNonce(this);
     const nonceAttr = nonce ? `nonce="${escapeHtmlAttribute(nonce)}" ` : '';
 
     return `<style ${nonceAttr}${SC_ATTR}="true" ${SC_ATTR_VERSION}="${SC_VERSION}">${escapeCssForStyleTag(css)}</style>`;
-  };
+  }
 
   // biome-ignore lint/suspicious/noExplicitAny: public method; `unknown` fails with "Type 'unknown' is not assignable to type 'ReactNode'" where the children reach the manager, and `ReactNode` would reject callers that pass looser values today
   collectStyles(children: any): React.JSX.Element {
@@ -99,7 +100,8 @@ export default class ServerStyleSheet {
     this.seal();
 
     const { Transform } = require('stream');
-    const { instance: sheet, _emitSheetCSS } = this;
+    const self = this;
+    const sheet = this.instance;
 
     const transformer: NodeJS.ReadWriteStream = new Transform({
       transform: function appendStyleChunks(
@@ -109,7 +111,7 @@ export default class ServerStyleSheet {
         callback: Function
       ) {
         const renderedHtml = chunk.toString();
-        const html = _emitSheetCSS();
+        const html = self._emitSheetCSS();
 
         sheet.clearTag();
 
@@ -139,7 +141,7 @@ export default class ServerStyleSheet {
     throw new Error('Unsupported stream type');
   }
 
-  seal = (): void => {
+  seal(): void {
     this.sealed = true;
-  };
+  }
 }

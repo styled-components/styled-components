@@ -2,7 +2,6 @@ import React from 'react';
 import { fifoSet } from './fifoMap';
 import { IS_RSC } from './isRsc';
 
-const invalidHookCallRe = /invalid hook call/i;
 const SEEN_LIMIT = 200;
 const seen: Map<string, true> = /* @__PURE__ */ new Map();
 
@@ -50,35 +49,5 @@ export const checkDynamicCreation = (displayName: string, componentId?: string |
       | undefined;
     if (dispatcher == null || dispatcher.useState === dispatcher.useEffect) return;
     warnDynamicCreation(displayName, componentId, key);
-    return;
-  }
-
-  // Fallback when `internals.H` is unavailable: probe by calling a hook and
-  // intercepting React's invalid-hook-call message on console.error.
-  const originalConsoleError = console.error;
-  try {
-    let didNotCallInvalidHook = true;
-    console.error = (consoleErrorMessage, ...consoleErrorArgs) => {
-      if (invalidHookCallRe.test(consoleErrorMessage)) {
-        didNotCallInvalidHook = false;
-        seen.delete(key);
-      } else {
-        originalConsoleError(consoleErrorMessage, ...consoleErrorArgs);
-      }
-    };
-    if (typeof React.useState === 'function') {
-      // biome-ignore lint/correctness/useHookAtTopLevel: calling a hook outside a component is the fallback probe when React 19 internals.H is absent. It provokes React's invalid-hook-call warning, which the console.error patch above captures to detect a styled component built during a render. The typeof guard is because RSC builds ship no useState to call.
-      React.useState(null);
-    }
-
-    if (didNotCallInvalidHook) {
-      warnDynamicCreation(displayName, componentId, key);
-    }
-  } catch (error) {
-    if (invalidHookCallRe.test((error as Error).message)) {
-      seen.delete(key);
-    }
-  } finally {
-    console.error = originalConsoleError;
   }
 };

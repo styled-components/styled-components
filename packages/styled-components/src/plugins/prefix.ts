@@ -3,7 +3,6 @@ import type { DeclResult, SCPlugin } from '../utils/compiler';
 
 const WEBKIT = '-webkit-';
 const MOZ = '-moz-';
-const MS = '-ms-';
 const IMAGE_SET = 'image-set(';
 const IMAGE_SET_LEN = IMAGE_SET.length;
 
@@ -11,37 +10,19 @@ const IMAGE_SET_LEN = IMAGE_SET.length;
 const KIND_WEBKIT = 1;
 /** Emit `-moz-prop` then `prop`. */
 const KIND_MOZ = 2;
-/** Emit webkit + moz + ms + standard. */
-const KIND_TRIPLE = 3;
-/** Emit webkit + ms + standard. */
-const KIND_WEBKIT_MS = 4;
+/** Emit `-webkit-prop`, `-moz-prop`, then `prop`. */
+const KIND_WEBKIT_MOZ = 3;
 
 /**
- * Property strategy table. Number entries are KIND_*; string entries are the
- * full renamed prefixed property (logical longhands). One lookup covers the
- * pass-through miss path so most declarations pay a single object probe.
+ * Property strategy table keyed by standard CSS property name. One lookup
+ * covers the pass-through miss path so most declarations pay a single probe.
  */
-const PROPS: Record<string, number | string> = {
-  appearance: KIND_TRIPLE,
+const PROPS: Record<string, number> = {
+  appearance: KIND_WEBKIT_MOZ,
   'backdrop-filter': KIND_WEBKIT,
   'box-decoration-break': KIND_WEBKIT,
-  'clip-path': KIND_WEBKIT,
-  'column-count': KIND_WEBKIT,
-  'column-fill': KIND_WEBKIT,
-  'column-gap': KIND_WEBKIT,
-  'column-rule': KIND_WEBKIT,
-  'column-rule-color': KIND_WEBKIT,
-  'column-rule-style': KIND_WEBKIT,
-  'column-rule-width': KIND_WEBKIT,
-  'column-span': KIND_WEBKIT,
-  'column-width': KIND_WEBKIT,
-  columns: KIND_WEBKIT,
-  filter: KIND_WEBKIT,
-  'font-feature-settings': KIND_WEBKIT,
-  hyphens: KIND_TRIPLE,
+  hyphens: KIND_WEBKIT,
   'line-clamp': KIND_WEBKIT,
-  'margin-inline-end': WEBKIT + 'margin-end',
-  'margin-inline-start': WEBKIT + 'margin-start',
   mask: KIND_WEBKIT,
   'mask-clip': KIND_WEBKIT,
   'mask-composite': KIND_WEBKIT,
@@ -51,13 +32,9 @@ const PROPS: Record<string, number | string> = {
   'mask-position': KIND_WEBKIT,
   'mask-repeat': KIND_WEBKIT,
   'mask-size': KIND_WEBKIT,
-  'padding-inline-end': WEBKIT + 'padding-end',
-  'padding-inline-start': WEBKIT + 'padding-start',
-  'scroll-snap-type': KIND_WEBKIT,
   'tab-size': KIND_MOZ,
-  'text-size-adjust': KIND_WEBKIT_MS,
-  'user-select': KIND_TRIPLE,
-  'writing-mode': KIND_WEBKIT,
+  'text-size-adjust': KIND_WEBKIT,
+  'user-select': KIND_WEBKIT,
 };
 
 function dual(prefixedProp: string, prop: string, value: string): DeclResult[] {
@@ -67,11 +44,10 @@ function dual(prefixedProp: string, prop: string, value: string): DeclResult[] {
   ];
 }
 
-function triple(prop: string, value: string): DeclResult[] {
+function webkitMoz(prop: string, value: string): DeclResult[] {
   return [
     { prop: WEBKIT + prop, value },
     { prop: MOZ + prop, value },
-    { prop: MS + prop, value },
     { prop, value },
   ];
 }
@@ -192,25 +168,16 @@ function splitTopLevelCommas(selector: string): string[] {
 }
 
 function rewriteSingleSelector(sel: string): string[] | null {
-  const hasPlaceholder = sel.indexOf('::placeholder') !== -1;
   const hasReadOnly = sel.indexOf(':read-only') !== -1;
   const hasReadWrite = sel.indexOf(':read-write') !== -1;
-  if (!hasPlaceholder && !hasReadOnly && !hasReadWrite) return null;
+  if (!hasReadOnly && !hasReadWrite) return null;
 
   const out: string[] = [];
-  const mozPlaceholder = hasPlaceholder
-    ? sel.split('::placeholder').join('::-moz-placeholder')
-    : sel;
-  if (hasPlaceholder) {
-    out.push(sel.split('::placeholder').join('::-webkit-input-placeholder'));
-    out.push(mozPlaceholder);
-    out.push(sel.split('::placeholder').join(':-ms-input-placeholder'));
-  }
   if (hasReadOnly) {
-    out.push(mozPlaceholder.split(':read-only').join(':-moz-read-only'));
+    out.push(sel.split(':read-only').join(':-moz-read-only'));
   }
   if (hasReadWrite) {
-    out.push(mozPlaceholder.split(':read-write').join(':-moz-read-write'));
+    out.push(sel.split(':read-write').join(':-moz-read-write'));
   }
   out.push(sel);
   return out;
@@ -220,9 +187,9 @@ function rewriteSingleSelector(sel: string): string[] | null {
  * Vendor-prefix plugin for `<StyleSheetManager plugins={[prefixPlugin]}>`.
  *
  * Emits prefixed forms for CSS that CanIUse still marks as prefixed at the
- * React JS API browser floor (Chrome 45 / Firefox 36 / Safari 9 / Edge 12).
- * Flexbox, transforms, transitions, and animations are already unprefixed
- * at that floor and pass through unchanged.
+ * React 19 / ES2020 browser floor (Chrome 80+, Edge 80+, Safari 13.1+,
+ * Firefox 74+). Properties already unprefixed at that floor pass through
+ * unchanged.
  *
  * Opt in per subtree; the default StyleSheetManager emits unprefixed CSS.
  */
@@ -232,31 +199,14 @@ const prefixPlugin: SCPlugin = {
     // Already-prefixed authored forms pass through untouched.
     if (prop.charCodeAt(0) === $.HYPHEN) return undefined;
 
-    if (prop === 'position') {
-      if (value === 'sticky') {
-        return [
-          { prop: 'position', value: WEBKIT + 'sticky' },
-          { prop: 'position', value: 'sticky' },
-        ];
-      }
-      return undefined;
-    }
-
     const entry = PROPS[prop];
     if (entry !== undefined) {
-      let decls: DeclResult[];
-      if (typeof entry === 'string') decls = dual(entry, prop, value);
-      else if (entry === KIND_WEBKIT) decls = dual(WEBKIT + prop, prop, value);
-      else if (entry === KIND_MOZ) decls = dual(MOZ + prop, prop, value);
-      else if (entry === KIND_TRIPLE) decls = triple(prop, value);
-      // KIND_WEBKIT_MS
-      else {
-        decls = [
-          { prop: WEBKIT + prop, value },
-          { prop: MS + prop, value },
-          { prop, value },
-        ];
-      }
+      const decls =
+        entry === KIND_WEBKIT
+          ? dual(WEBKIT + prop, prop, value)
+          : entry === KIND_MOZ
+            ? dual(MOZ + prop, prop, value)
+            : webkitMoz(prop, value);
       if (value.indexOf(IMAGE_SET) === -1) return decls;
       return withImageSetFallback(decls, value, prefixImageSet(value));
     }
@@ -274,8 +224,8 @@ const prefixPlugin: SCPlugin = {
     return undefined;
   },
   rw(selector) {
-    // Cheap rejection: selector rewrite only for placeholder / read-* forms.
-    if (selector.indexOf('::placeholder') === -1 && selector.indexOf(':read-') === -1) {
+    // Cheap rejection: selector rewrite only for :read-only / :read-write forms.
+    if (selector.indexOf(':read-') === -1) {
       return selector;
     }
 
