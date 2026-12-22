@@ -1,5 +1,5 @@
 const UNITLESS =
-  /^(?:--|(?:(?:borderImage|maskBorder)(?:Outset|Slice|Width)|grid(?:Area|(?:Row|Column)(?:End|Span|Start)?)|flex(?:Grow|Shrink)?|column(?:Count|s)|font(?:SizeAdjust|Weight)|line(?:Clamp|Height)|(?:fill|flood|stop)Opacity|stroke(?:Dash(?:array|offset)|Miterlimit|Opacity|Width)|animationIterationCount|aspectRatio|hyphenateLimitChars|initialLetter|mathDepth|opacity|order|orphans|scale|shapeImageThreshold|tabSize|widows|zIndex|zoom|WebkitLineClamp)$)/;
+  /^(?:--|(?:(?:borderImage|maskBorder)(?:Outset|Slice|Width)|grid(?:Area|(?:Row|Column)(?:End|Span|Start)?)|flex(?:Grow|LineCount|Shrink)?|column(?:Count|Span|s)|font(?:SizeAdjust|Weight)|line(?:Clamp|Height)|(?:fill|flood|stop)Opacity|stroke(?:Dash(?:array|offset)|Miterlimit|Opacity|Width)|animationIterationCount|aspectRatio|bookmarkLevel|environmentIntensity|floatDefer|hyphenateLimit(?:Chars|Lines)|initialLetter|mathDepth|maxLines|opacity|order|orphans|readingOrder|scale|shapeImageThreshold|tabSize|textAutospaceSize|voiceBalance|widows|zIndex|zoom|WebkitLineClamp)$)/;
 
 const camelizeHyphen = (_: string, c: string) => c.toUpperCase();
 

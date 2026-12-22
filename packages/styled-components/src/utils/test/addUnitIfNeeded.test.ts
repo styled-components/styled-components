@@ -51,6 +51,52 @@ it('does not add a px prefix to properties whose grammar takes a bare number', (
   expect(addUnitIfNeeded('maskBorderOutset', 1)).toEqual('1');
 });
 
+it('does not add a px prefix to the other draft properties whose value can be a bare number', () => {
+  // https://drafts.csswg.org/css-display-4/#propdef-reading-order
+  // "reading-order Value: <integer>"
+  expect(addUnitIfNeeded('readingOrder', 2)).toEqual('2');
+  expect(addUnitIfNeeded('readingOrder', -1)).toEqual('-1');
+
+  // https://drafts.csswg.org/css-flexbox-2/#propdef-flex-line-count
+  // "flex-line-count Value: <integer [1,∞]>"
+  expect(addUnitIfNeeded('flexLineCount', 2)).toEqual('2');
+
+  // https://drafts.csswg.org/css-overflow-4/#propdef-max-lines
+  // "max-lines Value: <integer [1,∞]> || auto"
+  expect(addUnitIfNeeded('maxLines', 3)).toEqual('3');
+
+  // https://drafts.csswg.org/css-text-4/#propdef-hyphenate-limit-lines
+  // "hyphenate-limit-lines Value: no-limit | <integer [0,∞]>"
+  expect(addUnitIfNeeded('hyphenateLimitLines', 2)).toEqual('2');
+
+  // https://drafts.csswg.org/css-text-4/#propdef-text-autospace-size
+  // "text-autospace-size Value: <number [0,∞]>"
+  expect(addUnitIfNeeded('textAutospaceSize', 0.5)).toEqual('0.5');
+
+  // https://drafts.csswg.org/css-multicol-2/#propdef-column-span
+  // "column-span Value: none | <integer [1,∞]> | all | auto"
+  expect(addUnitIfNeeded('columnSpan', 2)).toEqual('2');
+
+  // https://drafts.csswg.org/css-content-3/#propdef-bookmark-level
+  // "bookmark-level Value: none | <integer [1,∞]>"
+  expect(addUnitIfNeeded('bookmarkLevel', 2)).toEqual('2');
+
+  // https://drafts.csswg.org/css-page-floats-3/#propdef-float-defer
+  // "float-defer Value: <integer> | last | none"
+  expect(addUnitIfNeeded('floatDefer', 1)).toEqual('1');
+
+  // https://drafts.csswg.org/css-speech-1/#propdef-voice-balance
+  // "voice-balance Value: <number> | left | center | right | leftwards | rightwards"
+  expect(addUnitIfNeeded('voiceBalance', -50)).toEqual('-50');
+
+  // https://drafts.csswg.org/css-spatial-1/#propdef-environment-intensity
+  // "environment-intensity Value: <number [0,∞]>#"
+  expect(addUnitIfNeeded('environmentIntensity', 0.8)).toEqual('0.8');
+
+  // The hyphenated spelling resolves to the same entry.
+  expect(addUnitIfNeeded('reading-order', 2)).toEqual('2');
+});
+
 it('treats an Object.prototype key as a property that takes a unit', () => {
   // No prototype key is a CSS property, so only the listed names are unitless.
   expect(addUnitIfNeeded('constructor', 5)).toEqual('5px');
