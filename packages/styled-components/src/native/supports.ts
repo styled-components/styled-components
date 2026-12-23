@@ -1,4 +1,12 @@
 import { SPECIAL_CASE_PROPS } from '../models/compileNative';
+import { classifyRuleNow } from '../parser/nativePlan';
+import {
+  findMatchingParen,
+  splitTopLevelKeyword,
+  startsWithBoolKeyword,
+  type Tri,
+} from './boolCondition';
+import { registerSupportsMatcher } from './features/registry';
 import { transformDecl } from './transform';
 import { runWithWarningsSuppressed } from './transform/dev';
 
@@ -187,19 +195,15 @@ export function matchSupports(condition: string): boolean {
   return result;
 }
 
+registerSupportsMatcher(matchSupports);
+
 /** Test-only: the cache survives across styled components by design. */
 export function resetSupportsCacheForTest(): void {
   cache.clear();
 }
 
-/** `null` means the prelude is grammatically invalid; per spec the whole
- *  rule is ignored, which the caller folds to "never matches". */
-type Tri = boolean | null;
-
-const NOT_THEN_SPACE_RE = /^not\s/i;
 const PROP_NAME_RE = /^-?[A-Za-z][A-Za-z0-9-]*$/;
 const IMPORTANT_TAIL_RE = /!\s*important\s*$/i;
-const AND_OR_RE = /^(and|or)(?=\s)/i;
 
 function evalCondition(input: string): Tri {
   const s = input.trim();
@@ -207,53 +211,20 @@ function evalCondition(input: string): Tri {
 
   // `not <supports-in-parens>`. The keyword needs trailing whitespace:
   // `not(...)` tokenizes as a function token, which is <general-enclosed>.
-  if (NOT_THEN_SPACE_RE.test(s)) {
-    const inner = evalInParens(s.slice(4).trim());
+  if (startsWithBoolKeyword(s, 'not')) {
+    const inner = evalInParens(s.slice(3).trim());
     return inner === null ? null : !inner;
   }
 
-  // Split top-level `and` / `or` chains (keywords at paren depth 0 with
-  // whitespace on both sides; quoted values only occur inside parens so
-  // depth gating protects them).
-  const terms: string[] = [];
-  const ops: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c === 0x28 /* ( */) depth++;
-    else if (c === 0x29 /* ) */) {
-      depth--;
-      if (depth < 0) return null;
-    } else if (depth === 0 && (c === 0x61 || c === 0x41 || c === 0x6f || c === 0x4f)) {
-      const prevCode = i > 0 ? s.charCodeAt(i - 1) : -1;
-      const boundary = prevCode === 0x20 || prevCode === 0x09 || prevCode === 0x29;
-      if (!boundary) continue;
-      const m = AND_OR_RE.exec(s.slice(i));
-      if (m !== null) {
-        terms.push(s.slice(start, i));
-        ops.push(m[1].toLowerCase());
-        i += m[1].length;
-        start = i + 1;
-      }
-    }
-  }
-  if (depth !== 0) return null;
-  terms.push(s.slice(start));
+  const split = splitTopLevelKeyword(s);
+  if (split === null) return null;
+  if (split.op === null) return evalInParens(s);
 
-  if (ops.length === 0) return evalInParens(s);
-
-  // The grammar allows homogeneous chains only; mixing `and` with `or`
-  // requires explicit parentheses and is otherwise invalid.
-  const op = ops[0];
-  for (let i = 1; i < ops.length; i++) {
-    if (ops[i] !== op) return null;
-  }
-  let acc = op === 'and';
-  for (let i = 0; i < terms.length; i++) {
-    const r = evalInParens(terms[i].trim());
+  let acc = split.op === 'and';
+  for (let i = 0; i < split.terms.length; i++) {
+    const r = evalInParens(split.terms[i]);
     if (r === null) return null;
-    acc = op === 'and' ? acc && r : acc || r;
+    acc = split.op === 'and' ? acc && r : acc || r;
   }
   return acc;
 }
@@ -264,11 +235,17 @@ function evalInParens(input: string): Tri {
 
   if (s.charCodeAt(0) === 0x28 /* ( */) {
     // The group must span the whole term.
-    if (findMatchingClose(s, 0) !== s.length - 1) return null;
+    if (findMatchingParen(s, 0) !== s.length - 1) return null;
     const inner = s.slice(1, -1).trim();
+    const innerSplit = splitTopLevelKeyword(inner);
     // Nested condition forms recurse; everything else is a declaration
     // or <general-enclosed>.
-    if (NOT_THEN_SPACE_RE.test(inner) || inner.charCodeAt(0) === 0x28 || hasTopLevelAndOr(inner)) {
+    if (
+      startsWithBoolKeyword(inner, 'not') ||
+      inner.charCodeAt(0) === 0x28 ||
+      innerSplit === null ||
+      innerSplit.op !== null
+    ) {
       return evalCondition(inner);
     }
     const colon = inner.indexOf(':');
@@ -291,46 +268,57 @@ function evalInParens(input: string): Tri {
     return false;
   }
 
-  // `ident(...)` spanning the whole term (selector(), font-tech(),
-  // future syntax) is <general-enclosed>: false.
   const open = s.indexOf('(');
   if (
     open > 0 &&
     PROP_NAME_RE.test(s.slice(0, open)) &&
-    findMatchingClose(s, open) === s.length - 1
+    findMatchingParen(s, open) === s.length - 1
   ) {
+    if (s.slice(0, open).toLowerCase() === 'selector') {
+      return selectorSupported(s.slice(open + 1, -1).trim());
+    }
     return false;
   }
   return null;
 }
 
-function hasTopLevelAndOr(s: string): boolean {
-  let depth = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c === 0x28) depth++;
-    else if (c === 0x29) depth--;
-    else if (depth === 0 && (c === 0x61 || c === 0x41 || c === 0x6f || c === 0x4f)) {
-      const prevCode = i > 0 ? s.charCodeAt(i - 1) : -1;
-      const boundary = prevCode === 0x20 || prevCode === 0x09 || prevCode === 0x29;
-      if (boundary && AND_OR_RE.test(s.slice(i))) return true;
+function selectorSupported(sel: string): boolean {
+  if (sel.length === 0) return false;
+  const c0 = sel.charCodeAt(0);
+  const normalized = c0 === 0x3a || c0 === 0x5b ? `&${sel}` : sel;
+  const cls = classifyRuleNow([normalized]);
+  if (cls.kind === 'list') {
+    for (let i = 0; i < cls.members.length; i++) {
+      if (cls.members[i].kind === 'unsupported') return false;
     }
+    return cls.members.length > 0;
   }
-  return false;
+  return cls.kind !== 'unsupported';
 }
 
-function findMatchingClose(s: string, openIndex: number): number {
-  let depth = 0;
-  for (let i = openIndex; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c === 0x28) depth++;
-    else if (c === 0x29) {
-      depth--;
-      if (depth === 0) return i;
-    }
-  }
-  return -1;
-}
+/** Dual-emitted and engine-lifted keys handled by the native compiler rather than raw RN style props. */
+const ENGINE_SUPPORTED_KEYS = new Set([
+  'anchorName',
+  'animationName',
+  'backgroundBlendMode',
+  'backgroundImage',
+  'backgroundPosition',
+  'backgroundRepeat',
+  'backgroundSize',
+  'colorScheme',
+  'containerName',
+  'containerType',
+  'fieldSizing',
+  'positionAnchor',
+  'scrollTimelineName',
+  'transition',
+  'transitionBehavior',
+  'transitionDelay',
+  'transitionDuration',
+  'transitionProperty',
+  'transitionTimingFunction',
+  'viewTimelineName',
+]);
 
 function declarationSupported(prop: string, value: string): boolean {
   const partial = runWithWarningsSuppressed(() => transformDecl(prop, value));
@@ -339,6 +327,7 @@ function declarationSupported(prop: string, value: string): boolean {
     emitted = true;
     if (
       !RN_STYLE_ATTRIBUTES.has(key) &&
+      !ENGINE_SUPPORTED_KEYS.has(key) &&
       SPECIAL_CASE_PROPS[key] === undefined &&
       !key.startsWith('__sc') &&
       !key.startsWith('--')
