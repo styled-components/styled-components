@@ -1,56 +1,54 @@
 import React from 'react';
 import type { ConditionalAttr, ConditionalStyle, NthSpec } from '../models/compileNative';
 import { applyVarDeferred } from '../models/compileNative';
-import type { NthOfBranch } from '../parser/ast';
+import type { AncestorHop, HasInner, HasStep, NthOfBranch, PseudoTerm } from '../parser/ast';
 import type { Dict } from '../types';
 import { EMPTY_ARRAY, EMPTY_OBJECT } from '../utils/empties';
 import type { ContainerContextValue } from './NativeStyleContext';
 import type { ParentContextValue, SiblingInfo } from './ParentContext';
-import { matchMedia, type MediaQueryEnv } from './responsive';
+import { PSEUDO_BIT } from './pseudoBits';
+import { PRESSABLE_TARGET } from './publishCascade';
+import { getRN, type ExtendedMediaQueryEnv, matchMedia, type MediaQueryEnv } from './responsive';
 import { matchSupports } from './supports';
 import { applyResolvers, type ResolveEnv } from './transform/polyfills/resolvers';
 
-// Mutable scratch env reused across container-query evaluations.
-// matchMedia reads only `width`/`height` for container queries; the
-// other fields are fixed defaults that never matter to the parser. We
-// rewrite width/height in place rather than allocating a fresh object
-// per condition per render.
-const CONTAINER_ENV: MediaQueryEnv = {
-  width: 0,
-  height: 0,
+const CONTAINER_ENV: ExtendedMediaQueryEnv = {
   colorScheme: undefined,
-  reduceMotion: false,
+  customProperties: null,
   fontScale: 1,
+  hasContainerSize: true,
+  height: 0,
   pixelRatio: 1,
+  reduceMotion: false,
+  width: 0,
 };
 
 /** Whether a media, supports or container entry's environmental condition holds right now. */
 export function conditionMatches(
   entry: ConditionalStyle,
   env: MediaQueryEnv,
-  containerCtx: Pick<ContainerContextValue, 'named' | 'nearest'>
+  containerCtx: Pick<ContainerContextValue, 'named' | 'nearest'>,
+  customProperties?: ReadonlyMap<string, string> | null
 ): boolean {
   if (entry.type === 'media') {
     return matchMedia(entry.condition, env);
   }
   if (entry.type === 'supports') {
-    // Feature queries have their own grammar (declarations, not media
-    // features); routing them through the media matcher silently
-    // mismatches every condition.
     return matchSupports(entry.condition);
   }
   if (entry.type === 'container') {
-    // CSS spec: anonymous `@container (…)` matches the nearest
-    // container ancestor; named queries match the most-recent
-    // container with that name. Fall back to `nearest` when no name
-    // was written so users get sensible defaults without having to
-    // declare `container-name`.
     const name = entry.containerName;
     const container = name ? containerCtx.named[name] : containerCtx.nearest;
-    if (!container) return false;
-    CONTAINER_ENV.width = container.width;
-    CONTAINER_ENV.height = container.height;
-    return matchMedia(entry.condition, CONTAINER_ENV);
+    if (name && !container) return false;
+    const hasStyle = entry.condition.toLowerCase().indexOf('style(') !== -1;
+    if (!container && !hasStyle) return false;
+    CONTAINER_ENV.width = container ? container.width : 0;
+    CONTAINER_ENV.height = container ? container.height : 0;
+    CONTAINER_ENV.hasContainerSize = container !== null && container !== undefined;
+    CONTAINER_ENV.customProperties = customProperties ?? null;
+    const matched = matchMedia(entry.condition, CONTAINER_ENV);
+    CONTAINER_ENV.customProperties = null;
+    return matched;
   }
   return false;
 }
@@ -130,6 +128,7 @@ export function matchConditionals(
       continue;
     }
     if (entry.type === 'nthChild') {
+      if (entry.attrs && !attrMatches(entry, props)) continue;
       const matches = nthChildMatches(entry, parentCtx);
       if (entry.negate ? !matches : matches) pushMatched(out, entry, resolveEnv);
       continue;
@@ -141,11 +140,46 @@ export function matchConditionals(
     }
     // media / container / supports;optionally gated on attrs too
     // when the at-rule body contained a nested attribute selector.
-    if (!conditionMatches(entry, env, containerCtx)) continue;
+    if (!conditionMatches(entry, env, containerCtx, resolveEnv.customProperties)) continue;
     if (entry.attrs && !attrMatches(entry, props)) continue;
     pushMatched(out, entry, resolveEnv);
   }
   return out;
+}
+
+function matchAncestorChain(
+  ancestors: ReadonlyArray<string>,
+  parentId: string | null,
+  chain: ReadonlyArray<AncestorHop>,
+  stepIdx: number,
+  maxPos: number
+): boolean {
+  const step = chain[stepIdx];
+  const totalLen = parentId === null ? ancestors.length : ancestors.length + 1;
+  const isLast = stepIdx === chain.length - 1;
+  const nextCombinator = step.combinator;
+
+  const idAt = (pos: number): string => {
+    if (parentId !== null && pos === ancestors.length) return parentId;
+    return ancestors[pos];
+  };
+
+  if (nextCombinator === 'child') {
+    const pos = isLast ? totalLen - 1 : maxPos;
+    if (pos < 0 || pos >= totalLen) return false;
+    if (idAt(pos) !== step.id) return false;
+    if (stepIdx === 0) return true;
+    return matchAncestorChain(ancestors, parentId, chain, stepIdx - 1, pos - 1);
+  }
+
+  // Descendant: search backwards from maxPos down to 0.
+  const start = isLast ? totalLen - 1 : maxPos;
+  for (let pos = start; pos >= 0; pos--) {
+    if (idAt(pos) !== step.id) continue;
+    if (stepIdx === 0) return true;
+    if (matchAncestorChain(ancestors, parentId, chain, stepIdx - 1, pos - 1)) return true;
+  }
+  return false;
 }
 
 /**
@@ -154,6 +188,16 @@ export function matchConditionals(
  * components publish ParentContext: the nearest styled ancestor is the "parent".
  */
 export function combinatorMatches(entry: ConditionalStyle, parentCtx: ParentContextValue): boolean {
+  const chain = entry.ancestorChain;
+  if (chain !== undefined && chain.length > 0) {
+    return matchAncestorChain(
+      parentCtx.ancestors,
+      parentCtx.parentId,
+      chain,
+      chain.length - 1,
+      parentCtx.ancestors.length
+    );
+  }
   const ancestorId = entry.condition;
   if (entry.combinator === 'child') return parentCtx.parentId === ancestorId;
   if (entry.combinator === 'adjacent-sibling') return parentCtx.prevSiblingId === ancestorId;
@@ -174,14 +218,310 @@ export function combinatorMatches(entry: ConditionalStyle, parentCtx: ParentCont
   return false;
 }
 
+/** True when `children` has no valid React elements and no non-empty text/number nodes. */
+export function isChildrenEmpty(children: React.ReactNode): boolean {
+  if (children === null || children === undefined || typeof children === 'boolean') return true;
+  if (typeof children === 'string') return children.length === 0;
+  if (typeof children === 'number') return false;
+  if (Array.isArray(children)) {
+    for (let i = 0; i < children.length; i++) {
+      if (!isChildrenEmpty(children[i])) return false;
+    }
+    return true;
+  }
+  if (React.isValidElement(children)) {
+    if (children.type === React.Fragment) {
+      return isChildrenEmpty((children.props as { children?: React.ReactNode }).children);
+    }
+    return false;
+  }
+  return false;
+}
+
+function getAccessibilityChecked(props: Dict<unknown>): unknown {
+  const accessibility = props.accessibilityState;
+  return typeof accessibility === 'object' && accessibility !== null && 'checked' in accessibility
+    ? (accessibility as { checked?: unknown }).checked
+    : undefined;
+}
+
+/** Compute `:checked`, `:unchecked`, and `:indeterminate` bits for `host` and `props`. */
+export function checkableStateBits(host: string | undefined, props: Dict<unknown>): number {
+  const ariaChecked = props['aria-checked'];
+  const a11yChecked = getAccessibilityChecked(props);
+  if (ariaChecked === 'mixed' || a11yChecked === 'mixed') {
+    return PSEUDO_BIT.indeterminate;
+  }
+  if (ariaChecked === true || a11yChecked === true || (host === 'Switch' && props.value === true)) {
+    return PSEUDO_BIT.checked;
+  }
+  if (host === 'Switch' || ariaChecked === false || a11yChecked === false) {
+    return PSEUDO_BIT.unchecked;
+  }
+  return 0;
+}
+
+const UNIVERSAL_EXTENDED =
+  PSEUDO_BIT.empty |
+  PSEUDO_BIT.dirLtr |
+  PSEUDO_BIT.dirRtl |
+  PSEUDO_BIT.checked |
+  PSEUDO_BIT.unchecked |
+  PSEUDO_BIT.indeterminate |
+  PSEUDO_BIT.focusWithin |
+  PSEUDO_BIT.root |
+  PSEUDO_BIT.snapped |
+  PSEUDO_BIT.snappedX |
+  PSEUDO_BIT.snappedY;
+
+const ENABLED_READ_ONLY = PSEUDO_BIT.enabled | PSEUDO_BIT.readOnly | UNIVERSAL_EXTENDED;
+const DISABLEABLE = ENABLED_READ_ONLY | PSEUDO_BIT.disabled;
+
 /**
- * `&:has(<simple>)` match against `props.children`. Only React-element descendants
+ * Per RN host component whose `style` prop rejects the function (state callback) form, the
+ * element-state pseudo-classes it can match (a mask of `PSEUDO_BIT`). Pressable is the one host that
+ * invokes a function style with interaction state; every other host silently drops a function style,
+ * taking the component's ENTIRE rule with it. Mirrors the alias list in native/index.ts; custom
+ * component targets are intentionally absent so wrappers that forward style to a Pressable keep the
+ * function form.
+ */
+const STATELESS_PSEUDOS = {
+  ActivityIndicator: ENABLED_READ_ONLY,
+  // Button renders its own View and Text, so the `style` it is given never reaches a host.
+  Button: 0,
+  FlatList: ENABLED_READ_ONLY,
+  Image: ENABLED_READ_ONLY,
+  ImageBackground: ENABLED_READ_ONLY,
+  InputAccessoryView: ENABLED_READ_ONLY,
+  KeyboardAvoidingView: ENABLED_READ_ONLY,
+  Modal: ENABLED_READ_ONLY,
+  RefreshControl: ENABLED_READ_ONLY,
+  SafeAreaView: ENABLED_READ_ONLY,
+  ScrollView: ENABLED_READ_ONLY,
+  SectionList: ENABLED_READ_ONLY,
+  StatusBar: ENABLED_READ_ONLY,
+  Switch: DISABLEABLE,
+  Text: DISABLEABLE,
+  TextInput: DISABLEABLE | PSEUDO_BIT.readWrite | PSEUDO_BIT.placeholderShown,
+  TouchableHighlight: DISABLEABLE,
+  // These two clone their one child and apply no `style`, so no state rule on them reaches a host.
+  TouchableNativeFeedback: 0,
+  TouchableOpacity: DISABLEABLE,
+  TouchableWithoutFeedback: 0,
+  View: ENABLED_READ_ONLY,
+  VirtualizedList: ENABLED_READ_ONLY,
+} as const satisfies Record<string, number>;
+
+/** `STATELESS_PSEUDOS` by host name; a name present here drops a function style. */
+export const STATELESS_PSEUDO_MASKS: ReadonlyMap<string, number> = new Map(
+  Object.entries(STATELESS_PSEUDOS)
+);
+
+/** `accessibilityState.disabled` of a props bag, or undefined. */
+function accessibilityStateDisabled(props: Dict<unknown>): unknown {
+  const accessibility = props.accessibilityState;
+  return typeof accessibility === 'object' && accessibility !== null && 'disabled' in accessibility
+    ? accessibility.disabled
+    : undefined;
+}
+
+export function textInputDisabled(props: Dict<unknown>): boolean {
+  return props.disabled === true || props['aria-disabled'] === true;
+}
+
+/**
+ * The element-state pseudo-classes the target matches from the props it receives
+ * (`PSEUDO_BIT` bits). `forwarded` is the forwarded-props bag, so what matches is what the
+ * element is given, and each built-in applies its own rule for "disabled".
+ */
+export function elementStates(host: string | undefined, forwarded: Dict<unknown>): number {
+  switch (host) {
+    case PRESSABLE_TARGET:
+      return forwarded.disabled === true ? PSEUDO_BIT.disabled : 0;
+    case 'Text':
+    case 'TouchableOpacity':
+      return (forwarded.disabled ??
+        forwarded['aria-disabled'] ??
+        accessibilityStateDisabled(forwarded)) === true
+        ? PSEUDO_BIT.disabled
+        : 0;
+    case 'TouchableHighlight':
+      return (forwarded.disabled ?? accessibilityStateDisabled(forwarded)) === true
+        ? PSEUDO_BIT.disabled
+        : 0;
+    case 'Switch': {
+      // RN reads the accessibility state on Android only.
+      const disabled =
+        getRN().Platform?.OS === 'android'
+          ? (forwarded.disabled ?? accessibilityStateDisabled(forwarded))
+          : forwarded.disabled;
+      return disabled === true ? PSEUDO_BIT.disabled : 0;
+    }
+    case 'TextInput': {
+      if (textInputDisabled(forwarded)) return PSEUDO_BIT.disabled;
+      const readWrite =
+        forwarded['aria-readonly'] !== true &&
+        (forwarded.readOnly !== undefined ? !forwarded.readOnly : forwarded.editable !== false);
+      return readWrite ? PSEUDO_BIT.readWrite : 0;
+    }
+  }
+  if (host !== undefined && STATELESS_PSEUDO_MASKS.has(host)) return 0;
+  // A custom component is read-write only when its props say so; `readOnly` beats `editable`, as on TextInput.
+  if (forwarded.disabled === true) return PSEUDO_BIT.disabled;
+  const readWrite =
+    forwarded.readOnly !== undefined ? forwarded.readOnly === false : forwarded.editable === true;
+  return readWrite ? PSEUDO_BIT.readWrite : 0;
+}
+
+let reactNativeExports: Dict<unknown> | null | undefined;
+function getReactNativeExports(): Dict<unknown> | null {
+  if (reactNativeExports !== undefined) return reactNativeExports;
+  let loaded: Dict<unknown> | null;
+  try {
+    loaded = require('react-native');
+  } catch {
+    loaded = null;
+  }
+  reactNativeExports = loaded;
+  return loaded;
+}
+
+const ANIMATED_WRAPPER_RE = /^Animated\(([^)]+)\)$/;
+
+/** True when a TextInput has a non-empty placeholder and no value or defaultValue. */
+export function isPlaceholderShown(host: string | undefined, props: Dict<unknown>): boolean {
+  if (host !== 'TextInput') return false;
+  const placeholder = props.placeholder;
+  if (typeof placeholder !== 'string' || placeholder.length === 0) return false;
+  const value = props.value;
+  if (value !== undefined && value !== null) {
+    return value === '';
+  }
+  const defaultValue = props.defaultValue;
+  if (typeof defaultValue === 'string' && defaultValue.length > 0) return false;
+  return true;
+}
+
+function elementHostName(el: React.ReactElement): string | undefined {
+  let type: unknown = el.type;
+  while (typeof type === 'function' || (typeof type === 'object' && type !== null)) {
+    const target = (type as { target?: unknown }).target;
+    if (target === undefined || target === type) break;
+    type = target;
+  }
+  if (typeof type === 'string') return type;
+  if (typeof type !== 'function' && (typeof type !== 'object' || type === null)) return undefined;
+  const t = type as { displayName?: string; name?: string };
+  const name = t.displayName || t.name;
+  if (name === undefined) return undefined;
+  const wrapped = ANIMATED_WRAPPER_RE.exec(name);
+  if (wrapped !== null) return wrapped[1];
+  if (name === PRESSABLE_TARGET || STATELESS_PSEUDO_MASKS.has(name)) {
+    return getReactNativeExports()?.[name] === type ? name : undefined;
+  }
+  return undefined;
+}
+
+function matchPseudoTermOnElement(el: React.ReactElement, term: PseudoTerm): boolean {
+  const props = el.props as Dict<unknown>;
+  const host = elementHostName(el);
+  let matched = false;
+  switch (term.pseudo) {
+    case 'checked':
+      matched = (checkableStateBits(host, props) & PSEUDO_BIT.checked) !== 0;
+      break;
+    case 'unchecked':
+      matched = (checkableStateBits(host, props) & PSEUDO_BIT.unchecked) !== 0;
+      break;
+    case 'indeterminate':
+      matched = (checkableStateBits(host, props) & PSEUDO_BIT.indeterminate) !== 0;
+      break;
+    case 'disabled':
+      matched = (elementStates(host, props) & PSEUDO_BIT.disabled) !== 0;
+      break;
+    case 'enabled':
+      matched = (elementStates(host, props) & PSEUDO_BIT.disabled) === 0;
+      break;
+    case 'empty':
+      matched = isChildrenEmpty(props.children as React.ReactNode);
+      break;
+    case 'placeholderShown':
+      matched = isPlaceholderShown(host, props);
+      break;
+    case 'readOnly':
+      matched = (elementStates(host, props) & PSEUDO_BIT.readWrite) === 0;
+      break;
+    case 'readWrite':
+      matched = (elementStates(host, props) & PSEUDO_BIT.readWrite) !== 0;
+      break;
+    default:
+      matched = false;
+      break;
+  }
+  return term.negate ? !matched : matched;
+}
+
+function matchesHasStep(el: React.ReactElement, step: HasStep): boolean {
+  if (step.id !== undefined) {
+    const type = el.type as { styledComponentId?: string } | string;
+    if (typeof type === 'string' || type.styledComponentId !== step.id) return false;
+  }
+  const props = el.props as Dict<unknown>;
+  if (step.attrs !== undefined) {
+    for (let i = 0; i < step.attrs.length; i++) {
+      const attr = step.attrs[i];
+      if (attrValueMatches(attr, props[attr.name]) === (attr.negate === true)) return false;
+    }
+  }
+  if (step.pseudos !== undefined) {
+    for (let i = 0; i < step.pseudos.length; i++) {
+      if (!matchPseudoTermOnElement(el, step.pseudos[i])) return false;
+    }
+  }
+  return true;
+}
+
+function walkHasChain(
+  children: React.ReactNode,
+  steps: ReadonlyArray<HasStep>,
+  stepIdx: number
+): boolean {
+  const step = steps[stepIdx];
+  const directOnly = step.combinator === 'child';
+  if (Array.isArray(children)) {
+    for (let i = 0; i < children.length; i++) {
+      if (walkHasChain(children[i], steps, stepIdx)) return true;
+    }
+    return false;
+  }
+  if (!React.isValidElement(children)) return false;
+  if (children.type === React.Fragment) {
+    return walkHasChain(
+      (children.props as { children?: React.ReactNode }).children,
+      steps,
+      stepIdx
+    );
+  }
+  const grand = (children.props as { children?: React.ReactNode }).children;
+  if (matchesHasStep(children, step)) {
+    if (stepIdx === steps.length - 1) return true;
+    if (grand !== undefined && grand !== null && walkHasChain(grand, steps, stepIdx + 1)) {
+      return true;
+    }
+  }
+  if (directOnly) return false;
+  return grand !== undefined && grand !== null && walkHasChain(grand, steps, stepIdx);
+}
+
+/**
+ * `&:has(<selector>)` match against `props.children`. Only React-element descendants
  * are inspected; descendants emitted inside a child's render body are invisible
  * because the walk reads pre-render children.
  */
 export function hasMatches(entry: ConditionalStyle, children: React.ReactNode): boolean {
   const inner = entry.hasInner;
   if (!inner) return false;
+  if (inner.kind === 'chain') return walkHasChain(children, inner.steps, 0);
   return walkForHas(children, inner);
 }
 
@@ -191,7 +531,7 @@ export function hasMatches(entry: ConditionalStyle, children: React.ReactNode): 
  */
 function walkForHas(
   children: React.ReactNode,
-  inner: { kind: 'component'; id: string } | { kind: 'attr'; attr: ConditionalAttr }
+  inner: Extract<HasInner, { kind: 'component' | 'attr' }>
 ): boolean {
   if (Array.isArray(children)) {
     for (let i = 0; i < children.length; i++) {
@@ -207,7 +547,7 @@ function walkForHas(
 
 function matchesHasInner(
   el: React.ReactElement,
-  inner: { kind: 'component'; id: string } | { kind: 'attr'; attr: ConditionalAttr }
+  inner: Extract<HasInner, { kind: 'component' | 'attr' }>
 ): boolean {
   if (inner.kind === 'component') {
     const type = el.type as { styledComponentId?: string } | string;

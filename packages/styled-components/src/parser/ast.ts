@@ -51,11 +51,23 @@ export interface TemplateValue {
 export type PseudoState =
   | 'hover'
   | 'focus'
+  | 'focusWithin'
   | 'pressed'
   | 'disabled'
   | 'enabled'
   | 'readOnly'
-  | 'readWrite';
+  | 'readWrite'
+  | 'empty'
+  | 'dirLtr'
+  | 'dirRtl'
+  | 'checked'
+  | 'unchecked'
+  | 'indeterminate'
+  | 'placeholderShown'
+  | 'root'
+  | 'snapped'
+  | 'snappedX'
+  | 'snappedY';
 
 /** One further pseudo-class of a compound such as `&:hover:not(:disabled)`; all terms must hold. */
 export interface PseudoTerm {
@@ -120,6 +132,26 @@ export type NthOfBranch =
   | { kind: 'component'; id: string }
   | { kind: 'attr'; attr: ConditionalAttr };
 
+/** One step in a compound or combinator `:has(...)` inner selector chain. */
+export interface HasStep {
+  attrs?: ConditionalAttr[];
+  combinator?: 'child' | 'descendant';
+  id?: string;
+  /** @internal */
+  pseudos?: PseudoTerm[];
+}
+
+export type HasInner =
+  | { kind: 'component'; id: string }
+  | { kind: 'attr'; attr: ConditionalAttr }
+  | { kind: 'chain'; steps: HasStep[] };
+
+/** One hop in a multi-hop ancestor combinator chain (`${A} ${B} &`, `${A} > ${B} > &`). */
+export interface AncestorHop {
+  combinator: 'descendant' | 'child';
+  id: string;
+}
+
 /**
  * A selector list judged member by member: `members[i]` classifies the i-th selector of the rule, so
  * an `unsupported` member is skipped without dropping the others.
@@ -161,6 +193,8 @@ export type NativeSelectorClass =
       combinator: 'descendant' | 'child' | 'adjacent-sibling' | 'general-sibling';
       /** @internal */
       ancestorId: string;
+      /** Ordered hops for multi-hop ancestor chains (`${A} ${B} &`, `${A} > ${B} > &`). */
+      chain?: AncestorHop[];
       /** Optional `:hover` / `:focus` / etc. carried on `&`. */
       pseudo?: PseudoState;
       negate?: boolean;
@@ -177,6 +211,8 @@ export type NativeSelectorClass =
       spec: NthSpec;
       /** The pseudo-class terms after `pseudo` (`&:first-child:hover:not(:disabled)`). */
       and?: PseudoTerm[];
+      /** Optional attribute gates (e.g. negated attrs in `&:first-child:hover:not([data-x])`). */
+      attrs?: ConditionalAttr[];
       /** Optional pseudo-state appended after the nth pseudo
        *  (`&:first-child:hover`). */
       pseudo?: PseudoState;
@@ -186,20 +222,18 @@ export type NativeSelectorClass =
     }
   | {
       /**
-       * `&:has(<simple>)`. The match fires when the styled component
+       * `&:has(<selector>)`. The match fires when the styled component
        * has a descendant in its own `children` subtree that satisfies
-       * the inner simple selector. Two inner forms are supported on
-       * native:
-       *  - `&:has(${Component})`: any descendant whose `type` is the
-       *    referenced styled component.
-       *  - `&:has([attr])` / `&:has([attr='value'])`: any descendant
-       *    whose props expose the named prop (with optional
-       *    string-equality value match).
+       * the inner selector.
        */
       kind: 'has';
-      inner: { kind: 'component'; id: string } | { kind: 'attr'; attr: ConditionalAttr };
+      inner: HasInner;
       pseudo?: PseudoState;
       negate?: boolean;
+    }
+  | {
+      kind: 'pseudoElement';
+      pseudoElement: 'before' | 'after' | 'placeholder' | 'selection';
     }
   | { kind: 'unsupported' };
 
@@ -209,9 +243,13 @@ export type NativeAtClass =
       containerName: string | undefined;
       condition: string;
     }
+  | { kind: 'custom-media'; name: string; query: string }
+  | { kind: 'else'; condition: string | null }
+  | { kind: 'layer'; name: string }
   | { kind: 'starting-style' }
   | { kind: 'keyframes' }
   | { kind: 'property' }
+  | { kind: 'when'; condition: string }
   | { kind: 'unsupported'; warn: 'web-only' | 'unknown' };
 
 /**

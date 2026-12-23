@@ -5,10 +5,13 @@
  * in isolation from the render pipeline. Integration behavior lives in
  * `src/native/test/modern-css.test.tsx`.
  */
+import { registerAllFeatures } from '../../native/features';
 import {
   getCssPropertyRegistration,
   resetCssPropertiesForTest,
 } from '../../native/propertyRegistry';
+
+registerAllFeatures();
 import { resetWarningsForTest } from '../../native/transform/dev';
 import { fillAst } from '../../parser/compile';
 import * as nativePlan from '../../parser/nativePlan';
@@ -278,14 +281,11 @@ describe('toNativeStyles', () => {
       expect(r.conditional).toEqual([]);
     });
 
-    it.each(['&:constructor', '&:READ-ONLY'])(
-      'drops %s with the complex-selector warning',
-      selector => {
-        const r = compile(`${selector} { color: red; }`);
-        expect(r.conditional).toEqual([]);
-        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('complex selectors'));
-      }
-    );
+    it.each(['&:constructor'])('drops %s with the complex-selector warning', selector => {
+      const r = compile(`${selector} { color: red; }`);
+      expect(r.conditional).toEqual([]);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('complex selectors'));
+    });
 
     // https://drafts.csswg.org/selectors-4/#enableddisabled (12.1.1)
     // "The :enabled pseudo-class represents user interface elements that are in an enabled state; such elements must have a corresponding disabled state."
@@ -428,7 +428,6 @@ describe('toNativeStyles', () => {
       '&:hover:not(.foo)',
       '&:hover:not(:disabled, :focus)',
       '&:hover:constructor',
-      '&:hover:READ-ONLY',
       '&:hover:is(:disabled)',
     ])('drops %s with the complex-selector warning', selector => {
       const r = compile(`${selector} { opacity: 0.5; }`);
@@ -569,7 +568,6 @@ describe('toNativeStyles', () => {
       '&[x]:hover::enabled',
       '&[x]:hover :enabled',
       '&[x]:hover:constructor',
-      '&[x]:hover:READ-ONLY',
       '&:first-child:hover:unknown',
       '&:first-child:hover:not(.foo)',
       '&:first-child:hover :enabled',
@@ -1151,16 +1149,14 @@ describe('toNativeStyles', () => {
       ['@starting-style alone', '@starting-style { font-size: 20px; }'],
       ['a font-size transition alone', 'transition: font-size 1s;'],
       ['a custom property named like the key', '--font-size: 20px;'],
-      ['var() on an unrelated property', 'color: var(--x);'],
-      ['no declarations', 'color: red;'],
+      ['var() on an unrelated property', 'background-color: var(--x);'],
+      ['no declarations', 'background-color: red;'],
     ])('publishesCascade is false for %s', (_name, css) => {
       expect(compile(css).publishesCascade).toBe(false);
     });
   });
 
   describe('a special-case declaration inside a conditional rule', () => {
-    const SOURCE = 'line-clamp / text-wrap: nowrap';
-
     test.each([
       ['&:active { line-clamp: 2; }', ':active'],
       ['&:not(:read-only) { line-clamp: 2; }', ':not(:read-only)'],
@@ -1196,18 +1192,13 @@ describe('toNativeStyles', () => {
       ['.sc-abc > &:active { line-clamp: 2; }', '.sc-abc > &:active'],
       ['.sc-abc + & { line-clamp: 2; }', '.sc-abc + &'],
       ['.sc-abc ~ & { line-clamp: 2; }', '.sc-abc ~ &'],
-    ])('names %s as `%s` in the warning and drops the declaration', (css, described) => {
+    ])('lifts %s into conditional specialCases without warning', css => {
       const compiled = compile(css);
       expect(compiled.conditional.filter(entry => 'numberOfLines' in entry.styles)).toEqual([]);
-      expect(warnSpy.mock.calls.map(call => String(call[0]))).toEqual([
-        '[sc] `' +
-          SOURCE +
-          '` is not supported inside `' +
-          described +
-          '` on React Native. Move `' +
-          SOURCE +
-          '` to the top level of your styled component.',
-      ]);
+      expect(compiled.conditional.some(entry => entry.specialCases?.numberOfLines === 2)).toBe(
+        true
+      );
+      expect(warnSpy).not.toHaveBeenCalled();
     });
   });
 
@@ -1329,5 +1320,92 @@ describe('compiling a filled AST', () => {
     ]);
     expect(classifyRuleNow).toHaveBeenCalledTimes(1);
     expect(classifyAtRuleNow).toHaveBeenCalledTimes(1);
+  });
+
+  it('orders @layer conditional rules once without duplicate entries', () => {
+    const r = compile(`
+      @layer base, theme;
+      @layer theme {
+        &:hover { color: green; }
+      }
+      @layer base {
+        &:hover { color: red; }
+      }
+    `);
+    expect(r.conditional).toHaveLength(2);
+    expect(r.conditional[0].styles.color).toBe('red');
+    expect(r.conditional[1].styles.color).toBe('green');
+  });
+
+  it('lifts specialCases onto every bucket emitted by selector lists and :is()', () => {
+    const listCompiled = compile('&:hover, &:focus { -webkit-line-clamp: 2; }');
+    expect(listCompiled.conditional).toHaveLength(2);
+    expect(listCompiled.conditional[0].specialCases).toEqual({ numberOfLines: 2 });
+    expect(listCompiled.conditional[1].specialCases).toEqual({ numberOfLines: 2 });
+
+    const isCompiled = compile('&:is(:hover, :focus) { -webkit-line-clamp: 3; }');
+    expect(isCompiled.conditional).toHaveLength(2);
+    expect(isCompiled.conditional[0].specialCases).toEqual({ numberOfLines: 3 });
+    expect(isCompiled.conditional[1].specialCases).toEqual({ numberOfLines: 3 });
+  });
+
+  it('classifies custom-media, when, and else via classifyAtRuleNow and caches them', () => {
+    expect(nativePlan.classifyAtRuleNow('custom-media', '--narrow (max-width: 600px)')).toEqual({
+      kind: 'custom-media',
+      name: '--narrow',
+      query: '(max-width: 600px)',
+    });
+    expect(nativePlan.classifyAtRuleNow('when', 'media((min-width: 600px))')).toEqual({
+      condition: 'media((min-width: 600px))',
+      kind: 'when',
+    });
+    expect(nativePlan.classifyAtRuleNow('else', '')).toEqual({
+      condition: null,
+      kind: 'else',
+    });
+    expect(nativePlan.classifyAtRuleNow('else', 'supports((display: grid))')).toEqual({
+      condition: 'supports((display: grid))',
+      kind: 'else',
+    });
+
+    const spy = jest.spyOn(nativePlan, 'classifyAtRuleNow');
+    const render = makeTemplate([
+      'width: ',
+      '; @when media((min-width: 600px)) { opacity: 0.5; } @else { opacity: 1; }',
+    ]);
+    render(['10px']);
+    expect(spy).toHaveBeenCalledTimes(2);
+    render(['20px']);
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it('marks ::before/::after with resolvers as responsive output', () => {
+    const { hasResponsiveOutput } = require('../compileNative');
+    const beforeDyn = compile('&::before { content: "x"; color: light-dark(#000, #fff); }');
+    expect(beforeDyn.before?.resolvers).toBeDefined();
+    expect(hasResponsiveOutput(beforeDyn)).toBe(true);
+
+    const afterDyn = compile('&::after { content: "x"; color: light-dark(#000, #fff); }');
+    expect(afterDyn.after?.resolvers).toBeDefined();
+    expect(hasResponsiveOutput(afterDyn)).toBe(true);
+  });
+
+  it('scans whenChains in scanDeclaredKeys for publishesCascade', () => {
+    const r = compile('@when media((min-width: 1px)) { font-size: 20px; }');
+    expect(r.publishesCascade).toBe(true);
+  });
+
+  it('rewrites important position: fixed to absolute and drops conditional position: fixed with warning', () => {
+    const imp = compile('position: fixed !important;');
+    expect(imp.fixed).toBe(true);
+    expect(imp.important?.position).toBe('absolute');
+
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const cond = compile('@media (min-width: 1px) { position: fixed; top: 0; }');
+    expect(cond.fixed).toBeUndefined();
+    expect(cond.conditional[0].styles.position).toBeUndefined();
+    expect(cond.conditional[0].styles.top).toBe(0);
+    expect(warnSpy).toHaveBeenCalled();
+    warnSpy.mockRestore();
   });
 });

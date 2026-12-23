@@ -518,6 +518,87 @@ export function scrollTimelineShorthand(tokens: Token[]): Dict<unknown> | null {
   };
 }
 
+function isViewInsetToken(t: Token): boolean {
+  if (t.kind === TokenKind.Ident) return t.name === 'auto';
+  if (t.kind === TokenKind.Length || t.kind === TokenKind.Percent) return true;
+  if (t.kind === TokenKind.Number) return t.value === 0;
+  return false;
+}
+
+/**
+ * `view-timeline-name: [ none | <dashed-ident> ]#`. Emits the raw
+ * (case-sensitive) ident, or the string `'none'`.
+ */
+export function viewTimelineNameLonghand(tokens: Token[]): Dict<unknown> | null {
+  return listLonghand(tokens, 'viewTimelineName', t => {
+    if (t.kind !== TokenKind.Ident) return null;
+    if (t.name === 'none') return 'none';
+    return isDashedIdent(t) ? t.raw : null;
+  });
+}
+
+export function viewTimelineAxisLonghand(tokens: Token[]): Dict<unknown> | null {
+  return listLonghand(tokens, 'viewTimelineAxis', t =>
+    t.kind === TokenKind.Ident && TIMELINE_AXES.has(t.name) ? t.name : null
+  );
+}
+
+/** `view-timeline-inset: [ [ auto | <length-percentage> ]{1,2} ]#` */
+export function viewTimelineInsetLonghand(tokens: Token[]): Dict<unknown> | null {
+  const groups = splitTopLevelCommas(tokens);
+  if (groups.length === 0) return null;
+  const out: string[] = [];
+  for (let i = 0; i < groups.length; i++) {
+    const g = groups[i];
+    if (g.length < 1 || g.length > 2) return null;
+    if (!isViewInsetToken(g[0])) return null;
+    if (g.length === 2 && !isViewInsetToken(g[1])) return null;
+    out.push(g.length === 2 ? `${g[0].raw} ${g[1].raw}` : g[0].raw);
+  }
+  return { viewTimelineInset: out.length === 1 ? out[0] : out };
+}
+
+/** `view-timeline: [ <'view-timeline-name'> [ <'view-timeline-axis'> || <'view-timeline-inset'> ]? ]#` */
+export function viewTimelineShorthand(tokens: Token[]): Dict<unknown> | null {
+  const groups = splitTopLevelCommas(tokens);
+  if (groups.length === 0) return null;
+  const names: string[] = [];
+  const axes: string[] = [];
+  const insets: string[] = [];
+  for (let i = 0; i < groups.length; i++) {
+    const g = groups[i];
+    if (g.length < 1 || g.length > 4) return null;
+    const nameTok = g[0];
+    if (nameTok.kind !== TokenKind.Ident) return null;
+    if (nameTok.name === 'none') names.push('none');
+    else if (isDashedIdent(nameTok)) names.push(nameTok.raw);
+    else return null;
+
+    let axis: string | null = null;
+    const insetParts: string[] = [];
+    for (let j = 1; j < g.length; j++) {
+      const tok = g[j];
+      if (tok.kind === TokenKind.Ident && TIMELINE_AXES.has(tok.name)) {
+        if (axis !== null) return null;
+        axis = tok.name;
+      } else if (isViewInsetToken(tok)) {
+        if (insetParts.length >= 2) return null;
+        insetParts.push(tok.raw);
+      } else {
+        return null;
+      }
+    }
+    axes.push(axis ?? 'block');
+    insets.push(insetParts.length > 0 ? insetParts.join(' ') : 'auto');
+  }
+  const single = names.length === 1;
+  return {
+    viewTimelineAxis: single ? axes[0] : axes,
+    viewTimelineInset: single ? insets[0] : insets,
+    viewTimelineName: single ? names[0] : names,
+  };
+}
+
 /**
  * Parse a comma list of range boundaries for the `animation-range-start`
  * / `-end` longhands. Each comma group must be exactly one boundary

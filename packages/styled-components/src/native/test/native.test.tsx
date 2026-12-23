@@ -2395,7 +2395,7 @@ describe('native', () => {
       resetWarningsForTest();
       const Child = styled.Text`
         width: mod(7, 3px);
-        height: abs(1em);
+        height: sin(1em);
         margin-top: 4px;
       `;
       const style = renderStyle(Child);
@@ -2406,7 +2406,7 @@ describe('native', () => {
       });
       expect(warnSpy.mock.calls.map(call => String(call[0]).split('\n')[0])).toEqual([
         '[sc] the value "mod(7, 3px)" for "width" is a math function React Native cannot resolve, so the declaration was ignored. Give every operand the same type, and put font-relative or viewport operands in calc(), min(), max() or clamp().',
-        '[sc] the value "abs(1em)" for "height" is a math function React Native cannot resolve, so the declaration was ignored. Give every operand the same type, and put font-relative or viewport operands in calc(), min(), max() or clamp().',
+        '[sc] the value "sin(1em)" for "height" is a math function React Native cannot resolve, so the declaration was ignored. Give every operand the same type, and put font-relative or viewport operands in calc(), min(), max() or clamp().',
       ]);
     });
   });
@@ -2803,7 +2803,7 @@ describe('native', () => {
       }
     });
 
-    it('warns at compile time when line-clamp is nested inside @media', () => {
+    it('lifts line-clamp when nested inside a matching @media block', () => {
       const warnSpy2 = jest.spyOn(console, 'warn').mockImplementation(() => {});
       try {
         const Comp = styled.Text`
@@ -2814,13 +2814,8 @@ describe('native', () => {
         `;
         const tree = TestRenderer.create(<Comp>x</Comp>);
         const text = tree.root.findByType(Text);
-        expect(text.props.numberOfLines).toBeUndefined();
-        const conditionalWarning = warnSpy2.mock.calls.find(
-          call => typeof call[0] === 'string' && call[0].includes('@media')
-        );
-        expect(conditionalWarning).toBeDefined();
-        expect(conditionalWarning![0]).toContain('line-clamp');
-        expect(conditionalWarning![0]).toContain('top level');
+        expect(text.props.numberOfLines).toBe(2);
+        expect(warnSpy2).not.toHaveBeenCalled();
       } finally {
         warnSpy2.mockRestore();
       }

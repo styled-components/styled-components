@@ -33,15 +33,22 @@ export const REST_STATE: Readonly<InteractionState> = Object.freeze({ pressed: f
  * allocates nothing.
  */
 interface CascadeSlot {
-  /** The object last built for `cascadeBase`; reused while its three values still equal the walk's. */
+  /** The object last built for `cascadeBase`; reused while its values still equal the walk's. */
   cascade: NativeCascadeValues | null;
   cascadeBase: NativeCascadeValues | null;
   /** The walk's result for each key, valid after {@link resolveCascadeKeys}. */
+  color: string | undefined;
   direction: NativeCascadeValues['direction'];
+  fontFamily: string | undefined;
   fontSize: number;
+  fontStyle: string | undefined;
+  fontWeight: string | number | undefined;
+  letterSpacing: number | undefined;
   lineHeight: number;
   /** Keys the walk has settled, as a bit mask. */
   seen: number;
+  textAlign: string | undefined;
+  textTransform: string | undefined;
   /** The context value last built over `valueContainer` and `valueCascade`. */
   value: NativeStyleContextValue | null;
   valueCascade: NativeCascadeValues | null;
@@ -56,16 +63,40 @@ export interface CascadeHolder {
 const FONT_SIZE = 1;
 const LINE_HEIGHT = 2;
 const DIRECTION = 4;
-const ALL_KEYS = FONT_SIZE | LINE_HEIGHT | DIRECTION;
+const COLOR = 8;
+const FONT_FAMILY = 16;
+const FONT_STYLE = 32;
+const FONT_WEIGHT = 64;
+const LETTER_SPACING = 128;
+const TEXT_ALIGN = 256;
+const TEXT_TRANSFORM = 512;
+const ALL_KEYS =
+  FONT_SIZE |
+  LINE_HEIGHT |
+  DIRECTION |
+  COLOR |
+  FONT_FAMILY |
+  FONT_STYLE |
+  FONT_WEIGHT |
+  LETTER_SPACING |
+  TEXT_ALIGN |
+  TEXT_TRANSFORM;
 
 function createCascadeSlot(): CascadeSlot {
   return {
     cascade: null,
     cascadeBase: null,
+    color: undefined,
     direction: 'ltr',
+    fontFamily: undefined,
     fontSize: 0,
+    fontStyle: undefined,
+    fontWeight: undefined,
+    letterSpacing: undefined,
     lineHeight: 0,
     seen: 0,
+    textAlign: undefined,
+    textTransform: undefined,
     value: null,
     valueCascade: null,
     valueContainer: null,
@@ -123,34 +154,135 @@ function walkLayers(style: unknown, slot: CascadeSlot, base: NativeCascadeValues
     }
   }
 
+  if ((slot.seen & COLOR) === 0 && 'color' in style) {
+    const value = style.color;
+    if (typeof value === 'string') {
+      slot.color = value;
+      slot.seen |= COLOR;
+    } else if (value == null) {
+      slot.color = base.color;
+      slot.seen |= COLOR;
+    }
+  }
+
+  if ((slot.seen & FONT_FAMILY) === 0 && 'fontFamily' in style) {
+    const value = style.fontFamily;
+    if (typeof value === 'string') {
+      slot.fontFamily = value;
+      slot.seen |= FONT_FAMILY;
+    } else if (value == null) {
+      slot.fontFamily = base.fontFamily;
+      slot.seen |= FONT_FAMILY;
+    }
+  }
+
+  if ((slot.seen & FONT_STYLE) === 0 && 'fontStyle' in style) {
+    const value = style.fontStyle;
+    if (typeof value === 'string') {
+      slot.fontStyle = value;
+      slot.seen |= FONT_STYLE;
+    } else if (value == null) {
+      slot.fontStyle = base.fontStyle;
+      slot.seen |= FONT_STYLE;
+    }
+  }
+
+  if ((slot.seen & FONT_WEIGHT) === 0 && 'fontWeight' in style) {
+    const value = style.fontWeight;
+    if (typeof value === 'string' || typeof value === 'number') {
+      slot.fontWeight = value;
+      slot.seen |= FONT_WEIGHT;
+    } else if (value == null) {
+      slot.fontWeight = base.fontWeight;
+      slot.seen |= FONT_WEIGHT;
+    }
+  }
+
+  if ((slot.seen & LETTER_SPACING) === 0 && 'letterSpacing' in style) {
+    const value = style.letterSpacing;
+    if (typeof value === 'number') {
+      slot.letterSpacing = value;
+      slot.seen |= LETTER_SPACING;
+    } else if (value == null) {
+      slot.letterSpacing = base.letterSpacing;
+      slot.seen |= LETTER_SPACING;
+    }
+  }
+
+  if ((slot.seen & TEXT_ALIGN) === 0 && 'textAlign' in style) {
+    const value = style.textAlign;
+    if (typeof value === 'string') {
+      slot.textAlign = value;
+      slot.seen |= TEXT_ALIGN;
+    } else if (value == null) {
+      slot.textAlign = base.textAlign;
+      slot.seen |= TEXT_ALIGN;
+    }
+  }
+
+  if ((slot.seen & TEXT_TRANSFORM) === 0 && 'textTransform' in style) {
+    const value = style.textTransform;
+    if (typeof value === 'string') {
+      slot.textTransform = value;
+      slot.seen |= TEXT_TRANSFORM;
+    } else if (value == null) {
+      slot.textTransform = base.textTransform;
+      slot.seen |= TEXT_TRANSFORM;
+    }
+  }
+
   return slot.seen === ALL_KEYS;
 }
 
 /**
- * Walk `style` and leave the winning font size, line height and direction on
- * `slot`; a key no layer sets takes `base`'s value. The publish gate lives at
- * the call site (`cascadeWalkStyle`), which keeps this three-argument call monomorphic.
+ * Walk `style` and leave the winning inheritable cascade values on `slot`; a
+ * key no layer sets takes `base`'s value. The publish gate lives at the call
+ * site (`cascadeWalkStyle`), which keeps this three-argument call monomorphic.
  */
 function resolveCascadeKeys(slot: CascadeSlot, base: NativeCascadeValues, style: unknown): void {
   slot.seen = 0;
-  slot.fontSize = base.fontSize;
-  slot.lineHeight = base.lineHeight;
+  slot.color = base.color;
   slot.direction = base.direction;
+  slot.fontFamily = base.fontFamily;
+  slot.fontSize = base.fontSize;
+  slot.fontStyle = base.fontStyle;
+  slot.fontWeight = base.fontWeight;
+  slot.letterSpacing = base.letterSpacing;
+  slot.lineHeight = base.lineHeight;
+  slot.textAlign = base.textAlign;
+  slot.textTransform = base.textTransform;
   walkLayers(style, slot, base);
 }
 
 /**
  * The cascade to publish for the values {@link resolveCascadeKeys} left on `slot`:
- * `base` itself when all three equal its own, else an object identity-stable
- * for equal values (a caller passing a fresh `{ fontSize: 20 }` each render
- * keeps the same one). Custom properties and the grid entry carry over from `base`.
+ * `base` itself when all values equal its own, else an object identity-stable
+ * for equal values. Custom properties, colorScheme, and the grid entry carry over from `base`.
  */
 function cascadeWith(slot: CascadeSlot, base: NativeCascadeValues): NativeCascadeValues {
-  const { direction, fontSize, lineHeight } = slot;
+  const {
+    color,
+    direction,
+    fontFamily,
+    fontSize,
+    fontStyle,
+    fontWeight,
+    letterSpacing,
+    lineHeight,
+    textAlign,
+    textTransform,
+  } = slot;
   if (
     fontSize === base.fontSize &&
     lineHeight === base.lineHeight &&
-    direction === base.direction
+    direction === base.direction &&
+    color === base.color &&
+    fontFamily === base.fontFamily &&
+    fontStyle === base.fontStyle &&
+    fontWeight === base.fontWeight &&
+    letterSpacing === base.letterSpacing &&
+    textAlign === base.textAlign &&
+    textTransform === base.textTransform
   ) {
     return base;
   }
@@ -161,7 +293,14 @@ function cascadeWith(slot: CascadeSlot, base: NativeCascadeValues): NativeCascad
     slot.cascadeBase === base &&
     cached.fontSize === fontSize &&
     cached.lineHeight === lineHeight &&
-    cached.direction === direction
+    cached.direction === direction &&
+    cached.color === color &&
+    cached.fontFamily === fontFamily &&
+    cached.fontStyle === fontStyle &&
+    cached.fontWeight === fontWeight &&
+    cached.letterSpacing === letterSpacing &&
+    cached.textAlign === textAlign &&
+    cached.textTransform === textTransform
   ) {
     return cached;
   }
@@ -172,6 +311,14 @@ function cascadeWith(slot: CascadeSlot, base: NativeCascadeValues): NativeCascad
     rootFontSize: base.rootFontSize,
     direction,
   };
+  if (color !== undefined) next.color = color;
+  if (base.colorScheme !== undefined) next.colorScheme = base.colorScheme;
+  if (fontFamily !== undefined) next.fontFamily = fontFamily;
+  if (fontStyle !== undefined) next.fontStyle = fontStyle;
+  if (fontWeight !== undefined) next.fontWeight = fontWeight;
+  if (letterSpacing !== undefined) next.letterSpacing = letterSpacing;
+  if (textAlign !== undefined) next.textAlign = textAlign;
+  if (textTransform !== undefined) next.textTransform = textTransform;
   if (base.customProperties !== undefined) next.customProperties = base.customProperties;
   // Grid items size against the nearest grid container's entry; keep it through a rebuild.
   if (base.grid !== undefined) next.grid = base.grid;

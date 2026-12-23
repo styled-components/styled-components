@@ -1,11 +1,12 @@
 import {
+  AncestorHop,
   AttrSelector,
   ConditionalAttr,
+  HasInner,
   NativeAtClass,
   NativeRuleClass,
   NativeSelectorClass,
   NodeKind,
-  NthOfBranch,
   NthSpec,
   PseudoState,
   PseudoTerm,
@@ -16,12 +17,16 @@ import {
   StaticRuleNode,
 } from '../parser/ast';
 import { classifyAtRuleNow, classifyRuleNow } from '../parser/nativePlan';
+import { registerCustomMedia } from '../native/responsive';
 import { camelize } from '../native/camelize';
 import type { SiblingInfo } from '../native/ParentContext';
-import { PSEUDO_BIT, PSEUDO_TO_SELECTOR } from '../native/pseudoBits';
+import { PSEUDO_BIT } from '../native/pseudoBits';
 import { transformDecl } from '../native/transform';
 import { warnIfNativeCssVar, warnOnce } from '../native/transform/dev';
-import { getPrimaryPassthroughKey } from '../native/transform/passthrough';
+import {
+  getPrimaryPassthroughKey,
+  normalizeBackgroundPositionValue,
+} from '../native/transform/passthrough';
 import {
   buildResolver,
   indexOfUnquotedSubstring,
@@ -29,9 +34,33 @@ import {
   Resolver,
   substituteVars,
 } from '../native/transform/polyfills/resolvers';
+import {
+  BG_POS_X_SENTINEL,
+  BG_POS_Y_SENTINEL,
+  BG_REPEAT_X_SENTINEL,
+  BG_REPEAT_Y_SENTINEL,
+} from '../native/transform/handlers/background';
+import {
+  BOX_SHADOW_BLUR_SENTINEL,
+  BOX_SHADOW_COLOR_SENTINEL,
+  BOX_SHADOW_OFFSET_SENTINEL,
+  BOX_SHADOW_POSITION_SENTINEL,
+  BOX_SHADOW_SPREAD_SENTINEL,
+} from '../native/transform/handlers/border';
 import { BORDER_RADIUS_KEYS } from '../native/transform/handlers/spacing';
 import { CORNER_SQUARE_SENTINEL_KEY } from '../native/transform/polyfills/cornerShape';
-import { PERSPECTIVE_SENTINEL_KEY } from '../native/transform/polyfills/standaloneTransform';
+import type { GridTemplate } from '../native/transform/polyfills/grid';
+import type { ScrollEdges } from '../native/scrollTimeline';
+import {
+  OVERFLOW_X_SENTINEL_KEY,
+  OVERFLOW_Y_SENTINEL_KEY,
+} from '../native/transform/polyfills/overflowAxis';
+import {
+  PERSPECTIVE_SENTINEL_KEY,
+  ROTATE_SENTINEL_KEY,
+  SCALE_SENTINEL_KEY,
+  TRANSLATE_SENTINEL_KEY,
+} from '../native/transform/polyfills/standaloneTransform';
 import { registerCssProperty } from '../native/propertyRegistry';
 import { tokenize } from '../native/transform/tokenize';
 import { TokenKind } from '../native/transform/tokens';
@@ -125,12 +154,19 @@ interface ConditionalStyleFields {
    *  referenced component; `general-sibling` matches when any prior
    *  sibling is the referenced component. */
   combinator?: 'descendant' | 'child' | 'adjacent-sibling' | 'general-sibling';
+  /** Ordered hops for multi-hop ancestor combinators (`${A} ${B} &`, `${A} > ${B} > &`). */
+  ancestorChain?: AncestorHop[];
   /** For type 'nthChild': the (a, b, fromEnd, ofType) representation
    *  parsed from `:nth-child(an+b)` / `:nth-last-of-type(an+b)` etc. */
   nthSpec?: NthSpec;
-  /** For type 'has': inner simple selector that must match at least
+  /** For type 'has': inner selector that must match at least
    *  one descendant of the element at render time. */
-  hasInner?: { kind: 'component'; id: string } | { kind: 'attr'; attr: ConditionalAttr };
+  hasInner?: HasInner;
+  /**
+   * Element-level special-case props lifted from this conditional bucket's
+   * declarations so the render path applies them when the bucket matches.
+   */
+  specialCases?: Dict<unknown>;
   // biome-ignore lint/suspicious/noExplicitAny: public through the animation adapter contract (`AnimatedStyleInput`); `unknown` changes the emitted .d.ts
   styles: Dict<any>;
   /**
@@ -219,6 +255,34 @@ export interface CompiledKeyframes {
     /** Per-frame easing from `animation-timing-function` inside the keyframe block. */
     easing?: EasingDescriptor;
   }>;
+}
+
+/** One branch of a `@when` / `@else` conditional chain. */
+export interface WhenBranch {
+  /** Boolean condition string, or `null` for an unconditional `@else` fallback. */
+  condition: string | null;
+  important?: Dict<unknown>;
+  importantResolvers?: Array<[string, Resolver]>;
+  resolvers?: Array<[string, Resolver]>;
+  specialCases?: Dict<unknown>;
+  styles: Dict<unknown>;
+  varDeferred?: ReadonlyArray<readonly [string, string, boolean]>;
+}
+
+export type WhenChain = ReadonlyArray<WhenBranch>;
+
+/** Compiled `&::before` or `&::after` pseudo-element definition. */
+export interface PseudoContentSpec {
+  content: { kind: 'attr'; name: string } | { kind: 'text'; value: string };
+  resolvers?: Array<[string, Resolver]>;
+  styles: Dict<unknown>;
+}
+
+/** Named view timeline declared via `view-timeline*`. */
+export interface ViewTimelineDecl {
+  axis: TimelineAxis;
+  inset: string | null;
+  name: string;
 }
 
 export interface NativeStyles {
@@ -337,6 +401,20 @@ export interface NativeStyles {
    * ScrollView lifts the child's index onto `stickyHeaderIndices`.
    */
   sticky?: true;
+  /** Numeric `top` inset lifted alongside `position: sticky`. */
+  stickyTop?: number;
+  /** Set when the source declared `position: fixed`. */
+  fixed?: true;
+  /** Compiled `&::before` pseudo-element content and style. */
+  before?: PseudoContentSpec;
+  /** Compiled `&::after` pseudo-element content and style. */
+  after?: PseudoContentSpec;
+  /** Scrollport `scroll-padding` edges lifted from `__scScrollPadding`. */
+  scrollPadding?: ScrollEdges;
+  /** Snap target `scroll-margin` edges lifted from `__scScrollMargin`. */
+  scrollMargin?: ScrollEdges;
+  /** Named view timeline lifted from `view-timeline*`. */
+  viewTimeline?: ViewTimelineDecl;
   /**
    * Set when the source declared `scroll-snap-align` (and optionally
    * `scroll-snap-stop: always`). The render path registers the child's
@@ -351,19 +429,19 @@ export interface NativeStyles {
   /** `position-anchor`: implicit target for anchor() / anchor-size(). */
   positionAnchor?: string;
   /**
-   * Set when the source declared `display: grid` with a supported equal
-   * `1fr` track list. `columns` is the column count. The render path
-   * publishes a grid entry (column count + gutters + measured content
-   * width) to descendants so direct children can size themselves. The
-   * container itself renders as a wrapping flex row.
+   * Set when the source declared `display: grid` with a supported
+   * track list. `columns` is the column count. The render path
+   * publishes a grid entry to descendants so direct children can size themselves.
    */
-  gridInfo?: { columns: number };
+  gridInfo?: { columns: number; rows?: number[]; template?: GridTemplate };
   /**
-   * Set when the source declared `grid-column: span N` on a grid item.
-   * The render path reads the parent's published grid entry and applies
-   * the computed pixel width (or a percentage fallback before layout).
+   * Set when the source declared `grid-column: span N` (or `<start> / <end>`) on a grid item.
    */
   gridSpan?: number;
+  /** Explicit 1-based start column line (`grid-column-start`). */
+  gridColumnStart?: number;
+  /** Explicit 1-based end column line (`grid-column-end`). */
+  gridColumnEnd?: number;
   /**
    * `field-sizing`. Set when the source CSS declared
    * `field-sizing: content` on a styled component targeting
@@ -419,6 +497,14 @@ export interface NativeStyles {
   // biome-ignore lint/suspicious/noExplicitAny: public through the animation adapter contract (`AnimatedStyleInput`); `unknown` changes the emitted .d.ts
   important?: Dict<any>;
   importantResolvers?: Array<[string, Resolver]>;
+  /**
+   * Scoped `color-scheme` override extracted from `base`. `'light'` or `'dark'`
+   * forces that scheme for the element and its subtree; `null` resets to the OS
+   * scheme (`normal` / `light dark`). `undefined` inherits the parent's value.
+   */
+  colorScheme?: 'light' | 'dark' | null;
+  /** `@when` / `@else` conditional chains evaluated at render time. */
+  whenChains?: WhenChain[];
   /**
    * Declarations whose raw value contains a `var(--name)` reference,
    * deferred from `transformDecl` so the runtime can substitute against
@@ -533,10 +619,11 @@ export const SPECIAL_CASE_PROPS: Record<string, SpecialCaseMeta> = {
   // Android-only TextInput prop. iOS drops; rationale in
   // `native/transform/polyfills/caretColor.ts`.
   cursorColor: { validOn: ['TextInput'], source: 'caret-color' },
-  // iOS TextInput tint for the caret and the selection highlight. Emitted
-  // by the caret-color polyfill on iOS only so Android's selection stays
-  // untouched (Android uses `cursorColor` for the caret alone).
-  selectionColor: { validOn: ['TextInput'], source: 'caret-color' },
+  // iOS TextInput tint for the caret and the selection highlight. Also lifted
+  // from `&::selection` on TextInput / Text.
+  selectionColor: { validOn: ['TextInput', 'Text'], source: 'caret-color / ::selection' },
+  // TextInput placeholder text color, lifted from `&::placeholder` / `&::-webkit-input-placeholder`.
+  placeholderTextColor: { validOn: ['TextInput'], source: '::placeholder' },
   // `interactivity: inert`: RN has no `inert` prop, so the polyfill lifts
   // the six underlying surfaces individually. Priority over author props
   // is required: hit-testing must act as if `pointer-events` were `none`
@@ -573,6 +660,7 @@ export const SPECIAL_CASE_PROPS: Record<string, SpecialCaseMeta> = {
   // with user props winning), and the render path dev-warns when that
   // happens since the autosize behavior is voided.
   multiline: { validOn: ['TextInput'], source: 'field-sizing' },
+  secureTextEntry: { source: 'input-security', validOn: ['TextInput'] },
 };
 
 /**
@@ -587,7 +675,11 @@ export function hasResponsiveOutput(compiled: NativeStyles): boolean {
     compiled.resolvers !== undefined ||
     compiled.important !== undefined ||
     compiled.importantResolvers !== undefined ||
-    compiled.fieldSizing === 'content'
+    compiled.fieldSizing === 'content' ||
+    compiled.fixed === true ||
+    compiled.whenChains !== undefined ||
+    compiled.before?.resolvers !== undefined ||
+    compiled.after?.resolvers !== undefined
   );
 }
 
@@ -645,8 +737,37 @@ export function astToNativeStyles(ast: StaticRoot, styleSheet: StyleSheet): Nati
   const conditional: ConditionalStyle[] = [];
   const keyframes: CompiledKeyframes[] = [];
   const startingDecls: StaticDeclNode[] = [];
+  const whenChains: WhenBranch[][] = [];
+  const layerState: LayerState = {
+    after: null,
+    baseEntries: [],
+    before: null,
+    condEntries: [],
+    current: -1,
+    hasLayers: false,
+    lastWhenChain: null,
+    names: [],
+    order: [],
+    prefix: '',
+    pseudoSpecialCases: null,
+    seq: 0,
+  };
 
-  walkRoot(ast, baseDecls, conditional, keyframes, startingDecls);
+  walkRoot(ast, baseDecls, conditional, keyframes, startingDecls, whenChains, layerState);
+
+  if (layerState.hasLayers) {
+    const rank = buildLayerRank(layerState);
+    layerState.baseEntries.sort((a, b) => compareLayered(a, b, rank));
+    baseDecls.length = 0;
+    for (let i = 0; i < layerState.baseEntries.length; i++) {
+      baseDecls.push(layerState.baseEntries[i].item);
+    }
+    layerState.condEntries.sort((a, b) => compareLayered(a, b, rank));
+    conditional.length = 0;
+    for (let i = 0; i < layerState.condEntries.length; i++) {
+      conditional.push(layerState.condEntries[i].item);
+    }
+  }
 
   const {
     raw: baseRaw,
@@ -667,13 +788,22 @@ export function astToNativeStyles(ast: StaticRoot, styleSheet: StyleSheet): Nati
         customProperties: null as Map<string, string> | null,
         varDeferred: null as Array<[string, string, boolean]> | null,
       };
-  const specialCases = extractSpecialCases(resolvedBase);
+  const specialCasesBase = extractSpecialCases(resolvedBase);
+  const specialCases =
+    layerState.pseudoSpecialCases !== null
+      ? { ...(specialCasesBase ?? {}), ...layerState.pseudoSpecialCases }
+      : specialCasesBase;
+  const colorScheme = extractColorScheme(resolvedBase);
   const animations = extractAnimations(resolvedBase);
   const transitions = extractTransitions(resolvedBase);
   const containerInfo = extractContainerInfo(resolvedBase);
   const scrollTimeline = extractScrollTimeline(resolvedBase);
+  const viewTimeline = extractViewTimeline(resolvedBase);
+  const scrollPadding = extractScrollEdges(resolvedBase, '__scScrollPadding');
+  const scrollMargin = extractScrollEdges(resolvedBase, '__scScrollMargin');
   const grid = extractGrid(resolvedBase);
-  const sticky = extractSticky(resolvedBase);
+  const stickyInfo = extractSticky(resolvedBase);
+  const fixed = extractFixed(resolvedBase, important);
   const snapTarget = extractSnapTarget(resolvedBase);
   const anchorDecls = extractAnchorDecls(resolvedBase);
   const fieldSizing = extractFieldSizing(resolvedBase);
@@ -737,6 +867,8 @@ export function astToNativeStyles(ast: StaticRoot, styleSheet: StyleSheet): Nati
     publishesCascade: false,
   };
   if (specialCases !== null) out.specialCases = specialCases;
+  if (colorScheme !== undefined) out.colorScheme = colorScheme;
+  if (whenChains.length > 0) out.whenChains = whenChains;
   if (animations !== null) out.animations = animations;
   if (transitions !== null) out.transitions = transitions;
   if (baseValues !== undefined) out.baseValues = baseValues;
@@ -760,15 +892,24 @@ export function astToNativeStyles(ast: StaticRoot, styleSheet: StyleSheet): Nati
   if (varDeferred !== null && varDeferred.length > 0) out.varDeferred = varDeferred;
   if (containerInfo !== null) out.containerInfo = containerInfo;
   if (scrollTimeline !== null) out.scrollTimeline = scrollTimeline;
+  if (viewTimeline !== null) out.viewTimeline = viewTimeline;
+  if (scrollPadding !== null) out.scrollPadding = scrollPadding;
+  if (scrollMargin !== null) out.scrollMargin = scrollMargin;
   if (grid.gridInfo !== null) out.gridInfo = grid.gridInfo;
   if (grid.gridSpan !== null) out.gridSpan = grid.gridSpan;
-  if (sticky !== null) out.sticky = sticky;
+  if (grid.gridColumnStart !== null) out.gridColumnStart = grid.gridColumnStart;
+  if (grid.gridColumnEnd !== null) out.gridColumnEnd = grid.gridColumnEnd;
+  if (stickyInfo.sticky !== null) out.sticky = stickyInfo.sticky;
+  if (stickyInfo.stickyTop !== undefined) out.stickyTop = stickyInfo.stickyTop;
+  if (fixed) out.fixed = true;
+  if (layerState.before !== null) out.before = layerState.before;
+  if (layerState.after !== null) out.after = layerState.after;
   if (snapTarget !== null) out.snapTarget = snapTarget;
   if (anchorDecls.anchorName !== null) out.anchorName = anchorDecls.anchorName;
   if (anchorDecls.positionAnchor !== null) out.positionAnchor = anchorDecls.positionAnchor;
   if (fieldSizing !== null) out.fieldSizing = fieldSizing;
   const declared = scanDeclaredKeys(out, resolvedBase);
-  out.publishesCascade = (declared & KeyClass.Cascade) !== 0;
+  out.publishesCascade = (declared & KeyClass.Cascade) !== 0 || out.colorScheme !== undefined;
   if (declared & KeyClass.Blend) out.blendLayerSlot = true;
   if (declared & KeyClass.Dimension && !(declared & KeyClass.Flex)) out.scrollerFlexPin = true;
   return out;
@@ -790,14 +931,22 @@ const KeyClass = {
 const KEY_CLASSES = new Map<string, number>([
   ['backgroundBlendMode', KeyClass.Blend],
   ['blockSize', KeyClass.Dimension],
+  ['color', KeyClass.Cascade],
+  ['colorScheme', KeyClass.Cascade],
   ['direction', KeyClass.Cascade],
   ['flex', KeyClass.Flex],
   ['flexGrow', KeyClass.Flex],
   ['font', KeyClass.Cascade],
+  ['fontFamily', KeyClass.Cascade],
   ['fontSize', KeyClass.Cascade],
+  ['fontStyle', KeyClass.Cascade],
+  ['fontWeight', KeyClass.Cascade],
   ['height', KeyClass.Dimension],
   ['inlineSize', KeyClass.Dimension],
+  ['letterSpacing', KeyClass.Cascade],
   ['lineHeight', KeyClass.Cascade],
+  ['textAlign', KeyClass.Cascade],
+  ['textTransform', KeyClass.Cascade],
   ['width', KeyClass.Dimension],
 ]);
 
@@ -852,8 +1001,30 @@ function scanDeclaredKeys(out: NativeStyles, resolvedBase: Dict<unknown>): numbe
       listKeyClasses(bucket.importantResolvers, false) |
       listKeyClasses(bucket.varDeferred, true);
   }
+  if (out.whenChains !== undefined) {
+    for (let i = 0; i < out.whenChains.length; i++) {
+      const chain = out.whenChains[i];
+      for (let j = 0; j < chain.length; j++) {
+        const branch = chain[j];
+        bucketClasses |=
+          objectKeyClasses(branch.styles) |
+          objectKeyClasses(branch.important) |
+          listKeyClasses(branch.resolvers, false) |
+          listKeyClasses(branch.importantResolvers, false) |
+          listKeyClasses(branch.varDeferred, true);
+      }
+    }
+  }
   classes |= bucketClasses & (KeyClass.Cascade | KeyClass.Blend);
   return classes;
+}
+
+function extractColorScheme(base: Dict<unknown>): 'light' | 'dark' | null | undefined {
+  if (!('colorScheme' in base)) return undefined;
+  const val = base.colorScheme;
+  delete base.colorScheme;
+  if (val === 'light' || val === 'dark' || val === null) return val;
+  return undefined;
 }
 
 /**
@@ -927,10 +1098,75 @@ function extractAnchorDecls(base: Dict<unknown>): {
  * as relative when not stuck (RN's default), matching the spec's
  * "identical to relative, except..." framing. Mutates `base`.
  */
-function extractSticky(base: Dict<unknown>): true | null {
-  if (base.position !== 'sticky') return null;
+function extractSticky(base: Dict<unknown>): {
+  sticky: true | null;
+  stickyTop: number | undefined;
+} {
+  if (base.position !== 'sticky') return { sticky: null, stickyTop: undefined };
   delete base.position;
-  return true;
+  const stickyTop =
+    typeof base.top === 'number' && Number.isFinite(base.top) ? base.top : undefined;
+  return { sticky: true, stickyTop };
+}
+
+function extractFixed(base: Dict<unknown>, important: Dict<unknown> | null): boolean {
+  let fixed = false;
+  if (base.position === 'fixed') {
+    base.position = 'absolute';
+    fixed = true;
+  }
+  if (important !== null && important.position === 'fixed') {
+    important.position = 'absolute';
+    fixed = true;
+  }
+  return fixed;
+}
+
+function sanitizeConditionalFixed(layer: Dict<unknown> | null | undefined): void {
+  if (layer == null || layer.position !== 'fixed') return;
+  delete layer.position;
+  if (__DEV__) {
+    warnOnce(
+      'native-position-fixed-conditional',
+      '`position: fixed` inside a conditional rule is not supported on React Native and was ignored. Move `position: fixed` to the component base style or render a separate fixed component conditionally.'
+    );
+  }
+}
+
+function extractScrollEdges(
+  base: Dict<unknown>,
+  key: '__scScrollPadding' | '__scScrollMargin'
+): ScrollEdges | null {
+  const val = base[key];
+  if (val === undefined) return null;
+  delete base[key];
+  if (val === null || typeof val !== 'object') return null;
+  const o = val as Record<string, unknown>;
+  return {
+    bottom: typeof o.bottom === 'number' ? o.bottom : 0,
+    left: typeof o.left === 'number' ? o.left : 0,
+    right: typeof o.right === 'number' ? o.right : 0,
+    top: typeof o.top === 'number' ? o.top : 0,
+  };
+}
+
+function extractViewTimeline(base: Dict<unknown>): ViewTimelineDecl | null {
+  const name = base.viewTimelineName;
+  const axis = base.viewTimelineAxis;
+  const inset = base.viewTimelineInset;
+  if (name === undefined && axis === undefined && inset === undefined) return null;
+  delete base.viewTimelineName;
+  delete base.viewTimelineAxis;
+  delete base.viewTimelineInset;
+  const firstName = Array.isArray(name) ? name[0] : name;
+  const firstAxis = Array.isArray(axis) ? axis[0] : axis;
+  const firstInset = Array.isArray(inset) ? inset[0] : inset;
+  if (typeof firstName !== 'string' || firstName === 'none') return null;
+  return {
+    axis: typeof firstAxis === 'string' ? (firstAxis as TimelineAxis) : 'block',
+    inset: typeof firstInset === 'string' ? firstInset : null,
+    name: firstName,
+  };
 }
 
 /**
@@ -993,19 +1229,40 @@ function extractScrollTimeline(base: Dict<unknown>): { name: string; axis: Timel
  * always removed so RN's style validator never sees them.
  */
 function extractGrid(base: Dict<unknown>): {
-  gridInfo: { columns: number } | null;
+  gridColumnEnd: number | null;
+  gridColumnStart: number | null;
+  gridInfo: { columns: number; rows?: number[]; template?: GridTemplate } | null;
   gridSpan: number | null;
 } {
   const isContainer = base.__scGridContainer === true;
   const columns = base.__scGridColumns;
+  const template = base.__scGridTemplate as GridTemplate | undefined;
+  const rows = base.__scGridRows;
+  const colStart = base.__scGridColumnStart;
+  const colEnd = base.__scGridColumnEnd;
   const span = base.__scGridSpan;
   delete base.__scGridContainer;
   delete base.__scGridColumns;
+  delete base.__scGridTemplate;
+  delete base.__scGridRows;
+  delete base.__scGridColumnStart;
+  delete base.__scGridColumnEnd;
   delete base.__scGridSpan;
-  let gridInfo: { columns: number } | null = null;
+  let gridInfo: { columns: number; rows?: number[]; template?: GridTemplate } | null = null;
   if (isContainer) {
-    if (typeof columns === 'number' && columns >= 1) {
-      gridInfo = { columns };
+    const validCols = typeof columns === 'number' && columns >= 1 ? columns : null;
+    if (validCols !== null || template !== undefined) {
+      const derivedCols =
+        validCols !== null
+          ? validCols
+          : template !== undefined && template.kind === 'tracks'
+            ? template.tracks.length
+            : 0;
+      gridInfo = { columns: derivedCols };
+      if (template !== undefined) gridInfo.template = template;
+      if (Array.isArray(rows) && rows.every(r => typeof r === 'number')) {
+        gridInfo.rows = rows;
+      }
     } else if (__DEV__) {
       warnOnce(
         'native-grid-missing-template',
@@ -1014,7 +1271,9 @@ function extractGrid(base: Dict<unknown>): {
     }
   }
   const gridSpan = typeof span === 'number' && span >= 1 ? span : null;
-  return { gridInfo, gridSpan };
+  const gridColumnStart = typeof colStart === 'number' && colStart >= 1 ? colStart : null;
+  const gridColumnEnd = typeof colEnd === 'number' && colEnd >= 1 ? colEnd : null;
+  return { gridColumnEnd, gridColumnStart, gridInfo, gridSpan };
 }
 
 /**
@@ -1165,113 +1424,6 @@ function pickCycled(list: unknown[] | null, i: number, fallback: unknown): unkno
   return list[i % list.length];
 }
 
-function negated(selector: string, negate: boolean | undefined): string {
-  return negate === true ? ':not(' + selector + ')' : selector;
-}
-
-function describePseudo(pseudo: PseudoState, negate: boolean | undefined): string {
-  return negated(PSEUDO_TO_SELECTOR[pseudo], negate);
-}
-
-function describeAttr(a: ConditionalAttr): string {
-  const text =
-    a.value === undefined
-      ? `[${a.name}]`
-      : `[${a.name}${a.operator ?? '='}"${a.value}"${a.caseFlag === undefined ? '' : ' ' + a.caseFlag}]`;
-  return negated(text, a.negate);
-}
-
-function describeSimple(inner: NthOfBranch): string {
-  return inner.kind === 'component' ? '.' + inner.id : describeAttr(inner.attr);
-}
-
-const COMBINATOR_TEXT = {
-  'adjacent-sibling': ' + ',
-  child: ' > ',
-  descendant: ' ',
-  'general-sibling': ' ~ ',
-} as const satisfies Record<NonNullable<ConditionalStyle['combinator']>, string>;
-
-/** `:first-child`, `:nth-last-of-type(2n+1)`, `:nth-child(2n of [x])` and kin. */
-function describeNth(spec: NthSpec): string {
-  const kind = spec.ofType ? 'of-type' : 'child';
-  if (spec.onlyChild === true) return ':only-' + kind;
-  if (spec.a === 0 && spec.b === 1 && spec.of === undefined) {
-    return (spec.fromEnd ? ':last-' : ':first-') + kind;
-  }
-  let formula = spec.a === 0 ? '' : spec.a === 1 ? 'n' : spec.a === -1 ? '-n' : spec.a + 'n';
-  if (spec.b !== 0 || spec.a === 0) {
-    formula += spec.a !== 0 && spec.b > 0 ? '+' + spec.b : String(spec.b);
-  }
-  const of = spec.of === undefined ? '' : ' of ' + describeSimple(spec.of);
-  return ':nth-' + (spec.fromEnd ? 'last-' : '') + kind + '(' + formula + of + ')';
-}
-
-function describeAndTerms(and: PseudoTerm[] | undefined): string {
-  let out = '';
-  if (and !== undefined) {
-    for (let i = 0; i < and.length; i++) out += describePseudo(and[i].pseudo, and[i].negate);
-  }
-  return out;
-}
-
-/** The entry's condition as the author wrote it, for warnings. */
-function describeCondition(entry: ConditionalStyle): string {
-  if (entry.type === 'pseudo') {
-    return describePseudo(entry.condition, entry.negate) + describeAndTerms(entry.and);
-  }
-  const pseudoTerms =
-    entry.pseudo === undefined
-      ? ''
-      : describePseudo(entry.pseudo, entry.pseudoNegate) + describeAndTerms(entry.and);
-  const attrs = entry.attrs === undefined ? '' : entry.attrs.map(describeAttr).join('');
-  const selector = attrs + pseudoTerms;
-  if (entry.type === 'attr') return selector;
-  if (entry.type === 'nthChild' && entry.nthSpec !== undefined) {
-    return negated(describeNth(entry.nthSpec), entry.negate) + pseudoTerms;
-  }
-  if (entry.type === 'has' && entry.hasInner !== undefined) {
-    return negated(':has(' + describeSimple(entry.hasInner) + ')', entry.negate) + pseudoTerms;
-  }
-  if (entry.type === 'combinator' && entry.combinator !== undefined) {
-    return '.' + entry.condition + COMBINATOR_TEXT[entry.combinator] + '&' + pseudoTerms;
-  }
-
-  // media / container / supports: type + prelude
-  const gate = `@${entry.type} ${entry.condition}`;
-  return selector === '' ? gate : gate + ' ' + selector;
-}
-
-/**
- * Special-case props inside conditional rules (media query, container
- * query, pseudo, attribute selector) aren't yet routed through the
- * per-render prop merge;only top-level uses are. Drop them with a
- * dev warning so the bucket's style payload stays correct and the user
- * knows the construct silently no-ops.
- */
-function stripSpecialCasesFromConditional(
-  styles: Dict<unknown>,
-  entry: ConditionalStyle
-): Dict<unknown> {
-  let out: Dict<unknown> | null = null;
-  for (const k in styles) {
-    if (SPECIAL_CASE_PROPS[k] !== undefined) {
-      if (__DEV__) {
-        const meta = SPECIAL_CASE_PROPS[k];
-        const cond = describeCondition(entry);
-        warnOnce(
-          'native-special-case-cond',
-          `\`${meta.source}\` is not supported inside \`${cond}\` on React Native. Move \`${meta.source}\` to the top level of your styled component.`,
-          k + ':' + cond
-        );
-      }
-      if (out === null) out = { ...styles };
-      delete out[k];
-    }
-  }
-  return out ?? styles;
-}
-
 function hasOwnKeys(o: object): boolean {
   for (const _k in o) {
     void _k;
@@ -1384,6 +1536,7 @@ function processDecls(decls: StaticDeclNode[]): {
   let importantResolvers: Array<[string, Resolver]> | null = null;
   let customProperties: Map<string, string> | null = null;
   let varDeferred: Array<[string, string, boolean]> | null = null;
+  let hasFoldableKey = false;
   for (let i = 0; i < decls.length; i++) {
     const decl = decls[i];
     let partial: Dict<unknown>;
@@ -1454,7 +1607,40 @@ function processDecls(decls: StaticDeclNode[]): {
       }
     }
     for (const k in partial) {
-      const v = partial[k];
+      let v = partial[k];
+      if (
+        !hasFoldableKey &&
+        (k === 'transform' ||
+          k === PERSPECTIVE_SENTINEL_KEY ||
+          k === TRANSLATE_SENTINEL_KEY ||
+          k === ROTATE_SENTINEL_KEY ||
+          k === SCALE_SENTINEL_KEY ||
+          k === BOX_SHADOW_OFFSET_SENTINEL ||
+          k === BOX_SHADOW_BLUR_SENTINEL ||
+          k === BOX_SHADOW_SPREAD_SENTINEL ||
+          k === BOX_SHADOW_COLOR_SENTINEL ||
+          k === BOX_SHADOW_POSITION_SENTINEL ||
+          k === BG_POS_X_SENTINEL ||
+          k === BG_POS_Y_SENTINEL ||
+          k === BG_REPEAT_X_SENTINEL ||
+          k === BG_REPEAT_Y_SENTINEL ||
+          k === OVERFLOW_X_SENTINEL_KEY ||
+          k === OVERFLOW_Y_SENTINEL_KEY ||
+          k === CORNER_SQUARE_SENTINEL_KEY)
+      ) {
+        hasFoldableKey = true;
+      }
+      if (
+        (k === '__scScrollPadding' || k === '__scScrollMargin') &&
+        v !== null &&
+        typeof v === 'object'
+      ) {
+        const prevLayer = isImportant ? important : base;
+        const prev = prevLayer !== null ? prevLayer[k] : undefined;
+        if (prev !== null && typeof prev === 'object') {
+          v = { ...(prev as Dict<unknown>), ...(v as Dict<unknown>) };
+        }
+      }
       raw[k] = v;
       const r = buildResolver(v, k);
       if (isImportant) {
@@ -1474,11 +1660,20 @@ function processDecls(decls: StaticDeclNode[]): {
       }
     }
   }
-  foldPerspectiveSentinel(raw, base);
-  // Both layers, because `corner-shape: square !important` lands the
-  // sentinel in `important` and would otherwise never be folded.
-  foldCornerShapeSquare(raw, base);
-  if (important !== null) foldCornerShapeSquare(raw, important);
+  if (hasFoldableKey) {
+    foldTransformSentinels(raw, base);
+    if (important !== null) foldTransformSentinels(raw, important);
+    foldBoxShadowLonghands(raw, base);
+    if (important !== null) foldBoxShadowLonghands(raw, important);
+    foldBackgroundAxisLonghands(raw, base);
+    if (important !== null) foldBackgroundAxisLonghands(raw, important);
+    foldOverflowAxes(raw, base);
+    if (important !== null) foldOverflowAxes(raw, important);
+    // Both layers, because `corner-shape: square !important` lands the
+    // sentinel in `important` and would otherwise never be folded.
+    foldCornerShapeSquare(raw, base);
+    if (important !== null) foldCornerShapeSquare(raw, important);
+  }
   return { raw, base, resolvers, important, importantResolvers, customProperties, varDeferred };
 }
 
@@ -1532,37 +1727,208 @@ export function applyVarDeferred(
   return { normal, important };
 }
 
-/**
- * Compose `perspective: <length>` with any sibling `transform` value in
- * the same declaration block. The perspective polyfill emits a sentinel
- * key so cascade last-wins doesn't drop the perspective when the author
- * also writes `transform:`. The perspective applies to the element's
- * own transform context.
- */
-function foldPerspectiveSentinel(raw: Dict<unknown>, base: Dict<unknown>): void {
-  const persp = base[PERSPECTIVE_SENTINEL_KEY];
-  if (persp === undefined) return;
-  delete base[PERSPECTIVE_SENTINEL_KEY];
-  delete raw[PERSPECTIVE_SENTINEL_KEY];
-  // `perspective: none` clears: emit the identity transform. An author
-  // `transform:` declared after `perspective: none` still wins because
-  // we only fold when persp is still in `base` at end of loop.
-  if (persp === 'none') {
-    if (base.transform === undefined) {
-      base.transform = 'none';
-      raw.transform = 'none';
+function parseMatrix3d(value: string): number[] | null {
+  const trimmed = value.trim();
+  if (trimmed.length < 11) return null;
+  const c0 = trimmed.charCodeAt(0) | 0x20;
+  if (c0 !== 0x6d /* m */) return null;
+  const tokens = tokenize(trimmed);
+  if (tokens.length !== 1) return null;
+  const fn = tokens[0];
+  if (fn.kind !== TokenKind.Function || fn.name !== 'matrix3d') return null;
+  const argTokens = tokenize(fn.args);
+  const nums: number[] = [];
+  let expectNumber = true;
+  for (let i = 0; i < argTokens.length; i++) {
+    const t = argTokens[i];
+    if (expectNumber) {
+      if (t.kind !== TokenKind.Number || !Number.isFinite(t.value)) return null;
+      nums.push(t.value);
+      expectNumber = false;
+    } else {
+      if (t.kind !== TokenKind.Comma) return null;
+      expectNumber = true;
+    }
+  }
+  return !expectNumber && nums.length === 16 ? nums : null;
+}
+
+function foldTransformSentinels(raw: Dict<unknown>, layer: Dict<unknown>): void {
+  const persp = layer[PERSPECTIVE_SENTINEL_KEY];
+  const translate = layer[TRANSLATE_SENTINEL_KEY];
+  const rotate = layer[ROTATE_SENTINEL_KEY];
+  const scale = layer[SCALE_SENTINEL_KEY];
+  const hasSentinel =
+    persp !== undefined || translate !== undefined || rotate !== undefined || scale !== undefined;
+
+  if (hasSentinel) {
+    delete layer[PERSPECTIVE_SENTINEL_KEY];
+    delete raw[PERSPECTIVE_SENTINEL_KEY];
+    delete layer[TRANSLATE_SENTINEL_KEY];
+    delete raw[TRANSLATE_SENTINEL_KEY];
+    delete layer[ROTATE_SENTINEL_KEY];
+    delete raw[ROTATE_SENTINEL_KEY];
+    delete layer[SCALE_SENTINEL_KEY];
+    delete raw[SCALE_SENTINEL_KEY];
+  }
+
+  const existing = layer.transform;
+  if (!hasSentinel) {
+    if (typeof existing === 'string') {
+      const matrix = parseMatrix3d(existing);
+      if (matrix !== null) {
+        const arrayForm = [{ matrix }];
+        layer.transform = arrayForm;
+        raw.transform = arrayForm;
+      }
     }
     return;
   }
-  const existing = base.transform;
-  if (existing === undefined || existing === 'none') {
-    base.transform = persp;
-    raw.transform = persp;
-  } else if (typeof existing === 'string') {
-    const composed = persp + ' ' + existing;
-    base.transform = composed;
+
+  const parts: string[] = [];
+  if (typeof persp === 'string' && persp !== 'none') parts.push(persp);
+  if (typeof translate === 'string' && translate !== 'none') parts.push(translate);
+  if (typeof rotate === 'string' && rotate !== 'none') parts.push(rotate);
+  if (typeof scale === 'string' && scale !== 'none') parts.push(scale);
+  if (typeof existing === 'string' && existing !== 'none') parts.push(existing);
+
+  if (parts.length > 0) {
+    const composed = parts.join(' ');
+    layer.transform = composed;
     raw.transform = composed;
+  } else if (existing === undefined) {
+    layer.transform = 'none';
+    raw.transform = 'none';
   }
+}
+
+function asStringArray(v: unknown): string[] | null {
+  return Array.isArray(v) ? (v as string[]) : null;
+}
+
+function foldBoxShadowLonghands(raw: Dict<unknown>, layer: Dict<unknown>): void {
+  const offsets = asStringArray(layer[BOX_SHADOW_OFFSET_SENTINEL]);
+  const blurs = asStringArray(layer[BOX_SHADOW_BLUR_SENTINEL]);
+  const spreads = asStringArray(layer[BOX_SHADOW_SPREAD_SENTINEL]);
+  const colors = asStringArray(layer[BOX_SHADOW_COLOR_SENTINEL]);
+  const positions = asStringArray(layer[BOX_SHADOW_POSITION_SENTINEL]);
+  if (
+    offsets === null &&
+    blurs === null &&
+    spreads === null &&
+    colors === null &&
+    positions === null
+  ) {
+    return;
+  }
+  delete layer[BOX_SHADOW_OFFSET_SENTINEL];
+  delete raw[BOX_SHADOW_OFFSET_SENTINEL];
+  delete layer[BOX_SHADOW_BLUR_SENTINEL];
+  delete raw[BOX_SHADOW_BLUR_SENTINEL];
+  delete layer[BOX_SHADOW_SPREAD_SENTINEL];
+  delete raw[BOX_SHADOW_SPREAD_SENTINEL];
+  delete layer[BOX_SHADOW_COLOR_SENTINEL];
+  delete raw[BOX_SHADOW_COLOR_SENTINEL];
+  delete layer[BOX_SHADOW_POSITION_SENTINEL];
+  delete raw[BOX_SHADOW_POSITION_SENTINEL];
+
+  if (offsets === null || offsets.length === 0) return;
+
+  const layers: string[] = [];
+  for (let i = 0; i < offsets.length; i++) {
+    const offset = offsets[i];
+    if (offset === 'none') continue;
+    const blur = blurs !== null && blurs.length > 0 ? blurs[i % blurs.length] : '0';
+    const spread = spreads !== null && spreads.length > 0 ? spreads[i % spreads.length] : '0';
+    const color = colors !== null && colors.length > 0 ? colors[i % colors.length] : null;
+    const position =
+      positions !== null && positions.length > 0 ? positions[i % positions.length] : 'outset';
+    const parts: string[] = [];
+    if (position === 'inset') parts.push('inset');
+    parts.push(offset, blur, spread);
+    if (color !== null) parts.push(color);
+    layers.push(parts.join(' '));
+  }
+
+  const value = layers.length > 0 ? layers.join(', ') : 'none';
+  layer.boxShadow = value;
+  raw.boxShadow = value;
+}
+
+function foldBackgroundAxisLonghands(raw: Dict<unknown>, layer: Dict<unknown>): void {
+  const posX = asStringArray(layer[BG_POS_X_SENTINEL]);
+  const posY = asStringArray(layer[BG_POS_Y_SENTINEL]);
+  if (posX !== null || posY !== null) {
+    delete layer[BG_POS_X_SENTINEL];
+    delete raw[BG_POS_X_SENTINEL];
+    delete layer[BG_POS_Y_SENTINEL];
+    delete raw[BG_POS_Y_SENTINEL];
+    const xs = posX !== null && posX.length > 0 ? posX : ['0%'];
+    const ys = posY !== null && posY.length > 0 ? posY : ['0%'];
+    const count = Math.max(xs.length, ys.length);
+    const combined: string[] = [];
+    for (let i = 0; i < count; i++) {
+      combined.push(xs[i % xs.length] + ' ' + ys[i % ys.length]);
+    }
+    const normalized = normalizeBackgroundPositionValue(combined.join(', '));
+    layer.experimental_backgroundPosition = normalized;
+    layer.backgroundPosition = normalized;
+    raw.experimental_backgroundPosition = normalized;
+    raw.backgroundPosition = normalized;
+  }
+
+  const repX = asStringArray(layer[BG_REPEAT_X_SENTINEL]);
+  const repY = asStringArray(layer[BG_REPEAT_Y_SENTINEL]);
+  if (repX !== null || repY !== null) {
+    delete layer[BG_REPEAT_X_SENTINEL];
+    delete raw[BG_REPEAT_X_SENTINEL];
+    delete layer[BG_REPEAT_Y_SENTINEL];
+    delete raw[BG_REPEAT_Y_SENTINEL];
+    const xs = repX !== null && repX.length > 0 ? repX : ['repeat'];
+    const ys = repY !== null && repY.length > 0 ? repY : ['repeat'];
+    const count = Math.max(xs.length, ys.length);
+    const combined: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const x = xs[i % xs.length];
+      const y = ys[i % ys.length];
+      combined.push(x === y ? x : x + ' ' + y);
+    }
+    const value = combined.join(', ');
+    layer.experimental_backgroundRepeat = value;
+    layer.backgroundRepeat = value;
+    raw.experimental_backgroundRepeat = value;
+    raw.backgroundRepeat = value;
+  }
+}
+
+function foldOverflowAxes(raw: Dict<unknown>, layer: Dict<unknown>): void {
+  const ox = layer[OVERFLOW_X_SENTINEL_KEY];
+  const oy = layer[OVERFLOW_Y_SENTINEL_KEY];
+  if (ox === undefined && oy === undefined) return;
+  delete layer[OVERFLOW_X_SENTINEL_KEY];
+  delete raw[OVERFLOW_X_SENTINEL_KEY];
+  delete layer[OVERFLOW_Y_SENTINEL_KEY];
+  delete raw[OVERFLOW_Y_SENTINEL_KEY];
+
+  let resolved: unknown;
+  if (ox !== undefined && oy !== undefined) {
+    if (ox !== oy && __DEV__) {
+      warnOnce(
+        'native-overflow-conflicting-axes',
+        '`overflow-x: ' +
+          String(ox) +
+          '` and `overflow-y: ' +
+          String(oy) +
+          '` conflict on React Native because View supports only one `overflow` value for both axes. Use a single `overflow` value or wrap content in a `ScrollView`.',
+        String(ox) + ':' + String(oy)
+      );
+    }
+    resolved = oy !== 'visible' ? oy : ox;
+  } else {
+    resolved = ox !== undefined ? ox : oy;
+  }
+  layer.overflow = resolved;
+  raw.overflow = resolved;
 }
 
 /**
@@ -1610,23 +1976,118 @@ function isEndOnlyKeyframeStops(stops: string[]): boolean {
   return true;
 }
 
+interface LayeredItem<T> {
+  important?: boolean;
+  item: T;
+  layer: number;
+  seq: number;
+}
+
+interface LayerState {
+  after: PseudoContentSpec | null;
+  baseEntries: Array<LayeredItem<StaticDeclNode>>;
+  before: PseudoContentSpec | null;
+  condEntries: Array<LayeredItem<ConditionalStyle>>;
+  current: number;
+  hasLayers: boolean;
+  lastWhenChain: WhenBranch[] | null;
+  names: string[];
+  order: number[];
+  prefix: string;
+  pseudoSpecialCases: Dict<unknown> | null;
+  seq: number;
+}
+
+function buildLayerRank(layerState: LayerState): number[] {
+  const rank: number[] = new Array(layerState.names.length);
+  for (let i = 0; i < layerState.order.length; i++) {
+    rank[layerState.order[i]] = i;
+  }
+  return rank;
+}
+
+function compareLayered<T>(a: LayeredItem<T>, b: LayeredItem<T>, rank: number[]): number {
+  const aImp = a.important === true;
+  const bImp = b.important === true;
+  if (aImp !== bImp) return aImp ? 1 : -1;
+  const la = a.layer === -1 ? Infinity : rank[a.layer];
+  const lb = b.layer === -1 ? Infinity : rank[b.layer];
+  if (la !== lb) return aImp ? lb - la : la - lb;
+  return a.seq - b.seq;
+}
+
+function registerLayer(layerState: LayerState, rawName: string): number {
+  const name = rawName.trim();
+  const fullName =
+    name.length === 0 ? '' : layerState.prefix.length > 0 ? layerState.prefix + '.' + name : name;
+  layerState.hasLayers = true;
+  if (fullName.length > 0) {
+    const existing = layerState.names.indexOf(fullName);
+    if (existing !== -1) return existing;
+  }
+  const id = layerState.names.length;
+  layerState.names.push(fullName);
+  if (layerState.prefix.length > 0) {
+    const parentId = layerState.names.indexOf(layerState.prefix);
+    const parentPos = parentId !== -1 ? layerState.order.indexOf(parentId) : -1;
+    if (parentPos !== -1) {
+      layerState.order.splice(parentPos, 0, id);
+      return id;
+    }
+  }
+  layerState.order.push(id);
+  return id;
+}
+
 function walkRoot(
   nodes: StaticNode[],
   baseDecls: StaticDeclNode[],
   conditional: ConditionalStyle[],
   keyframes: CompiledKeyframes[],
-  startingDecls: StaticDeclNode[]
+  startingDecls: StaticDeclNode[],
+  whenChains: WhenBranch[][],
+  layerState: LayerState
 ): void {
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i];
     const kind = node.kind;
 
     if (kind === NodeKind.Decl) {
+      layerState.lastWhenChain = null;
+      const before = baseDecls.length;
       pushDecl(baseDecls, node);
+      if (baseDecls.length > before) {
+        layerState.baseEntries.push({
+          important: findImportantStart(node.value) !== -1,
+          item: node,
+          layer: layerState.current,
+          seq: layerState.seq++,
+        });
+      }
     } else if (kind === NodeKind.Rule) {
-      handleRootRule(node, conditional);
+      layerState.lastWhenChain = null;
+      const before = conditional.length;
+      handleRootRule(node, conditional, layerState);
+      for (let j = before; j < conditional.length; j++) {
+        layerState.condEntries.push({
+          item: conditional[j],
+          layer: layerState.current,
+          seq: layerState.seq++,
+        });
+      }
     } else if (kind === NodeKind.AtRule) {
-      handleAtRule(node, baseDecls, conditional, keyframes, startingDecls);
+      if (node.name !== 'else') layerState.lastWhenChain = null;
+      const beforeCond = conditional.length;
+      handleAtRule(node, baseDecls, conditional, keyframes, startingDecls, whenChains, layerState);
+      if (node.name !== 'layer') {
+        for (let j = beforeCond; j < conditional.length; j++) {
+          layerState.condEntries.push({
+            item: conditional[j],
+            layer: layerState.current,
+            seq: layerState.seq++,
+          });
+        }
+      }
     }
   }
 }
@@ -1674,8 +2135,89 @@ type OuterGate = {
   containerName: string | undefined;
 };
 
-function handleRootRule(node: StaticRuleNode, conditional: ConditionalStyle[]): void {
+function parsePseudoContent(raw: string): PseudoContentSpec['content'] | null {
+  const s = raw.trim();
+  if (s === 'none' || s === 'normal') return null;
+  if (s.length >= 2) {
+    const first = s.charCodeAt(0);
+    const last = s.charCodeAt(s.length - 1);
+    if ((first === 0x22 && last === 0x22) || (first === 0x27 && last === 0x27)) {
+      return { kind: 'text', value: s.substring(1, s.length - 1) };
+    }
+  }
+  if (s.startsWith('attr(') && s.charCodeAt(s.length - 1) === 0x29) {
+    const name = s.substring(5, s.length - 1).trim();
+    if (name.length > 0) return { kind: 'attr', name };
+  }
+  return null;
+}
+
+function handlePseudoElementRule(
+  pseudoElement: 'before' | 'after' | 'placeholder' | 'selection',
+  node: StaticRuleNode,
+  layerState: LayerState
+): void {
+  const decls = collectDecls(node.children);
+  if (decls.length === 0) return;
+  if (pseudoElement === 'placeholder') {
+    const { base } = processDecls(decls);
+    if (base.color !== undefined) {
+      if (layerState.pseudoSpecialCases === null) layerState.pseudoSpecialCases = {};
+      layerState.pseudoSpecialCases.placeholderTextColor = base.color;
+    }
+    return;
+  }
+  if (pseudoElement === 'selection') {
+    const { base } = processDecls(decls);
+    const color = base.backgroundColor !== undefined ? base.backgroundColor : base.color;
+    if (color !== undefined) {
+      if (layerState.pseudoSpecialCases === null) layerState.pseudoSpecialCases = {};
+      layerState.pseudoSpecialCases.selectionColor = color;
+    }
+    return;
+  }
+  let contentRaw: string | null = null;
+  const styleDecls: StaticDeclNode[] = [];
+  for (let i = 0; i < decls.length; i++) {
+    if (decls[i].prop === 'content') {
+      contentRaw = decls[i].value;
+    } else {
+      styleDecls.push(decls[i]);
+    }
+  }
+  if (contentRaw === null) return;
+  const content = parsePseudoContent(contentRaw);
+  if (content === null) return;
+  const { base, resolvers } =
+    styleDecls.length > 0 ? processDecls(styleDecls) : { base: {}, resolvers: [] };
+  const spec: PseudoContentSpec = { content, styles: base };
+  if (resolvers.length > 0) spec.resolvers = resolvers;
+  if (pseudoElement === 'before') layerState.before = spec;
+  else layerState.after = spec;
+}
+
+function handleRootRule(
+  node: StaticRuleNode,
+  conditional: ConditionalStyle[],
+  layerState: LayerState
+): void {
   const cls = readRuleClass(node);
+  if (cls.kind === 'pseudoElement') {
+    handlePseudoElementRule(cls.pseudoElement, node, layerState);
+    return;
+  }
+  if (cls.kind === 'list') {
+    let anyNonPE = false;
+    for (let i = 0; i < cls.members.length; i++) {
+      const m = cls.members[i];
+      if (m.kind === 'pseudoElement') {
+        handlePseudoElementRule(m.pseudoElement, node, layerState);
+      } else {
+        anyNonPE = true;
+      }
+    }
+    if (!anyNonPE) return;
+  }
   applyRuleClass(node, cls, conditional, undefined);
 }
 
@@ -1728,13 +2270,16 @@ function applyRuleClass(
   const decls = collectDecls(node.children);
   if (decls.length === 0) return;
   const payload = processDecls(decls);
+  sanitizeConditionalFixed(payload.base);
+  sanitizeConditionalFixed(payload.important);
+  const specialCases = extractSpecialCases(payload.base);
 
   if (cls.kind !== 'list') {
-    pushSelectorBuckets(conditional, payload, cls, outer);
+    pushSelectorBuckets(conditional, payload, cls, outer, specialCases);
     return;
   }
   for (let i = 0; i < cls.members.length; i++) {
-    pushSelectorBuckets(conditional, payload, cls.members[i], outer);
+    pushSelectorBuckets(conditional, payload, cls.members[i], outer, specialCases);
   }
 }
 
@@ -1743,9 +2288,10 @@ function pushSelectorBuckets(
   conditional: ConditionalStyle[],
   payload: ReturnType<typeof processDecls>,
   cls: NativeSelectorClass,
-  outer: OuterGate | undefined
+  outer: OuterGate | undefined,
+  specialCases: Dict<unknown> | null
 ): void {
-  if (cls.kind === 'unsupported') return;
+  if (cls.kind === 'unsupported' || cls.kind === 'pseudoElement') return;
   const { base, resolvers, important, importantResolvers, varDeferred } = payload;
 
   if (cls.kind === 'pseudo') {
@@ -1754,12 +2300,14 @@ function pushSelectorBuckets(
       negate: cls.negate,
       outer,
       pseudo: cls.pseudo,
+      specialCases,
     });
   } else if (cls.kind === 'pseudoFanOut') {
     for (let i = 0; i < cls.pseudos.length; i++) {
       pushBucket(conditional, base, resolvers, important, importantResolvers, varDeferred, {
         outer,
         pseudo: cls.pseudos[i],
+        specialCases,
       });
     }
   } else if (cls.kind === 'combinator') {
@@ -1771,7 +2319,8 @@ function pushSelectorBuckets(
       importantResolvers,
       varDeferred,
       outer,
-      cls
+      cls,
+      specialCases
     );
   } else if (cls.kind === 'nthChild') {
     pushNthChildBucket(
@@ -1782,7 +2331,8 @@ function pushSelectorBuckets(
       importantResolvers,
       varDeferred,
       outer,
-      cls
+      cls,
+      specialCases
     );
   } else if (cls.kind === 'has') {
     pushHasBucket(
@@ -1793,7 +2343,8 @@ function pushSelectorBuckets(
       importantResolvers,
       varDeferred,
       outer,
-      cls
+      cls,
+      specialCases
     );
   } else {
     // attr
@@ -1805,6 +2356,7 @@ function pushSelectorBuckets(
         outer,
         pseudo: attrSel.pseudo,
         pseudoNegate: attrSel.pseudoNegate,
+        specialCases,
       });
     }
   }
@@ -1826,11 +2378,13 @@ function pushNthChildBucket(
   outer: OuterGate | undefined,
   cls: {
     and?: PseudoTerm[];
+    attrs?: ConditionalAttr[];
     negate?: boolean;
     pseudo?: PseudoState;
     pseudoNegate?: boolean;
     spec: NthSpec;
-  }
+  },
+  specialCases: Dict<unknown> | null
 ): void {
   if (outer !== undefined) return;
   const entry: ConditionalStyle = {
@@ -1843,7 +2397,8 @@ function pushNthChildBucket(
   if (cls.negate === true) entry.negate = true;
   if (cls.pseudoNegate === true) entry.pseudoNegate = true;
   if (cls.and !== undefined) entry.and = cls.and;
-  entry.styles = stripSpecialCasesFromConditional(base, entry);
+  if (cls.attrs !== undefined) entry.attrs = cls.attrs;
+  if (specialCases !== null) entry.specialCases = specialCases;
   attachBucketExtras(entry, resolvers, important, importantResolvers, varDeferred);
   conditional.push(entry);
 }
@@ -1878,17 +2433,20 @@ function pushHasBucket(
   varDeferred: Array<[string, string, boolean]> | null,
   outer: OuterGate | undefined,
   cls: {
-    inner: { kind: 'component'; id: string } | { kind: 'attr'; attr: ConditionalAttr };
+    inner: HasInner;
     pseudo?: PseudoState;
     negate?: boolean;
-  }
+  },
+  specialCases: Dict<unknown> | null
 ): void {
   if (outer !== undefined) return;
   const inner = cls.inner;
   const condition =
     inner.kind === 'component'
       ? `has:.${inner.id}`
-      : `has:[${inner.attr.name}${inner.attr.value !== undefined ? '=' + inner.attr.value : ''}]`;
+      : inner.kind === 'attr'
+        ? `has:[${inner.attr.name}${inner.attr.value !== undefined ? '=' + inner.attr.value : ''}]`
+        : `has:chain:${inner.steps.length}`;
   const entry: ConditionalStyle = {
     type: 'has',
     condition,
@@ -1897,7 +2455,7 @@ function pushHasBucket(
     ...(cls.pseudo ? { pseudo: cls.pseudo } : undefined),
   };
   if (cls.negate === true) entry.negate = true;
-  entry.styles = stripSpecialCasesFromConditional(base, entry);
+  if (specialCases !== null) entry.specialCases = specialCases;
   attachBucketExtras(entry, resolvers, important, importantResolvers, varDeferred);
   conditional.push(entry);
 }
@@ -1923,8 +2481,10 @@ function pushCombinatorBucket(
   cls: {
     combinator: 'descendant' | 'child' | 'adjacent-sibling' | 'general-sibling';
     ancestorId: string;
+    chain?: AncestorHop[];
     pseudo?: PseudoState;
-  }
+  },
+  specialCases: Dict<unknown> | null
 ): void {
   if (outer !== undefined) return; // not yet supported; see header note
   const entry: ConditionalStyle = {
@@ -1934,7 +2494,8 @@ function pushCombinatorBucket(
     styles: base,
     ...(cls.pseudo ? { pseudo: cls.pseudo } : undefined),
   };
-  entry.styles = stripSpecialCasesFromConditional(base, entry);
+  if (cls.chain !== undefined) entry.ancestorChain = cls.chain;
+  if (specialCases !== null) entry.specialCases = specialCases;
   attachBucketExtras(entry, resolvers, important, importantResolvers, varDeferred);
   conditional.push(entry);
 }
@@ -1950,6 +2511,8 @@ interface BucketGates {
   pseudo?: PseudoState | undefined;
   /** Inverts `pseudo` on an entry that has an attribute selector. */
   pseudoNegate?: boolean | undefined;
+  /** Special-case props lifted once from the rule's base object. */
+  specialCases?: Dict<unknown> | null | undefined;
 }
 
 /**
@@ -1965,48 +2528,57 @@ function pushBucket(
   important: Dict<unknown> | null,
   importantResolvers: Array<[string, Resolver]> | null,
   varDeferred: Array<[string, string, boolean]> | null,
-  { and, attrSel, negate, outer, pseudo, pseudoNegate }: BucketGates
+  { and, attrSel, negate, outer, pseudo, pseudoNegate, specialCases }: BucketGates
 ): void {
-  // A pseudo-class riding an at-rule gate records its negation in `pseudoNegate`.
-  const negation = negate !== true ? undefined : outer ? { pseudoNegate: true } : { negate: true };
-  const terms = {
-    ...negation,
-    ...(pseudoNegate === true ? { pseudoNegate } : undefined),
-    ...(and !== undefined ? { and } : undefined),
-  };
-
   let entry: ConditionalStyle;
   if (outer) {
-    entry = {
-      type: outer.type,
-      condition: outer.condition,
-      styles: base,
-      ...(pseudo ? { pseudo } : undefined),
-      ...(outer.containerName ? { containerName: outer.containerName } : undefined),
-      ...(attrSel ? { attrs: attrSel.attrs } : undefined),
-      ...terms,
-    };
+    entry = pseudo
+      ? {
+          type: outer.type,
+          condition: outer.condition,
+          pseudo,
+          styles: base,
+        }
+      : {
+          type: outer.type,
+          condition: outer.condition,
+          styles: base,
+        };
+    if (outer.containerName) entry.containerName = outer.containerName;
+    if (attrSel) entry.attrs = attrSel.attrs;
+    if (negate === true || pseudoNegate === true) entry.pseudoNegate = true;
   } else if (attrSel) {
-    entry = {
-      type: 'attr',
-      condition: attrSel.attrs
-        .map(
-          a =>
-            (a.negate === true ? '!' : '') +
-            (a.value !== undefined ? `${a.name}=${a.value}` : a.name)
-        )
-        .join('+'),
-      attrs: attrSel.attrs,
-      styles: base,
-      ...(pseudo ? { pseudo } : undefined),
-      ...terms,
-    };
+    const cond = attrSel.attrs
+      .map(
+        a =>
+          (a.negate === true ? '!' : '') + (a.value !== undefined ? `${a.name}=${a.value}` : a.name)
+      )
+      .join('+');
+    entry = pseudo
+      ? {
+          type: 'attr',
+          condition: cond,
+          attrs: attrSel.attrs,
+          pseudo,
+          styles: base,
+        }
+      : {
+          type: 'attr',
+          condition: cond,
+          attrs: attrSel.attrs,
+          styles: base,
+        };
+    if (negate === true) entry.negate = true;
+    if (pseudoNegate === true) entry.pseudoNegate = true;
   } else if (pseudo) {
-    entry = { type: 'pseudo', condition: pseudo, styles: base, ...terms };
+    entry = { type: 'pseudo', condition: pseudo, styles: base };
+    if (negate === true) entry.negate = true;
+    if (pseudoNegate === true) entry.pseudoNegate = true;
   } else {
     return;
   }
-  entry.styles = stripSpecialCasesFromConditional(base, entry);
+  if (and !== undefined) entry.and = and;
+  if (specialCases != null) entry.specialCases = specialCases;
   attachBucketExtras(entry, resolvers, important, importantResolvers, varDeferred);
   conditional.push(entry);
 }
@@ -2128,20 +2700,93 @@ function validatePropertyInitialValue(syntax: string, value: string): boolean {
   }
 }
 
+function buildWhenBranch(condition: string | null, children: StaticNode[]): WhenBranch {
+  const decls = collectDecls(children);
+  const { base, resolvers, important, importantResolvers, varDeferred } =
+    decls.length > 0
+      ? processDecls(decls)
+      : {
+          base: {},
+          important: null,
+          importantResolvers: null,
+          resolvers: [] as Array<[string, Resolver]>,
+          varDeferred: null,
+        };
+  const specialCases = extractSpecialCases(base);
+  const branch: WhenBranch = { condition, styles: base };
+  if (resolvers.length > 0) branch.resolvers = resolvers;
+  if (important !== null) branch.important = important;
+  if (importantResolvers !== null && importantResolvers.length > 0) {
+    branch.importantResolvers = importantResolvers;
+  }
+  if (varDeferred !== null && varDeferred.length > 0) branch.varDeferred = varDeferred;
+  if (specialCases !== null) branch.specialCases = specialCases;
+  return branch;
+}
+
 function handleAtRule(
   node: StaticAtRuleNode,
   baseDecls: StaticDeclNode[],
   conditional: ConditionalStyle[],
   keyframes: CompiledKeyframes[],
-  startingDecls: StaticDeclNode[]
+  startingDecls: StaticDeclNode[],
+  whenChains: WhenBranch[][],
+  layerState: LayerState
 ): void {
+  const name = node.name;
+
+  if (name === 'layer') {
+    if (node.children === null) {
+      const names = node.prelude.split(',');
+      for (let i = 0; i < names.length; i++) {
+        const trimmed = names[i].trim();
+        if (trimmed.length > 0) registerLayer(layerState, trimmed);
+      }
+      return;
+    }
+    const prevLayer = layerState.current;
+    const prevPrefix = layerState.prefix;
+    const layerId = registerLayer(layerState, node.prelude);
+    layerState.current = layerId;
+    const fullName = layerState.names[layerId];
+    if (fullName.length > 0) layerState.prefix = fullName;
+    walkRoot(
+      node.children,
+      baseDecls,
+      conditional,
+      keyframes,
+      startingDecls,
+      whenChains,
+      layerState
+    );
+    layerState.current = prevLayer;
+    layerState.prefix = prevPrefix;
+    return;
+  }
+
   let cls = atClassCache.get(node);
   if (cls === undefined) {
-    cls = classifyAtRuleNow(node.name, node.prelude);
+    cls = classifyAtRuleNow(name, node.prelude);
     // A dynamic node is rebuilt every render, so a cached entry would never be read again.
     if (node.dyn !== true) atClassCache.set(node, cls);
   }
-  const name = node.name;
+
+  if (cls.kind === 'custom-media') {
+    registerCustomMedia(cls.name, cls.query);
+    return;
+  }
+  if (cls.kind === 'when') {
+    if (!node.children) return;
+    const chain: WhenBranch[] = [buildWhenBranch(cls.condition, node.children)];
+    whenChains.push(chain);
+    layerState.lastWhenChain = chain;
+    return;
+  }
+  if (cls.kind === 'else') {
+    if (!node.children || layerState.lastWhenChain === null) return;
+    layerState.lastWhenChain.push(buildWhenBranch(cls.condition, node.children));
+    return;
+  }
 
   if (cls.kind === 'keyframes') {
     // A bodiless `@keyframes foo;` names no frames.
@@ -2164,7 +2809,7 @@ function handleAtRule(
     return;
   }
 
-  if (cls.kind !== 'unsupported') {
+  if (cls.kind !== 'unsupported' && cls.kind !== 'layer') {
     if (!node.children) return;
     const outer = {
       type: cls.kind,
@@ -2176,8 +2821,12 @@ function handleAtRule(
     const decls = collectDecls(node.children);
     if (decls.length > 0) {
       const { base, resolvers, important, importantResolvers, varDeferred } = processDecls(decls);
+      sanitizeConditionalFixed(base);
+      sanitizeConditionalFixed(important);
+      const specialCases = extractSpecialCases(base);
       pushBucket(conditional, base, resolvers, important, importantResolvers, varDeferred, {
         outer,
+        specialCases,
       });
     }
 
@@ -2197,6 +2846,7 @@ function handleAtRule(
     return;
   }
 
+  if (cls.kind === 'layer') return;
   const warnKind = cls.warn;
   if (__DEV__) {
     if (warnKind === 'web-only') {

@@ -1469,6 +1469,15 @@ describe('NativeStyle class;compile() fast-paths', () => {
       expect(inline.usesAnchorFunctions).toBe(true);
     });
 
+    it('flags position-area in static string and object rules', () => {
+      expect(new NativeStyle(['position-area: bottom center;'] as any).usesAnchorFunctions).toBe(
+        true
+      );
+      expect(
+        new NativeStyle([{ positionArea: 'top left' } as any] as any).usesAnchorFunctions
+      ).toBe(true);
+    });
+
     it('does not flag static rules without an anchor function', () => {
       const inline = new NativeStyle(['top: 10px; left: 20px;'] as any);
       expect(inline.usesAnchorFunctions).toBe(false);
@@ -1669,6 +1678,29 @@ describe('NativeStyle class;compile() fast-paths', () => {
       const joined = [slot];
       substituteThemeSlots(joined, [InterpolationKind.StatelessFn], null, theme);
       expect(joined).toEqual(['12px']);
+    });
+  });
+
+  describe('object rule scanning and view-timeline static eligibility', () => {
+    it('detects anchor() and env(safe-area-inset-*) in object rule string values', () => {
+      const style = new NativeStyle([
+        {
+          paddingTop: 'env(safe-area-inset-top)',
+          top: 'anchor(--btn bottom)',
+        },
+      ] as any);
+      expect(style.usesAnchorFunctions).toBe(true);
+      expect(style.usesSafeAreaInsetsStatically).toBe(true);
+    });
+
+    it('disqualifies viewTimeline components from staticEligible', () => {
+      const style = new NativeStyle(['view-timeline-name: --hero;'] as any);
+      expect(style.staticCompiled?.viewTimeline).toEqual({
+        axis: 'block',
+        inset: null,
+        name: '--hero',
+      });
+      expect(style.staticEligible).toBe(false);
     });
   });
 });

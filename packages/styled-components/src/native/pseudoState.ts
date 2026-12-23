@@ -5,118 +5,27 @@ import type { Dict } from '../types';
 import { warnOnce } from '../utils/warnOnce';
 import {
   attrMatches,
+  checkableStateBits,
   combinatorMatches,
   conditionMatches,
+  elementStates,
   hasMatches,
+  isChildrenEmpty,
+  isPlaceholderShown,
   type MatchedLayers,
   nthChildMatches,
   pushMatched,
+  STATELESS_PSEUDO_MASKS,
+  textInputDisabled,
 } from './conditionMatching';
 import type { ContainerContextValue } from './NativeStyleContext';
 import type { ParentContextValue } from './ParentContext';
 import { PSEUDO_BIT, PSEUDO_TO_SELECTOR } from './pseudoBits';
-import { type InteractionState, PRESSABLE_TARGET } from './publishCascade';
-import { getRN, type MediaQueryEnv } from './responsive';
+import type { InteractionState } from './publishCascade';
+import type { MediaQueryEnv } from './responsive';
 import type { ResolveEnv } from './transform/polyfills/resolvers';
 
-const ENABLED_READ_ONLY = PSEUDO_BIT.enabled | PSEUDO_BIT.readOnly;
-const DISABLEABLE = ENABLED_READ_ONLY | PSEUDO_BIT.disabled;
-
-/**
- * Per RN host component whose `style` prop rejects the function (state callback) form, the
- * element-state pseudo-classes it can match (a mask of `PSEUDO_BIT`). Pressable is the one host that
- * invokes a function style with interaction state; every other host silently drops a function style,
- * taking the component's ENTIRE rule with it. Mirrors the alias list in native/index.ts; custom
- * component targets are intentionally absent so wrappers that forward style to a Pressable keep the
- * function form.
- */
-const STATELESS_PSEUDOS = {
-  ActivityIndicator: ENABLED_READ_ONLY,
-  // Button renders its own View and Text, so the `style` it is given never reaches a host.
-  Button: 0,
-  FlatList: ENABLED_READ_ONLY,
-  Image: ENABLED_READ_ONLY,
-  ImageBackground: ENABLED_READ_ONLY,
-  InputAccessoryView: ENABLED_READ_ONLY,
-  KeyboardAvoidingView: ENABLED_READ_ONLY,
-  Modal: ENABLED_READ_ONLY,
-  RefreshControl: ENABLED_READ_ONLY,
-  SafeAreaView: ENABLED_READ_ONLY,
-  ScrollView: ENABLED_READ_ONLY,
-  SectionList: ENABLED_READ_ONLY,
-  StatusBar: ENABLED_READ_ONLY,
-  Switch: DISABLEABLE,
-  Text: DISABLEABLE,
-  TextInput: DISABLEABLE | PSEUDO_BIT.readWrite,
-  TouchableHighlight: DISABLEABLE,
-  // These two clone their one child and apply no `style`, so no state rule on them reaches a host.
-  TouchableNativeFeedback: 0,
-  TouchableOpacity: DISABLEABLE,
-  TouchableWithoutFeedback: 0,
-  View: ENABLED_READ_ONLY,
-  VirtualizedList: ENABLED_READ_ONLY,
-} as const satisfies Record<string, number>;
-
-/** `STATELESS_PSEUDOS` by host name; a name present here drops a function style. */
-export const STATELESS_PSEUDO_MASKS: ReadonlyMap<string, number> = new Map(
-  Object.entries(STATELESS_PSEUDOS)
-);
-
-/** `accessibilityState.disabled` of a props bag, or undefined. */
-function accessibilityStateDisabled(props: Dict<unknown>): unknown {
-  const accessibility = props.accessibilityState;
-  return typeof accessibility === 'object' && accessibility !== null && 'disabled' in accessibility
-    ? accessibility.disabled
-    : undefined;
-}
-
-function textInputDisabled(props: Dict<unknown>): boolean {
-  return props.disabled === true || props['aria-disabled'] === true;
-}
-
-/**
- * The element-state pseudo-classes the target matches from the props it receives
- * (`PSEUDO_BIT` bits). `forwarded` is the forwarded-props bag, so what matches is what the
- * element is given, and each built-in applies its own rule for "disabled".
- */
-export function elementStates(host: string | undefined, forwarded: Dict<unknown>): number {
-  switch (host) {
-    case PRESSABLE_TARGET:
-      return forwarded.disabled === true ? PSEUDO_BIT.disabled : 0;
-    case 'Text':
-    case 'TouchableOpacity':
-      return (forwarded.disabled ??
-        forwarded['aria-disabled'] ??
-        accessibilityStateDisabled(forwarded)) === true
-        ? PSEUDO_BIT.disabled
-        : 0;
-    case 'TouchableHighlight':
-      return (forwarded.disabled ?? accessibilityStateDisabled(forwarded)) === true
-        ? PSEUDO_BIT.disabled
-        : 0;
-    case 'Switch': {
-      // RN reads the accessibility state on Android only.
-      const disabled =
-        getRN().Platform?.OS === 'android'
-          ? (forwarded.disabled ?? accessibilityStateDisabled(forwarded))
-          : forwarded.disabled;
-      return disabled === true ? PSEUDO_BIT.disabled : 0;
-    }
-    case 'TextInput': {
-      if (textInputDisabled(forwarded)) return PSEUDO_BIT.disabled;
-      const readWrite =
-        forwarded['aria-readonly'] !== true &&
-        (forwarded.readOnly !== undefined ? !forwarded.readOnly : forwarded.editable !== false);
-      return readWrite ? PSEUDO_BIT.readWrite : 0;
-    }
-  }
-  if (host !== undefined && STATELESS_PSEUDO_MASKS.has(host)) return 0;
-  // A custom component is read-write only when its props say so; `readOnly` beats `editable`, as on TextInput.
-  if (forwarded.disabled === true) return PSEUDO_BIT.disabled;
-  const readWrite =
-    forwarded.readOnly !== undefined ? forwarded.readOnly === false : forwarded.editable === true;
-  return readWrite ? PSEUDO_BIT.readWrite : 0;
-}
+export { elementStates, STATELESS_PSEUDO_MASKS };
 
 /**
  * Translates the props that mean "disabled" or "read-only" into the ones React Native's TextInput reads,
@@ -160,6 +69,12 @@ function inertReason(pseudo: PseudoState, targetName: string, supported: number)
       ' cannot be edited. Use `styled.TextInput`, or a custom component given `readOnly={false}` or `editable={true}`.'
     );
   }
+  if (pseudo === 'placeholderShown') {
+    return (
+      targetName +
+      ' cannot show placeholder text. Use `styled.TextInput` with a `placeholder` prop.'
+    );
+  }
   return (
     targetName +
     ' has no press, hover or focus state. Use `styled.Pressable` for press / hover / focus styling, or fence a web-only rule behind `@media (hover: hover)`.'
@@ -191,7 +106,8 @@ export function warnInertPseudoStates(
   entries: PseudoBearingConditionalStyle[],
   env: MediaQueryEnv,
   containerCtx: Pick<ContainerContextValue, 'named' | 'nearest'>,
-  targetName: string
+  targetName: string,
+  customProperties?: ReadonlyMap<string, string> | null
 ): void {
   const supported = STATELESS_PSEUDO_MASKS.get(targetName) ?? 0;
 
@@ -204,7 +120,7 @@ export function warnInertPseudoStates(
       entry.type !== 'combinator' &&
       entry.type !== 'nthChild' &&
       entry.type !== 'has' &&
-      !conditionMatches(entry, env, containerCtx)
+      !conditionMatches(entry, env, containerCtx, customProperties)
     ) {
       continue;
     }
@@ -225,6 +141,59 @@ export function warnInertPseudoStates(
   }
 }
 
+/** Optional runtime context for computing extended pseudo-state bits. */
+export interface ExtendedPseudoStateInput {
+  direction: 'ltr' | 'rtl';
+  focusWithin: boolean;
+  isRoot: boolean;
+  snapped: boolean;
+  snappedX: boolean;
+  snappedY: boolean;
+}
+
+/**
+ * Computes extended pseudo-class bits (`:empty`, `:dir()`, `:checked`,
+ * `:unchecked`, `:indeterminate`, `:placeholder-shown`, `:focus-within`,
+ * `:root`, `:snapped*`). Called only when a compiled style reads one of
+ * {@link EXTENDED_PSEUDO_BITS}.
+ */
+export function extendedElementStates(
+  host: string | undefined,
+  forwarded: Dict<unknown>,
+  reads: number,
+  extra: ExtendedPseudoStateInput
+): number {
+  let bits = 0;
+  if ((reads & PSEUDO_BIT.empty) !== 0 && isChildrenEmpty(forwarded.children as React.ReactNode)) {
+    bits |= PSEUDO_BIT.empty;
+  }
+  if ((reads & (PSEUDO_BIT.dirLtr | PSEUDO_BIT.dirRtl)) !== 0) {
+    bits |= extra.direction === 'rtl' ? PSEUDO_BIT.dirRtl : PSEUDO_BIT.dirLtr;
+  }
+  if ((reads & (PSEUDO_BIT.checked | PSEUDO_BIT.unchecked | PSEUDO_BIT.indeterminate)) !== 0) {
+    bits |= checkableStateBits(host, forwarded);
+  }
+  if ((reads & PSEUDO_BIT.placeholderShown) !== 0 && isPlaceholderShown(host, forwarded)) {
+    bits |= PSEUDO_BIT.placeholderShown;
+  }
+  if ((reads & PSEUDO_BIT.focusWithin) !== 0 && extra.focusWithin) {
+    bits |= PSEUDO_BIT.focusWithin;
+  }
+  if ((reads & PSEUDO_BIT.root) !== 0 && extra.isRoot) {
+    bits |= PSEUDO_BIT.root;
+  }
+  if ((reads & PSEUDO_BIT.snapped) !== 0 && extra.snapped) {
+    bits |= PSEUDO_BIT.snapped;
+  }
+  if ((reads & PSEUDO_BIT.snappedX) !== 0 && extra.snappedX) {
+    bits |= PSEUDO_BIT.snappedX;
+  }
+  if ((reads & PSEUDO_BIT.snappedY) !== 0 && extra.snappedY) {
+    bits |= PSEUDO_BIT.snappedY;
+  }
+  return bits;
+}
+
 /** Whether a pseudo-class holds: interaction ones from the press `state`, element ones from `states`. */
 export function pseudoActive(
   pseudo: PseudoState,
@@ -232,20 +201,44 @@ export function pseudoActive(
   states: number
 ): boolean {
   switch (pseudo) {
+    case 'checked':
+      return (states & PSEUDO_BIT.checked) !== 0;
+    case 'dirLtr':
+      return (states & PSEUDO_BIT.dirLtr) !== 0;
+    case 'dirRtl':
+      return (states & PSEUDO_BIT.dirRtl) !== 0;
     case 'disabled':
       return (states & PSEUDO_BIT.disabled) !== 0;
+    case 'empty':
+      return (states & PSEUDO_BIT.empty) !== 0;
     case 'enabled':
       return (states & PSEUDO_BIT.disabled) === 0;
     case 'focus':
       return !!state.focused;
+    case 'focusWithin':
+      return (states & PSEUDO_BIT.focusWithin) !== 0 || !!state.focused;
     case 'hover':
       return !!state.hovered;
+    case 'indeterminate':
+      return (states & PSEUDO_BIT.indeterminate) !== 0;
+    case 'placeholderShown':
+      return (states & PSEUDO_BIT.placeholderShown) !== 0;
     case 'pressed':
       return !!state.pressed;
     case 'readOnly':
       return (states & PSEUDO_BIT.readWrite) === 0;
     case 'readWrite':
       return (states & PSEUDO_BIT.readWrite) !== 0;
+    case 'root':
+      return (states & PSEUDO_BIT.root) !== 0;
+    case 'snapped':
+      return (states & PSEUDO_BIT.snapped) !== 0;
+    case 'snappedX':
+      return (states & PSEUDO_BIT.snappedX) !== 0;
+    case 'snappedY':
+      return (states & PSEUDO_BIT.snappedY) !== 0;
+    case 'unchecked':
+      return (states & PSEUDO_BIT.unchecked) !== 0;
   }
 }
 
@@ -300,7 +293,10 @@ export function pseudoStylesForState(
     } else if (entry.type === 'has') {
       const matches = hasMatches(entry, props.children as React.ReactNode);
       if (entry.negate ? matches : !matches) continue;
-    } else if (entry.type !== 'attr' && !conditionMatches(entry, env, containerCtx)) {
+    } else if (
+      entry.type !== 'attr' &&
+      !conditionMatches(entry, env, containerCtx, resolveEnv.customProperties)
+    ) {
       // media / container / supports environmental gate.
       continue;
     }

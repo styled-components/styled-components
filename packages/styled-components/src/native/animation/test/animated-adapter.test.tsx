@@ -23,7 +23,9 @@ import {
   __interpolateColorOklabForTests,
   __parseAnimColorForTests,
   __rgbaToCssForTests,
+  animatedAdapter,
 } from '../';
+import { setAnimationAdapter } from '../types';
 
 describe('Animated adapter;transitions', () => {
   let timingSpy: jest.SpyInstance;
@@ -473,6 +475,92 @@ describe('Animated adapter;transitions', () => {
       __captureCurrentValueForTests('10px', '20%', progress, { kind: 'linear' })
     ).toBeUndefined();
     expect(__captureCurrentValueForTests('10px', 5, progress, { kind: 'linear' })).toBeUndefined();
+  });
+
+  it('captures mid-flight color strings via Oklab in captureCurrentValue', () => {
+    const progress = new Animated.Value(0.5);
+    const mid = __captureCurrentValueForTests('#000000', '#ffffff', progress, { kind: 'linear' });
+    expect(typeof mid).toBe('string');
+    expect(mid).toMatch(/^rgba\(\d+,\d+,\d+,1\)$/);
+    expect(mid).not.toBe('rgba(0,0,0,1)');
+    expect(mid).not.toBe('rgba(255,255,255,1)');
+  });
+
+  it('derives mid-flight native-driver reversal duration from monotonic wall-clock time', () => {
+    let clock = 1000;
+    const perfSpy = jest.spyOn(performance, 'now').mockImplementation(() => clock);
+    timingSpy.mockImplementation(
+      () =>
+        ({
+          reset: jest.fn(),
+          start: jest.fn(),
+          stop: jest.fn(),
+        }) as any
+    );
+    try {
+      const Box = styled.View<{ $o: number }>`
+        opacity: ${p => p.$o};
+        transition: opacity 400ms linear;
+      `;
+      let renderer!: TestRenderer.ReactTestRenderer;
+      act(() => {
+        renderer = track(TestRenderer.create(<Box $o={0.2} />));
+      });
+      act(() => {
+        renderer.update(<Box $o={1} />);
+      });
+      expect(timingSpy).toHaveBeenCalledTimes(1);
+      expect(timingSpy.mock.calls[0][1].useNativeDriver).toBe(true);
+      expect(timingSpy.mock.calls[0][1].duration).toBe(400);
+
+      // Simulate native driver running off-thread: progress.__getValue() stays 0
+      // while monotonic wall clock advances 100ms (25% of 400ms).
+      clock += 100;
+      act(() => {
+        renderer.update(<Box $o={0.2} />);
+      });
+      expect(timingSpy).toHaveBeenCalledTimes(2);
+      // Reversing-shortening-factor at 25% of linear 400ms -> 100ms return duration.
+      expect(timingSpy.mock.calls[1][1].duration).toBeCloseTo(100, 0);
+    } finally {
+      perfSpy.mockRestore();
+    }
+  });
+
+  it('reuses cached AnimatedInterpolation across unrelated mid-flight re-renders', () => {
+    timingSpy.mockImplementation(
+      () =>
+        ({
+          reset: jest.fn(),
+          start: jest.fn(),
+          stop: jest.fn(),
+        }) as any
+    );
+    const interpSpy = jest.spyOn(Animated.Value.prototype, 'interpolate');
+    try {
+      const Box = styled.View<{ $o: number; $tag: string }>`
+        opacity: ${p => p.$o};
+        transition: opacity 400ms ease-in-out;
+      `;
+      let renderer!: TestRenderer.ReactTestRenderer;
+      act(() => {
+        renderer = track(TestRenderer.create(<Box $o={0.2} $tag="a" />));
+      });
+      interpSpy.mockClear();
+      act(() => {
+        renderer.update(<Box $o={1} $tag="a" />);
+      });
+      expect(interpSpy).toHaveBeenCalledTimes(1);
+
+      // Unrelated prop update while the transition is still active must reuse
+      // the cached override instead of rebuilding AnimatedInterpolation nodes.
+      act(() => {
+        renderer.update(<Box $o={1} $tag="b" />);
+      });
+      expect(interpSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      interpSpy.mockRestore();
+    }
   });
 
   it('does not start transition timing when prefers-reduced-motion is active', async () => {
@@ -2065,6 +2153,7 @@ describe('Animated adapter: lifecycle events (CSS Animations §5.1 / Transitions
     afterEach(() => {
       jest.dontMock(NORMALIZE_COLORS);
       jest.resetModules();
+      setAnimationAdapter(animatedAdapter);
     });
 
     it('parses named keywords through react-native', () => {

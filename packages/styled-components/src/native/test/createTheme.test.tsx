@@ -1055,15 +1055,28 @@ describe('createTheme;native theme values read as authored CSS', () => {
 
     it('keeps a semicolon inside a string', () => {
       const fonts = createTheme({ family: 'serif' });
-      const Box = styled(View)`
+      const Label = styled.Text`
         font-family: ${fonts.family};
       `;
+      const AuthoredLabel = styled.Text`
+        font-family: "semi;colon";
+      `;
       const provided = '"semi;colon"';
+      const textStyleOf = (Comp: React.ComponentType, theme?: Record<string, unknown>) => {
+        const tree = TestRenderer.create(
+          theme ? (
+            <ThemeProvider theme={theme}>
+              <Comp />
+            </ThemeProvider>
+          ) : (
+            <Comp />
+          )
+        );
+        return tree.root.findByType('Text' as never).props.style;
+      };
 
-      expect(styleOf(Box, { family: provided })).toEqual(
-        styleOf(authored(`font-family: ${provided};`))
-      );
-      expect(styleOf(Box, { family: provided })).not.toEqual(styleOf(Box));
+      expect(textStyleOf(Label, { family: provided })).toEqual(textStyleOf(AuthoredLabel));
+      expect(textStyleOf(Label, { family: provided })).not.toEqual(textStyleOf(Label));
     });
   });
 

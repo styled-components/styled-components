@@ -104,6 +104,8 @@ export interface ParentContextValue {
    * parent walk so consumers always read current sibling props.
    */
   siblings: SiblingsList;
+  /** Optional focus-within notification callback published only by ancestors reading `:focus-within`. */
+  onDescendantFocusChange?: ((focused: boolean) => void) | undefined;
 }
 
 const EMPTY_STR_ARRAY: ReadonlyArray<string> = Object.freeze([]);
