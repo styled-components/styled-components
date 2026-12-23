@@ -121,14 +121,63 @@ export interface ScrollTimelineEntry {
    * the scroll container derives `snapToOffsets` from the registry.
    */
   snapTargets: SnapTargetRegistry;
+  /** Scrollport `scroll-padding` edges for snap alignment and `auto` view insets. */
+  scrollPadding: ScrollEdges;
+  /** Active settled snap child id per axis for `:snapped` / `:snapped-x` / `:snapped-y`. */
+  snapped: SnappedState;
+  /** Ordered resting positions of `position: sticky` siblings for push-off. */
+  stickyPositions: StickyPositionRegistry;
+  /** Named view timelines registered by subject descendants (`view-timeline-name`). */
+  viewTimelines: Map<string, NamedViewTimeline>;
+  /** Listener/version registry bumped when `viewTimelines` changes. */
+  viewTimelineRegistry: VersionedRegistry;
   /** Host instance captured by the publisher's composed ref; the snap
    *  settle corrector drives its imperative scrollTo through this. */
   host: ScrollHost | null;
 }
 
+/** 4-edge box offsets used by `scroll-padding` and `scroll-margin`. */
+export interface ScrollEdges {
+  bottom: number;
+  left: number;
+  right: number;
+  top: number;
+}
+
+const ZERO_EDGES: ScrollEdges = Object.freeze({ bottom: 0, left: 0, right: 0, top: 0 });
+
+/** Active settled snap target identifier per axis. */
+export interface SnappedState {
+  listeners: Set<() => void>;
+  version: number;
+  x: string | null;
+  y: string | null;
+}
+
+/** Measured layout metadata for a named `view-timeline` subject. */
+export interface NamedViewTimeline {
+  axis: TimelineAxis;
+  inset: string | null;
+  subject: ViewSubjectLayout | null;
+}
+
+export interface StickyPositionEntry {
+  height: number;
+  top: number;
+  y: number;
+}
+
+export interface StickyPositionRegistry {
+  listeners: Set<() => void>;
+  positions: Map<number, StickyPositionEntry>;
+  version: number;
+}
+
 export interface SnapTargetEntry {
   align: string;
+  childId?: string;
   h: number;
+  margin?: ScrollEdges;
   stop: boolean;
   w: number;
   x: number;
@@ -148,7 +197,7 @@ export interface StickyCloneRegistry {
 }
 
 /** Common listener/version shape of the per-entry registries. */
-interface VersionedRegistry {
+export interface VersionedRegistry {
   listeners: Set<() => void>;
   version: number;
 }
@@ -163,7 +212,7 @@ const noopUnsubscribe = () => {};
 /** Re-render the caller whenever the registry's version bumps. Both
  *  callbacks are memoized on the registry so React reuses the
  *  subscription instead of scheduling a passive effect per render. */
-function useRegistryVersion(registry: VersionedRegistry | null): void {
+export function useRegistryVersion(registry: VersionedRegistry | null): number {
   const subscribe = React.useCallback(
     (cb: () => void) => {
       if (registry === null) return noopUnsubscribe;
@@ -178,7 +227,7 @@ function useRegistryVersion(registry: VersionedRegistry | null): void {
     () => (registry === null ? 0 : registry.version),
     [registry]
   );
-  React.useSyncExternalStore(subscribe, getVersion, getVersion);
+  return React.useSyncExternalStore(subscribe, getVersion, getVersion);
 }
 
 export type { ViewSubjectLayout };
@@ -197,8 +246,17 @@ export const DEFAULT_SCROLL_TIMELINES: ScrollTimelineContextValue = Object.freez
   named: EMPTY_NAMED,
 });
 
-export const ScrollTimelineContext =
-  React.createContext<ScrollTimelineContextValue>(DEFAULT_SCROLL_TIMELINES);
+const SCROLL_TIMELINE_CTX_KEY = Symbol.for('styled-components.native.scrollTimelineCtx');
+const globalWithCtx = globalThis as Record<symbol, unknown>;
+
+export const ScrollTimelineContext: React.Context<ScrollTimelineContextValue> =
+  (globalWithCtx[SCROLL_TIMELINE_CTX_KEY] as
+    | React.Context<ScrollTimelineContextValue>
+    | undefined) ??
+  ((globalWithCtx[SCROLL_TIMELINE_CTX_KEY] =
+    React.createContext<ScrollTimelineContextValue>(
+      DEFAULT_SCROLL_TIMELINES
+    )) as React.Context<ScrollTimelineContextValue>);
 
 export function createScrollTimelineEntry(axis: TimelineAxis): ScrollTimelineEntry | null {
   const Animated = getRN().Animated;
@@ -219,9 +277,74 @@ export function createScrollTimelineEntry(axis: TimelineAxis): ScrollTimelineEnt
     viewportH: 0,
     axis,
     stickyClones: { clones: new Map(), listeners: new Set(), version: 0 },
+    stickyPositions: { listeners: new Set(), positions: new Map(), version: 0 },
     snapTargets: { listeners: new Set(), targets: new Map(), version: 0 },
+    scrollPadding: ZERO_EDGES,
+    snapped: { listeners: new Set(), version: 0, x: null, y: null },
+    viewTimelines: new Map(),
+    viewTimelineRegistry: { listeners: new Set(), version: 0 },
     host: null,
   };
+}
+
+/** Register or update a named view timeline on the scroller entry. */
+export function registerViewTimeline(
+  entry: ScrollTimelineEntry,
+  name: string,
+  spec: NamedViewTimeline
+): void {
+  const prev = entry.viewTimelines.get(name);
+  const sameSubject =
+    prev !== undefined &&
+    (prev.subject === spec.subject ||
+      (prev.subject !== null &&
+        spec.subject !== null &&
+        prev.subject.x === spec.subject.x &&
+        prev.subject.y === spec.subject.y &&
+        prev.subject.width === spec.subject.width &&
+        prev.subject.height === spec.subject.height));
+  if (prev !== undefined && prev.axis === spec.axis && prev.inset === spec.inset && sameSubject) {
+    return;
+  }
+  entry.viewTimelines.set(name, spec);
+  notifyRegistry(entry.viewTimelineRegistry);
+}
+
+/** Remove a named view timeline from the scroller entry. */
+export function unregisterViewTimeline(entry: ScrollTimelineEntry, name: string): void {
+  if (entry.viewTimelines.delete(name)) {
+    notifyRegistry(entry.viewTimelineRegistry);
+  }
+}
+
+function parseInsetValue(raw: string, viewport: number, autoFallback: number): number {
+  const s = raw.trim().toLowerCase();
+  if (s === 'auto') return autoFallback;
+  if (s === '0') return 0;
+  if (s.endsWith('%')) {
+    const n = Number.parseFloat(s.slice(0, -1));
+    return Number.isFinite(n) ? (n / 100) * viewport : autoFallback;
+  }
+  if (s.endsWith('px') || s.endsWith('dp') || s.endsWith('pt')) {
+    const n = Number.parseFloat(s.slice(0, -2));
+    return Number.isFinite(n) ? n : autoFallback;
+  }
+  const n = Number.parseFloat(s);
+  return Number.isFinite(n) ? n : autoFallback;
+}
+
+/** Parse a `view-timeline-inset` string into `[startPx, endPx]`. */
+function parseViewTimelineInset(
+  inset: string | null,
+  viewport: number,
+  autoStart: number,
+  autoEnd: number
+): [number, number] {
+  if (inset === null || inset === '') return [autoStart, autoEnd];
+  const parts = inset.trim().split(/\s+/);
+  const start = parseInsetValue(parts[0], viewport, autoStart);
+  const end = parts.length > 1 ? parseInsetValue(parts[1], viewport, autoEnd) : start;
+  return [start, end];
 }
 
 /** block → y, inline → x; horizontal-tb is Yoga's only writing mode. */
@@ -271,16 +394,15 @@ export function resolveTimelineEntry(
   }
   if (timeline.kind === 'named') {
     const entry = timelines.named[timeline.name];
-    return entry === undefined ? null : { entry, axis: entry.axis };
+    if (entry !== undefined) return { entry, axis: entry.axis };
+    const nearest = timelines.nearest;
+    if (nearest !== null) {
+      const view = nearest.viewTimelines.get(timeline.name);
+      if (view !== undefined) return { entry: nearest, axis: view.axis };
+    }
+    return null;
   }
   if (timeline.kind === 'view') {
-    if (timeline.inset !== null && __DEV__) {
-      warnOnce(
-        'native-view-timeline-inset-unsupported',
-        `\`animation-timeline: view(... ${timeline.inset})\` declares a view-timeline inset, which is not applied on React Native; the visibility range stays the full scrollport. Adjust the attachment range with \`animation-range\` instead.`,
-        timeline.inset
-      );
-    }
     const entry = timelines.nearest;
     return entry === null ? null : { entry, axis: timeline.axis };
   }
@@ -306,32 +428,43 @@ export function buildScrollProgressNode(
   // Scroll-offset px positions the progress interpolation maps to 0 / 1.
   let basePx0: number;
   let basePx1: number;
-  if (desc.timeline.kind === 'view') {
+  const namedView =
+    desc.timeline.kind === 'named' ? entry.viewTimelines.get(desc.timeline.name) : undefined;
+  const isView = desc.timeline.kind === 'view' || namedView !== undefined;
+  if (isView) {
+    const effectiveSubject =
+      namedView !== undefined ? (namedView.subject ?? viewSubject) : viewSubject;
+    const effectiveInset =
+      desc.timeline.kind === 'view' ? desc.timeline.inset : (namedView?.inset ?? null);
     const horizontal = isHorizontalAxis(axis);
     const vp = horizontal ? entry.viewportW : entry.viewportH;
     // Inactive until the scroller viewport and the subject have measured.
-    if (!(vp > 0) || viewSubject === null || viewSubject === undefined) return null;
-    const so = horizontal ? viewSubject.x : viewSubject.y;
-    const sh = horizontal ? viewSubject.width : viewSubject.height;
+    if (!(vp > 0) || effectiveSubject === null || effectiveSubject === undefined) return null;
+    const autoStart = horizontal ? entry.scrollPadding.left : entry.scrollPadding.top;
+    const autoEnd = horizontal ? entry.scrollPadding.right : entry.scrollPadding.bottom;
+    const [insetStart, insetEnd] = parseViewTimelineInset(effectiveInset, vp, autoStart, autoEnd);
+    const effVp = vp - insetStart - insetEnd;
+    const so = horizontal ? effectiveSubject.x : effectiveSubject.y;
+    const sh = horizontal ? effectiveSubject.width : effectiveSubject.height;
     // Cover range in scroll offsets: starts when the subject's start edge
-    // meets the scrollport's end edge (so - vp), ends when its end edge
-    // leaves the start edge (so + sh). The named ranges below are px from
-    // the cover start; with d = vp the coincidence offsets reduce to
-    // contain = [min(vp, sh), max(vp, sh)].
-    const coverStart = so - vp;
-    const coverLen = sh + vp;
+    // meets the visibility range's end edge (so - (vp - insetEnd)), ends
+    // when its end edge leaves the visibility range's start edge
+    // (so + sh - insetStart). With d = effVp the coincidence offsets
+    // reduce to contain = [min(effVp, sh), max(effVp, sh)].
+    const coverStart = so - vp + insetEnd;
+    const coverLen = sh + effVp;
     // "If the 0% position and 100% position coincide ... the timeline is
     // inactive."
     if (!(coverLen > 0)) return null;
-    const lo = Math.min(vp, sh);
-    const hi = Math.max(vp, sh);
+    const lo = Math.min(effVp, sh);
+    const hi = Math.max(effVp, sh);
     const named: Partial<Record<TimelineRangeName, NamedRangeRect>> = {
       cover: { startPx: 0, endPx: coverLen },
       contain: { startPx: lo, endPx: hi },
       entry: { startPx: 0, endPx: lo },
       exit: { startPx: hi, endPx: coverLen },
       'entry-crossing': { startPx: 0, endPx: sh },
-      'exit-crossing': { startPx: vp, endPx: vp + sh },
+      'exit-crossing': { startPx: effVp, endPx: effVp + sh },
       scroll: { startPx: -coverStart, endPx: extent - coverStart },
     };
     const r0 = resolveRangeBoundary(desc.rangeStart, true, coverLen, named);
@@ -521,7 +654,7 @@ export function attachNativeScrollMapping(
     if (trace) dbg('scroll-timeline attach: ok, native scroll event attached to tag', tag);
     return () => {
       entry.nativeAttached = false;
-      if (__DEV__ && isDebugEnabled()) dbg('scroll-timeline attach: detached from tag', tag);
+      if (isDebugEnabled() && __DEV__) dbg('scroll-timeline attach: detached from tag', tag);
       sub.detach();
     };
   } catch (e) {
@@ -597,6 +730,9 @@ export function useScrollTimelinePublisher(
     elementProps.ref,
     [entry]
   );
+  const viewTimelineVersion = useRegistryVersion(
+    entry !== null ? entry.viewTimelineRegistry : null
+  );
   const name = namedDecl?.name;
   // Identity changes only when extents bump `version` (or scope inputs
   // move), so descendants' context subscriptions stay stable across
@@ -609,7 +745,7 @@ export function useScrollTimelinePublisher(
             nearest: entry,
             named: name !== undefined ? { ...parent.named, [name]: entry } : parent.named,
           },
-    [entry, name, parent, version]
+    [entry, name, parent, version, viewTimelineVersion]
   );
 
   if (!active || state === null || entry === null || contextValue === null) {
@@ -636,6 +772,28 @@ export function useScrollTimelinePublisher(
   const userOnScroll = elementProps.onScroll;
   const userOnLayout = elementProps.onLayout;
   const userOnContentSizeChange = elementProps.onContentSizeChange;
+  const userOnMomentumScrollEnd = elementProps.onMomentumScrollEnd;
+  const userOnScrollEndDrag = elementProps.onScrollEndDrag;
+
+  const updateSnappedFromEvent = (e: ScrollEventLike) => {
+    if (entry.snapTargets.targets.size === 0) return;
+    const ne = e?.nativeEvent;
+    if (!ne?.contentOffset) return;
+    const horizontal = elementProps.horizontal === true;
+    const offset = horizontal ? (ne.contentOffset.x ?? 0) : (ne.contentOffset.y ?? 0);
+    const viewport = horizontal ? entry.viewportW : entry.viewportH;
+    const maxOff = horizontal ? entry.extentX : entry.extentY;
+    updateSnappedState(entry, horizontal ? 'x' : 'y', offset, viewport, maxOff);
+  };
+
+  const onMomentumScrollEnd = (e: ScrollEventLike) => {
+    updateSnappedFromEvent(e);
+    if (typeof userOnMomentumScrollEnd === 'function') userOnMomentumScrollEnd(e);
+  };
+  const onScrollEndDrag = (e: ScrollEventLike) => {
+    updateSnappedFromEvent(e);
+    if (typeof userOnScrollEndDrag === 'function') userOnScrollEndDrag(e);
+  };
 
   const onScroll = (e: ScrollEventLike) => {
     const ne = e?.nativeEvent;
@@ -688,6 +846,8 @@ export function useScrollTimelinePublisher(
     onScroll,
     onLayout,
     onContentSizeChange,
+    onMomentumScrollEnd,
+    onScrollEndDrag,
     ref: hostAttachRef,
   };
   if (augmented.scrollEventThrottle === undefined) augmented.scrollEventThrottle = 16;
@@ -782,12 +942,17 @@ export function scrollTimelineKey(
     JSON.stringify(desc.rangeStart) +
     ':' +
     JSON.stringify(desc.rangeEnd);
-  if (desc.timeline.kind === 'view') {
+  const namedView =
+    desc.timeline.kind === 'named' ? entry.viewTimelines.get(desc.timeline.name) : undefined;
+  if (desc.timeline.kind === 'view' || namedView !== undefined) {
     const horizontal = isHorizontalAxis(axis);
     const vp = horizontal ? entry.viewportW : entry.viewportH;
-    const so = viewSubject ? (horizontal ? viewSubject.x : viewSubject.y) : -1;
-    const sh = viewSubject ? (horizontal ? viewSubject.width : viewSubject.height) : -1;
-    key += ':view:' + vp + ':' + so + ':' + sh;
+    const subject = namedView !== undefined ? (namedView.subject ?? viewSubject) : viewSubject;
+    const inset =
+      desc.timeline.kind === 'view' ? (desc.timeline.inset ?? '') : (namedView?.inset ?? '');
+    const so = subject ? (horizontal ? subject.x : subject.y) : -1;
+    const sh = subject ? (horizontal ? subject.width : subject.height) : -1;
+    key += ':view:' + vp + ':' + so + ':' + sh + ':' + inset;
   }
   return key;
 }
@@ -841,7 +1006,7 @@ export function useViewTimelineSubject(
  * derives `snapToOffsets` from the registry (see useSnapOffsets).
  */
 export function useSnapTargetRegistration(
-  target: { align: string; stop: boolean } | undefined,
+  target: { align: string; childId?: string; margin?: ScrollEdges; stop: boolean } | undefined,
   elementProps: ElementProps
 ): ElementProps {
   const parent = React.useContext(ScrollTimelineContext);
@@ -857,6 +1022,7 @@ export function useSnapTargetRegistration(
   // target that forwards onLayout but drops `ref` would register a snap
   // offset the scroller could never drop again.
   const attached = React.useRef(false);
+  const hasTarget = target !== undefined;
   const ref = useComposedRef<unknown>(
     () => {
       attached.current = true;
@@ -867,7 +1033,7 @@ export function useSnapTargetRegistration(
       };
     },
     elementProps.ref,
-    [key]
+    [key, hasTarget]
   );
   if (target === undefined) return elementProps;
   const entry = parent.nearest;
@@ -881,6 +1047,16 @@ export function useSnapTargetRegistration(
     if (l !== undefined) {
       if (attached.current) {
         const prev = registry.targets.get(key);
+        const m = target.margin;
+        const pm = prev?.margin;
+        const marginChanged =
+          m !== pm &&
+          (m === undefined ||
+            pm === undefined ||
+            m.top !== pm.top ||
+            m.right !== pm.right ||
+            m.bottom !== pm.bottom ||
+            m.left !== pm.left);
         if (
           prev === undefined ||
           prev.x !== l.x ||
@@ -888,16 +1064,21 @@ export function useSnapTargetRegistration(
           prev.w !== l.width ||
           prev.h !== l.height ||
           prev.align !== target.align ||
-          prev.stop !== target.stop
+          prev.stop !== target.stop ||
+          prev.childId !== target.childId ||
+          marginChanged
         ) {
-          registry.targets.set(key, {
+          const nextEntry: SnapTargetEntry = {
             align: target.align,
             h: l.height,
             stop: target.stop,
             w: l.width,
             x: l.x,
             y: l.y,
-          });
+          };
+          if (target.childId !== undefined) nextEntry.childId = target.childId;
+          if (m !== undefined) nextEntry.margin = m;
+          registry.targets.set(key, nextEntry);
           notifyRegistry(registry);
         }
       } else if (__DEV__) {
@@ -921,18 +1102,55 @@ function alignForAxis(align: string, horizontal: boolean): string {
   return horizontal ? align.slice(space + 1) : align.slice(0, space);
 }
 
+/** Compute one snap target's clamped scroll offset along `horizontal`. */
+function computeTargetSnapOffset(
+  t: SnapTargetEntry,
+  padding: ScrollEdges,
+  horizontal: boolean,
+  viewport: number,
+  maxOff: number
+): number | null {
+  const align = alignForAxis(t.align, horizontal);
+  if (align === 'none') return null;
+  const pos = horizontal ? t.x : t.y;
+  const size = horizontal ? t.w : t.h;
+  const paddingStart = horizontal ? padding.left : padding.top;
+  const paddingEnd = horizontal ? padding.right : padding.bottom;
+  const m = t.margin ?? ZERO_EDGES;
+  const marginStart = horizontal ? m.left : m.top;
+  const marginEnd = horizontal ? m.right : m.bottom;
+  let off: number;
+  if (align === 'center') {
+    off =
+      pos +
+      size / 2 -
+      viewport / 2 +
+      (marginEnd - marginStart) / 2 +
+      (paddingEnd - paddingStart) / 2;
+  } else if (align === 'end') {
+    off = pos + size - viewport + marginEnd + paddingEnd;
+  } else {
+    off = pos - marginStart - paddingStart;
+  }
+  if (off < 0) off = 0;
+  if (off > maxOff) off = maxOff;
+  return off;
+}
+
 /**
  * Scroll-container side of CSS scroll snap: derive `snapToOffsets` from
  * the registered `scroll-snap-align` children. Offsets follow
  * css-scroll-snap-1 alignment (start / center / end of the snap area
- * against the snapport), clamped to the scrollable extent. Any child
+ * against the snapport, accounting for scroller `scrollPadding` and
+ * child `scrollMargin`), clamped to the scrollable extent. Any child
  * with `scroll-snap-stop: always` sets `disableIntervalMomentum`.
  * User-supplied snapToOffsets / snapToInterval win untouched.
  */
 export function useSnapOffsets(
   active: boolean,
   entry: ScrollTimelineEntry | null,
-  elementProps: ElementProps
+  elementProps: ElementProps,
+  scrollPadding?: ScrollEdges
 ): ElementProps {
   useRegistryVersion(entry !== null ? entry.snapTargets : null);
   // The derived array keeps its identity while the inputs hold so the
@@ -940,7 +1158,9 @@ export function useSnapOffsets(
   // (Paper deep-diffs it per commit; Fabric re-serializes on change).
   const cache = React.useRef<{ key: string; offsets: number[]; stop: boolean } | null>(null);
 
+  if (entry !== null) entry.scrollPadding = scrollPadding ?? ZERO_EDGES;
   if (!active || entry === null) return elementProps;
+  const padding = entry.scrollPadding;
   const registry = entry.snapTargets;
   if (registry.targets.size === 0) return elementProps;
   if (elementProps.snapToOffsets !== undefined || elementProps.snapToInterval !== undefined) {
@@ -955,7 +1175,21 @@ export function useSnapOffsets(
   const maxOff = horizontal ? entry.extentX : entry.extentY;
 
   const cacheKey =
-    registry.version + ':' + viewport + ':' + maxOff + ':' + (horizontal ? 'x' : 'y');
+    registry.version +
+    ':' +
+    viewport +
+    ':' +
+    maxOff +
+    ':' +
+    (horizontal ? 'x' : 'y') +
+    ':' +
+    padding.top +
+    ',' +
+    padding.right +
+    ',' +
+    padding.bottom +
+    ',' +
+    padding.left;
   let deduped: number[];
   let stop: boolean;
   if (cache.current !== null && cache.current.key === cacheKey) {
@@ -966,17 +1200,8 @@ export function useSnapOffsets(
     stop = false;
     registry.targets.forEach(t => {
       if (t.stop) stop = true;
-      const align = alignForAxis(t.align, horizontal);
-      if (align === 'none') return;
-      const pos = horizontal ? t.x : t.y;
-      const size = horizontal ? t.w : t.h;
-      let off: number;
-      if (align === 'center') off = pos + size / 2 - viewport / 2;
-      else if (align === 'end') off = pos + size - viewport;
-      else off = pos;
-      if (off < 0) off = 0;
-      if (off > maxOff) off = maxOff;
-      offsets.push(off);
+      const off = computeTargetSnapOffset(t, padding, horizontal, viewport, maxOff);
+      if (off !== null) offsets.push(off);
     });
     offsets.sort((a, b) => a - b);
     deduped = offsets.length === 0 ? offsets : [offsets[0]];
@@ -989,6 +1214,80 @@ export function useSnapOffsets(
   const out: ElementProps = { ...elementProps, snapToOffsets: deduped };
   if (stop && out.disableIntervalMomentum === undefined) out.disableIntervalMomentum = true;
   return out;
+}
+
+const SNAP_MATCH_TOLERANCE = 1;
+
+/** Set the settled snap child id on `entry` for `axis`, notifying on change. */
+export function setSnappedChild(
+  entry: ScrollTimelineEntry,
+  axis: 'x' | 'y',
+  childId: string | null
+): void {
+  if (entry.snapped[axis] === childId) return;
+  entry.snapped[axis] = childId;
+  notifyRegistry(entry.snapped);
+}
+
+/**
+ * Resolve which registered snap target (if any) matches `scrollOffset`
+ * along `axis` and update `entry.snapped[axis]`.
+ */
+export function updateSnappedState(
+  entry: ScrollTimelineEntry,
+  axis: 'x' | 'y',
+  scrollOffset: number,
+  viewport: number,
+  maxOff: number
+): string | null {
+  const horizontal = axis === 'x';
+  let bestId: string | null = null;
+  let bestDist = SNAP_MATCH_TOLERANCE;
+  entry.snapTargets.targets.forEach(t => {
+    if (t.childId === undefined) return;
+    const off = computeTargetSnapOffset(t, entry.scrollPadding, horizontal, viewport, maxOff);
+    if (off === null) return;
+    const dist = Math.abs(off - scrollOffset);
+    if (dist <= bestDist) {
+      bestDist = dist;
+      bestId = t.childId;
+    }
+  });
+  setSnappedChild(entry, axis, bestId);
+  return bestId;
+}
+
+/**
+ * Subscribe to whether `childId` is the currently settled snap target
+ * along `axis` (`'x'`, `'y'`, or `'both'`, default `'both'`).
+ */
+export function useIsSnapped(childId: string, axis: 'x' | 'y' | 'both' = 'both'): boolean {
+  const m = useSnappedMask(childId);
+  return axis === 'x' ? (m & 1) !== 0 : axis === 'y' ? (m & 2) !== 0 : m !== 0;
+}
+
+/**
+ * Subscribe once to whether `childId` is snapped on either axis.
+ * Returns a bitmask: bit 1 (`1`) = x, bit 2 (`2`) = y, `3` = both.
+ */
+export function useSnappedMask(childId: string): number {
+  const timelines = React.useContext(ScrollTimelineContext);
+  const snapped = timelines.nearest !== null ? timelines.nearest.snapped : null;
+  const subscribe = React.useCallback(
+    (cb: () => void) => {
+      if (snapped === null) return noopUnsubscribe;
+      snapped.listeners.add(cb);
+      return () => {
+        snapped.listeners.delete(cb);
+      };
+    },
+    [snapped]
+  );
+  const getSnapshot = React.useCallback(() => {
+    if (snapped === null) return 0;
+    return (snapped.x === childId ? 1 : 0) | (snapped.y === childId ? 2 : 0);
+  }, [snapped, childId]);
+  return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 /** True under test renderers, where view tags never resolve by design. */
@@ -1033,6 +1332,7 @@ export function getAnimatedComponentCached(target: NativeTarget): NativeTarget |
 }
 
 interface StickyLayout {
+  height: number;
   width: number;
   x: number;
   y: number;
@@ -1086,7 +1386,7 @@ let stickyIdCounter = 0;
  * comes from its parent-relative onLayout. Hook order is unconditional;
  * `active` only gates the work.
  */
-export function useStickyPosition(active: boolean): StickyPosition {
+export function useStickyPosition(active: boolean, stickyTop?: number): StickyPosition {
   const timelines = React.useContext(ScrollTimelineContext);
   const [layout, setLayout] = React.useState<StickyLayout | null>(null);
   const layoutRef = React.useRef<StickyLayout | null>(null);
@@ -1096,11 +1396,26 @@ export function useStickyPosition(active: boolean): StickyPosition {
   const cloneRef = React.useRef<React.ReactElement | null>(null);
 
   const entry = active ? timelines.nearest : null;
+  const inset = typeof stickyTop === 'number' && Number.isFinite(stickyTop) ? stickyTop : 0;
   const layoutY = layout === null ? null : layout.y;
+  const layoutH = layout === null ? 0 : layout.height;
+  const threshold = layoutY === null ? null : layoutY - inset;
+
+  useRegistryVersion(entry !== null ? entry.stickyPositions : null);
+
+  let nextStickyY: number | null = null;
+  if (entry !== null && layoutY !== null) {
+    entry.stickyPositions.positions.forEach((pos, otherId) => {
+      if (otherId === idRef.current) return;
+      if (pos.y > layoutY && (nextStickyY === null || pos.y < nextStickyY)) {
+        nextStickyY = pos.y;
+      }
+    });
+  }
 
   const fades = React.useMemo(() => {
-    if (entry === null || layoutY === null) {
-      if (__DEV__ && isDebugEnabled() && active) {
+    if (entry === null || threshold === null) {
+      if (isDebugEnabled() && __DEV__ && active) {
         dbg(
           'sticky: twin not built,',
           entry === null ? 'no styled scroll container in scope' : 'awaiting onLayout'
@@ -1108,18 +1423,29 @@ export function useStickyPosition(active: boolean): StickyPosition {
       }
       return null;
     }
-    if (__DEV__ && isDebugEnabled()) {
-      dbg('sticky: overlay twin pinned, layoutY =', layoutY);
+    if (isDebugEnabled() && __DEV__) {
+      dbg('sticky: overlay twin pinned, threshold =', threshold);
     }
     const offset = axisOffsetNode(entry, 'block', true);
     // Half a pixel of scroll swaps the twins; both opacities read the
     // same UI-thread value, so they are complementary every frame.
-    const inputRange = [layoutY - 0.5, layoutY];
+    const inputRange = [threshold - 0.5, threshold];
+    let pushTranslateY: AnimatedInterpolationNode | null = null;
+    if (nextStickyY !== null && layoutH > 0) {
+      const pushEnd = nextStickyY - inset;
+      const pushStart = pushEnd - layoutH;
+      pushTranslateY = offset.interpolate({
+        extrapolate: 'clamp',
+        inputRange: [pushStart, pushEnd],
+        outputRange: [0, -layoutH],
+      });
+    }
     return {
       cloneOpacity: offset.interpolate({ extrapolate: 'clamp', inputRange, outputRange: [0, 1] }),
       inFlowOpacity: offset.interpolate({ extrapolate: 'clamp', inputRange, outputRange: [1, 0] }),
+      pushTranslateY,
     };
-  }, [entry, layoutY]);
+  }, [entry, inset, layoutH, nextStickyY, threshold]);
 
   const layer = React.useMemo(
     () => (fades === null ? null : { opacity: fades.inFlowOpacity }),
@@ -1146,17 +1472,17 @@ export function useStickyPosition(active: boolean): StickyPosition {
   // remove and re-add the Animated listener every render.
   const subscribeStuck = React.useCallback(
     (onStoreChange: () => void) => {
-      if (entry === null || layoutY === null) return noopUnsubscribe;
+      if (entry === null || threshold === null) return noopUnsubscribe;
       const sub = entry.offsetY.addListener(onStoreChange);
       return () => entry.offsetY.removeListener(sub);
     },
-    [entry, layoutY]
+    [entry, threshold]
   );
   const getStuck = React.useCallback(() => {
-    if (entry === null || layoutY === null) return false;
+    if (entry === null || threshold === null) return false;
     const v = typeof entry.offsetY.__getValue === 'function' ? entry.offsetY.__getValue() : 0;
-    return v >= layoutY;
-  }, [entry, layoutY]);
+    return v >= threshold;
+  }, [entry, threshold]);
   const stuck = React.useSyncExternalStore(subscribeStuck, getStuck, getStuck);
 
   // Publish the twin built by register() below. Runs every render: the
@@ -1178,7 +1504,9 @@ export function useStickyPosition(active: boolean): StickyPosition {
   React.useEffect(() => {
     if (entry === null) return;
     const registry = entry.stickyClones;
+    const positions = entry.stickyPositions;
     return () => {
+      if (positions.positions.delete(idRef.current)) notifyRegistry(positions);
       if (registry.clones.delete(idRef.current)) notifyRegistry(registry);
     };
   }, [entry]);
@@ -1194,8 +1522,28 @@ export function useStickyPosition(active: boolean): StickyPosition {
       const l = e?.nativeEvent?.layout;
       if (l && typeof l.y === 'number') {
         const prev = layoutRef.current;
-        if (prev === null || prev.x !== l.x || prev.y !== l.y || prev.width !== l.width) {
-          setLayout({ width: l.width, x: l.x, y: l.y });
+        const h = typeof l.height === 'number' ? l.height : 0;
+        if (
+          prev === null ||
+          prev.x !== l.x ||
+          prev.y !== l.y ||
+          prev.width !== l.width ||
+          prev.height !== h
+        ) {
+          setLayout({ height: h, width: l.width, x: l.x, y: l.y });
+          if (entry !== null) {
+            const posReg = entry.stickyPositions;
+            const prevPos = posReg.positions.get(idRef.current);
+            if (
+              prevPos === undefined ||
+              prevPos.y !== l.y ||
+              prevPos.height !== h ||
+              prevPos.top !== inset
+            ) {
+              posReg.positions.set(idRef.current, { height: h, top: inset, y: l.y });
+              notifyRegistry(posReg);
+            }
+          }
         }
       }
       if (typeof userOnLayout === 'function') userOnLayout(e);
@@ -1220,6 +1568,16 @@ export function useStickyPosition(active: boolean): StickyPosition {
       return;
     }
     const { onLayout: _onLayout, ref: _ref, style: _style, ...rest } = props;
+    const pinStyle: Dict<unknown> = {
+      left: layout.x,
+      opacity: fades.cloneOpacity,
+      position: 'absolute',
+      top: inset,
+      width: layout.width,
+    };
+    if (fades.pushTranslateY !== null) {
+      pinStyle.transform = [{ translateY: fades.pushTranslateY }];
+    }
     // The overlay host sits outside the element's subtree, so the twin carries the element's own context value to its descendants.
     cloneRef.current = React.createElement(
       NativeStyleContext.Provider,
@@ -1229,16 +1587,7 @@ export function useStickyPosition(active: boolean): StickyPosition {
         accessibilityElementsHidden: !stuck,
         importantForAccessibility: stuck ? 'auto' : 'no-hide-descendants',
         pointerEvents: stuck ? 'auto' : 'none',
-        style: [
-          style,
-          {
-            left: layout.x,
-            opacity: fades.cloneOpacity,
-            position: 'absolute',
-            top: 0,
-            width: layout.width,
-          },
-        ],
+        style: [style, pinStyle],
       })
     );
   };

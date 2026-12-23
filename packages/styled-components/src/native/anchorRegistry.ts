@@ -16,45 +16,73 @@ import { useComposedRef, type ElementProps } from './composeRef';
 import { warnOnce } from './transform/dev';
 
 export interface AnchorRect {
+  height: number;
+  parentHeight?: number;
+  parentWidth?: number;
+  width: number;
   x: number;
   y: number;
-  width: number;
-  height: number;
 }
 
-const rects = new Map<string, AnchorRect>();
-const listeners = new Set<() => void>();
-let version = 0;
+interface AnchorRegistryState {
+  listeners: Set<() => void>;
+  rects: Map<string, AnchorRect>;
+  version: number;
+}
 
-function notify(): void {
-  version++;
-  for (const l of listeners) l();
+const ANCHOR_REGISTRY_SYMBOL = Symbol.for('styled-components.native.anchors');
+
+function getAnchorState(): AnchorRegistryState {
+  const g = globalThis as Record<symbol, AnchorRegistryState | undefined>;
+  let state = g[ANCHOR_REGISTRY_SYMBOL];
+  if (state === undefined) {
+    state = {
+      listeners: new Set(),
+      rects: new Map(),
+      version: 0,
+    };
+    g[ANCHOR_REGISTRY_SYMBOL] = state;
+  }
+  return state;
+}
+
+function notify(state: AnchorRegistryState): void {
+  state.version++;
+  for (const l of state.listeners) l();
 }
 
 export function setAnchorRect(name: string, rect: AnchorRect): void {
-  const prev = rects.get(name);
+  const state = getAnchorState();
+  const prev = state.rects.get(name);
   if (
     prev !== undefined &&
     Math.abs(prev.x - rect.x) < 0.5 &&
     Math.abs(prev.y - rect.y) < 0.5 &&
     Math.abs(prev.width - rect.width) < 0.5 &&
-    Math.abs(prev.height - rect.height) < 0.5
+    Math.abs(prev.height - rect.height) < 0.5 &&
+    prev.parentWidth === rect.parentWidth &&
+    prev.parentHeight === rect.parentHeight
   ) {
     return;
   }
-  rects.set(name, rect);
-  notify();
+  state.rects.set(name, rect);
+  notify(state);
 }
 
+/** Publish an anchor rect with optional parent container dimensions for bottom/right insets. */
+export const publishAnchorRect = setAnchorRect;
+
 export function removeAnchor(name: string): void {
-  if (rects.delete(name)) notify();
+  const state = getAnchorState();
+  if (state.rects.delete(name)) notify(state);
 }
 
 export function getAnchorRect(name: string): AnchorRect | undefined {
-  return rects.get(name);
+  return getAnchorState().rects.get(name);
 }
 
 export function subscribeAnchors(listener: () => void): () => void {
+  const { listeners } = getAnchorState();
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
@@ -62,14 +90,15 @@ export function subscribeAnchors(listener: () => void): () => void {
 }
 
 export function getAnchorVersion(): number {
-  return version;
+  return getAnchorState().version;
 }
 
 /** Test-only: clear all anchors without notifying. */
 export function resetAnchorsForTest(): void {
-  rects.clear();
-  listeners.clear();
-  version = 0;
+  const state = getAnchorState();
+  state.rects.clear();
+  state.listeners.clear();
+  state.version = 0;
 }
 
 /**

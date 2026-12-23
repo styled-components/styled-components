@@ -410,7 +410,7 @@ describe('view progress timelines, render integration (§3.3.1 view() notation)'
     expect(opacityOf(tree)).toBe(1);
   });
 
-  it('a non-default view-timeline inset warns once and is ignored', () => {
+  it('a non-default view-timeline inset shrinks the visibility range without warning', () => {
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     const Subject = styled.View.withConfig({ displayName: 'VTInsetSubject' })`
       height: 100px;
@@ -438,6 +438,14 @@ describe('view progress timelines, render integration (§3.3.1 view() notation)'
     act(() => {
       findSubject(tree).props.onLayout(layoutEvent(600, 100));
     });
+    // Visibility range is [10, 490]; cover range is [110, 690] (mid-point 400).
+    act(() => {
+      findScroller(tree).props.onScroll(scrollEvent(110));
+    });
+    act(() => {
+      findScroller(tree).props.onScroll(scrollEvent(110));
+    });
+    expect(opacityOf(tree)).toBeCloseTo(0);
     act(() => {
       findScroller(tree).props.onScroll(scrollEvent(400));
     });
@@ -445,8 +453,7 @@ describe('view progress timelines, render integration (§3.3.1 view() notation)'
       findScroller(tree).props.onScroll(scrollEvent(400));
     });
     const insetWarn = warnSpy.mock.calls.find(c => /view-timeline inset/.test(c[0]));
-    expect(insetWarn).toBeDefined();
-    // The timeline still runs with the scrollport as the visibility range.
+    expect(insetWarn).toBeUndefined();
     expect(opacityOf(tree)).toBeCloseTo(0.5);
     warnSpy.mockRestore();
   });
