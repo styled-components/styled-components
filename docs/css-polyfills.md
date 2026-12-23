@@ -11,6 +11,7 @@ The procedure for a new polyfill, or when revisiting an existing one (also appli
 3. Write the tests FIRST (TDD). Run the block; record which currently fail.
 4. Implement to make failing tests pass. Resist re-shaping passing tests to match the implementation; the spec is the source of truth.
 5. Run the full native + main jest suites for regressions.
+6. Add or extend a corresponding verifiable widget in `packages/native-showcase/src/widgets/` (registered in `src/widgets/registry.ts` with a deep-linkable slug) so the feature is visually verifiable across iOS, Android, and rn-web in light and dark mode.
 
 Once the spec block is green, the polyfill internals (tokenization, AST shape, evaluator) are free to refactor. The block locks user-observable behavior.
 

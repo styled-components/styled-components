@@ -7,7 +7,7 @@ The v7 native engine has a pluggable animation contract (`src/native/animation/t
 | Animated   | `src/native/animation/index.ts`  | Hermes target, by default                          |
 | Reanimated | `src/native/reanimated/index.ts` | User imports `styled-components/native/reanimated` |
 
-The Animated adapter registers itself when the native engine loads. Importing the reanimated subpath registers the reanimated adapter, replacing the default.
+The Animated adapter registers itself when the native engine loads. Importing the reanimated subpath registers the reanimated adapter, replacing the default. When using `styled-components/native/core`, no animation adapter or optional feature pack registers automatically; import the desired pack under `styled-components/native/features/*` to opt in.
 
 The rn-web bundle has no animation adapter. Its entry (`src/native/web-bridge/index.tsx`) builds on the web styling pipeline and never imports the native engine, so `animation*`, `transition*`, and `@keyframes` reach the browser as real CSS and the browser runs them, so support and behavior follow the browser. `treeshake.test.ts` locks the engine out of that bundle.
 
@@ -49,12 +49,11 @@ CSS Animations L1+L2, Transitions L1+L2, Easing L1+L2.
 ### Scroll-driven timelines
 
 - **`animation-timeline: scroll()` + named scroll timelines + `animation-range`**: progress comes from the scroller's offset instead of the timing engine; iteration count, direction, and attachment ranges remap onto a segmented interpolation over the finite range. Styled scroll containers publish offset/extent through `ScrollTimelineContext`. Each entry carries TWO offset value pairs: a UI-thread pair mapped via `Animated.attachNativeEvent` that drives native-driver-eligible keyframes (opacity, transforms) in lockstep with the finger, and a JS pair fed from the JS scroll handler for everything else (width, colors); a single shared pair would either tag layout-prop interpolations native (hard error) or leave UI-thread consumers lagging. The JS handler echoes offsets into both pairs so the native pair stays readable before attachment.
-- **`animation-timeline: view()`**: the subject's onLayout places its visibility range within the scroller; the named view ranges (`cover`, `contain`, `entry`, `exit`, `entry-crossing`, `exit-crossing`, `scroll`) resolve through the same boundary resolver as `animation-range`. Subjects must be direct children of the scroll container (onLayout coordinates are parent-relative).
+- **`animation-timeline: view()` + `view-timeline-*` + `view-timeline-inset`**: the subject's onLayout places its visibility range within the scroller; the named view ranges (`cover`, `contain`, `entry`, `exit`, `entry-crossing`, `exit-crossing`, `scroll`) resolve through the same boundary resolver as `animation-range`. Named view timelines (`view-timeline`, `view-timeline-name`, `view-timeline-axis`, `view-timeline-inset`) register on the nearest styled scroll container and shrink or expand the visibility range without warning. Subjects must be direct children of the scroll container (onLayout coordinates are parent-relative).
 
 ### Gaps
 
 - **`scroll(root)` / `scroll(self)`**: no document viewport scroller on RN; self-referencing scrollers aren't wired. Inactive with a dev warning.
-- **Named view timelines (`view-timeline-*`) and `view-timeline-inset`**: not implemented; a declared inset warns and the visibility range stays the scrollport.
 - **Scroll-driven fill-mode**: progress clamps at the attachment-range edges, so edge frames hold (the `both` behavior) regardless of the declared fill-mode.
 - **Infinite iteration count under a scroll timeline**: inactive with a dev warning.
 - **Reanimated adapter**: its CSS layer is time-based; any `animation-timeline` animation warns and is skipped there.
