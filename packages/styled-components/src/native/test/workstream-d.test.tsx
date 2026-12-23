@@ -790,4 +790,54 @@ describe('Wave 3/4 query, supports, and container regression tests', () => {
     ] as Map<string, unknown>;
     expect(propMap.get('--len')).toEqual(getCssPropertyRegistration('--len'));
   });
+
+  it('rejects media-only features inside @container queries', () => {
+    const containerCtx = { named: {}, nearest: { height: 200, width: 300 } };
+    const env = makeEnv();
+    expect(
+      conditionMatches(
+        { condition: '(hover: none)', styles: {}, type: 'container' },
+        env,
+        containerCtx
+      )
+    ).toBe(false);
+    expect(
+      conditionMatches(
+        { condition: '(prefers-reduced-motion: no-preference)', styles: {}, type: 'container' },
+        env,
+        containerCtx
+      )
+    ).toBe(false);
+    expect(
+      conditionMatches(
+        { condition: '(pointer: coarse)', styles: {}, type: 'container' },
+        env,
+        containerCtx
+      )
+    ).toBe(false);
+  });
+
+  it('evaluates @container style() against parent container custom properties, not own overrides', () => {
+    const Outer = styled.View`
+      --tone: cool;
+    `;
+    const Inner = styled.View`
+      --tone: warm;
+      background-color: #111111;
+      @container style(--tone: warm) {
+        background-color: #ff0000;
+      }
+      @container style(--tone: cool) {
+        background-color: #0000ff;
+      }
+    `;
+    const tree = TestRenderer.create(
+      <Outer>
+        <Inner />
+      </Outer>
+    );
+    const views = tree.root.findAllByType(View);
+    const innerStyle = StyleSheet.flatten(views[1].props.style);
+    expect(innerStyle.backgroundColor).toBe('#0000ff');
+  });
 });

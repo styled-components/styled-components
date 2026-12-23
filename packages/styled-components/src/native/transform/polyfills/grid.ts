@@ -30,7 +30,7 @@ export function computeGridItemWidth(
     const step = template.minPx + colGap;
     const count = step > 0 ? Math.max(1, Math.floor((containerWidth + colGap) / step)) : 1;
     const clampedSpan = Math.max(1, Math.min(span, count));
-    const single = (containerWidth - colGap * (count - 1)) / count;
+    const single = Math.max(template.minPx, (containerWidth - colGap * (count - 1)) / count);
     return Math.round((single * clampedSpan + colGap * (clampedSpan - 1)) * 100) / 100;
   }
 

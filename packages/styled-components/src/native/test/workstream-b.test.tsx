@@ -601,6 +601,19 @@ describe('Workstream B: Cascade, Scoped Color-Scheme, Inheritance, CSS-Wide Keyw
       expect(flatOf(NarrowPanel).backgroundColor).toBe('#00aa55');
     });
 
+    it('resets sizing and positioning properties via all: initial', () => {
+      const ResetBox = styled.View`
+        width: 100px;
+        height: 80px;
+        top: 20px;
+        all: initial;
+      `;
+      const s = flatOf(ResetBox);
+      expect(s.width).toBe('auto');
+      expect(s.height).toBe('auto');
+      expect(s.top).toBe('auto');
+    });
+
     it('lifts special-case props from :enabled, :read-only, and :not(:read-only) pseudo buckets', () => {
       const EnabledClamp = styled(Text)`
         &:enabled {

@@ -295,7 +295,14 @@ export function pseudoStylesForState(
       if (entry.negate ? matches : !matches) continue;
     } else if (
       entry.type !== 'attr' &&
-      !conditionMatches(entry, env, containerCtx, resolveEnv.customProperties)
+      !conditionMatches(
+        entry,
+        env,
+        containerCtx,
+        resolveEnv.parentCustomProperties !== undefined
+          ? resolveEnv.parentCustomProperties
+          : resolveEnv.customProperties
+      )
     ) {
       // media / container / supports environmental gate.
       continue;

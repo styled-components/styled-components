@@ -705,4 +705,9 @@ describe('FixedPortalHost and FixedPortal', () => {
       spy.mockRestore();
     }
   });
+
+  it('clamps repeat(auto-fill, minmax(px, 1fr)) track width to minPx when container is narrower', () => {
+    const tpl: GridTemplate = { kind: 'auto', minPx: 200, mode: 'auto-fill' };
+    expect(computeGridItemWidth(tpl, 100, 10, 0, 1)).toBe(200);
+  });
 });

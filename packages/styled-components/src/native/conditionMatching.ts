@@ -18,6 +18,7 @@ const CONTAINER_ENV: ExtendedMediaQueryEnv = {
   fontScale: 1,
   hasContainerSize: true,
   height: 0,
+  isContainerQuery: true,
   pixelRatio: 1,
   reduceMotion: false,
   width: 0,
@@ -140,7 +141,11 @@ export function matchConditionals(
     }
     // media / container / supports;optionally gated on attrs too
     // when the at-rule body contained a nested attribute selector.
-    if (!conditionMatches(entry, env, containerCtx, resolveEnv.customProperties)) continue;
+    const containerProps =
+      resolveEnv.parentCustomProperties !== undefined
+        ? resolveEnv.parentCustomProperties
+        : resolveEnv.customProperties;
+    if (!conditionMatches(entry, env, containerCtx, containerProps)) continue;
     if (entry.attrs && !attrMatches(entry, props)) continue;
     pushMatched(out, entry, resolveEnv);
   }

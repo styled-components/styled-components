@@ -21,6 +21,7 @@ export interface ExtendedMediaQueryEnv extends MediaQueryEnv {
   hasContainerSize?: boolean;
   hover?: 'hover' | 'none';
   invertColors?: boolean;
+  isContainerQuery?: boolean;
   pointer?: 'coarse' | 'fine' | 'none';
   prefersContrast?: 'more' | 'no-preference';
   reduceTransparency?: boolean;
@@ -714,6 +715,7 @@ function matchFeature(f: Feature, env: ExtendedMediaQueryEnv): Tri {
       if (env.hasContainerSize === false) return null;
       return env.height <= f.value;
     case 'range': {
+      if (f.dim === 'resolution' && env.isContainerQuery) return null;
       if (f.dim !== 'resolution' && env.hasContainerSize === false) return null;
       const current =
         f.dim === 'width' ? env.width : f.dim === 'height' ? env.height : env.pixelRatio;
@@ -733,22 +735,28 @@ function matchFeature(f: Feature, env: ExtendedMediaQueryEnv): Tri {
       if (env.hasContainerSize === false) return null;
       return (env.height >= env.width ? 'portrait' : 'landscape') === f.value;
     case 'colorScheme':
+      if (env.isContainerQuery) return null;
       return env.colorScheme === f.value;
     case 'reduceMotion':
+      if (env.isContainerQuery) return null;
       return f.value === 'reduce' ? env.reduceMotion : !env.reduceMotion;
     case 'reduceTransparency': {
+      if (env.isContainerQuery) return null;
       const enabled = env.reduceTransparency === true;
       return f.value === 'reduce' ? enabled : !enabled;
     }
     case 'invertedColors': {
+      if (env.isContainerQuery) return null;
       const enabled = env.invertColors === true;
       return f.value === 'inverted' ? enabled : !enabled;
     }
     case 'prefersContrast': {
+      if (env.isContainerQuery) return null;
       const current = env.prefersContrast ?? 'no-preference';
       return current === f.value;
     }
     case 'resolution': {
+      if (env.isContainerQuery) return null;
       const ratio = env.pixelRatio;
       if (f.exact !== undefined && Math.abs(ratio - f.exact) > 1e-9) return false;
       if (f.min !== undefined && ratio < f.min - 1e-9) return false;
@@ -756,10 +764,12 @@ function matchFeature(f: Feature, env: ExtendedMediaQueryEnv): Tri {
       return true;
     }
     case 'hover': {
+      if (env.isContainerQuery) return null;
       const current = f.any ? (env.anyHover ?? 'none') : (env.hover ?? 'none');
       return current === f.value;
     }
     case 'pointer': {
+      if (env.isContainerQuery) return null;
       const current = f.any ? (env.anyPointer ?? 'coarse') : (env.pointer ?? 'coarse');
       return current === f.value;
     }
@@ -1115,6 +1125,7 @@ export function useContainerQuery(query: string, name?: string): boolean {
     fontScale: 1,
     hasContainerSize: container !== null,
     height: container ? container.height : 0,
+    isContainerQuery: true,
     pixelRatio: 1,
     reduceMotion: false,
     width: container ? container.width : 0,

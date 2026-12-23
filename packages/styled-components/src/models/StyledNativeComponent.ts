@@ -727,7 +727,14 @@ function collectConditionalSpecialCases(
       matched = entry.negate ? !m : m;
     } else {
       matched =
-        conditionMatches(entry, env, containerCtx, resolveEnv.customProperties) &&
+        conditionMatches(
+          entry,
+          env,
+          containerCtx,
+          resolveEnv.parentCustomProperties !== undefined
+            ? resolveEnv.parentCustomProperties
+            : resolveEnv.customProperties
+        ) &&
         (!entry.attrs || attrMatches(entry, props));
     }
     if (matched) {
@@ -777,7 +784,14 @@ function collectConditionalSpecialCases(
         if (entry.negate ? m : !m) continue;
       } else if (
         entry.type !== 'attr' &&
-        !conditionMatches(entry, env, containerCtx, resolveEnv.customProperties)
+        !conditionMatches(
+          entry,
+          env,
+          containerCtx,
+          resolveEnv.parentCustomProperties !== undefined
+            ? resolveEnv.parentCustomProperties
+            : resolveEnv.customProperties
+        )
       ) {
         continue;
       }

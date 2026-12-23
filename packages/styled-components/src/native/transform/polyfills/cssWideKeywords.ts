@@ -99,59 +99,10 @@ export const INITIAL_VALUES: Readonly<Record<string, unknown>> = {
 
 const ALL_EXCLUDED_KEYS: ReadonlySet<string> = new Set(['direction', 'unicodeBidi']);
 
-/** Keys expanded by `all: initial | unset | inherit`. */
-const ALL_SHORTHAND_KEYS: ReadonlyArray<string> = [
-  'alignContent',
-  'alignItems',
-  'alignSelf',
-  'backgroundColor',
-  'borderBottomLeftRadius',
-  'borderBottomRightRadius',
-  'borderBottomWidth',
-  'borderColor',
-  'borderLeftWidth',
-  'borderRadius',
-  'borderRightWidth',
-  'borderStyle',
-  'borderTopLeftRadius',
-  'borderTopRightRadius',
-  'borderTopWidth',
-  'borderWidth',
-  'boxShadow',
-  'color',
-  'display',
-  'filter',
-  'flexBasis',
-  'flexDirection',
-  'flexGrow',
-  'flexShrink',
-  'flexWrap',
-  'fontFamily',
-  'fontSize',
-  'fontStyle',
-  'fontWeight',
-  'gap',
-  'isolation',
-  'justifyContent',
-  'letterSpacing',
-  'lineHeight',
-  'marginBottom',
-  'marginLeft',
-  'marginRight',
-  'marginTop',
-  'mixBlendMode',
-  'opacity',
-  'overflow',
-  'paddingBottom',
-  'paddingLeft',
-  'paddingRight',
-  'paddingTop',
-  'pointerEvents',
-  'position',
-  'textAlign',
-  'textTransform',
-  'transform',
-];
+/** Keys expanded by `all: initial | unset | inherit`, derived from `INITIAL_VALUES`. */
+const ALL_SHORTHAND_KEYS: ReadonlyArray<string> = Object.keys(INITIAL_VALUES).filter(
+  k => !ALL_EXCLUDED_KEYS.has(k)
+);
 
 const hasOwn = Object.prototype.hasOwnProperty;
 
