@@ -1026,3 +1026,103 @@ describe('server component shim (minified)', () => {
     ]);
   });
 });
+
+describe('native core and feature packs cross-bundle registration (minified)', () => {
+  const SYMBOLS = [
+    Symbol.for('styled-components.native.adapter'),
+    Symbol.for('styled-components.native.anchors'),
+    Symbol.for('styled-components.native.features'),
+    Symbol.for('styled-components.native.shorthands'),
+  ];
+
+  const createMockRN = () => ({
+    AccessibilityInfo: {
+      addEventListener: () => ({ remove: () => {} }),
+      isReduceMotionEnabled: () => Promise.resolve(false),
+    },
+    Animated: {
+      Value: class Value {
+        constructor(v) {
+          this.v = v;
+        }
+        interpolate() {
+          return this;
+        }
+        setValue(v) {
+          this.v = v;
+        }
+      },
+      createAnimatedComponent: comp => comp,
+      parallel: () => ({ start: () => {}, stop: () => {} }),
+      timing: () => ({ start: () => {}, stop: () => {} }),
+    },
+    Appearance: {
+      addChangeListener: () => ({ remove: () => {} }),
+      getColorScheme: () => 'light',
+    },
+    Dimensions: {
+      addEventListener: () => ({ remove: () => {} }),
+      get: () => ({ height: 812, width: 375 }),
+    },
+    PixelRatio: {
+      get: () => 2,
+      getFontScale: () => 1,
+      roundToNearestPixel: n => Math.round(n * 2) / 2,
+    },
+    Platform: {
+      OS: 'ios',
+      Version: '18.0',
+      select: obj => obj.ios ?? obj.default,
+    },
+    StyleSheet: {
+      create: styles => styles,
+      flatten: style => style,
+      hairlineWidth: 0.5,
+    },
+    Text: 'Text',
+    View: 'View',
+  });
+
+  const clearSlots = () => {
+    for (const sym of SYMBOLS) delete globalThis[sym];
+  };
+
+  beforeEach(clearSlots);
+  afterEach(() => {
+    jest.dontMock('react-native');
+    clearSlots();
+  });
+
+  it('registers animations, anchor, grid, color-math, paint, and scroll packs into shared globalThis slots alongside core.native.js', () => {
+    jest.isolateModules(() => {
+      jest.doMock('react-native', createMockRN, { virtual: true });
+      const core = require(path.join(bridgeDir, 'core.native.js'));
+      expect(typeof core.default).toBe('function');
+
+      require(path.join(bridgeDir, 'features/animations.native.js'));
+      require(path.join(bridgeDir, 'features/anchor.native.js'));
+      require(path.join(bridgeDir, 'features/grid.native.js'));
+      require(path.join(bridgeDir, 'features/color-math.native.js'));
+      const paint = require(path.join(bridgeDir, 'features/paint.native.js'));
+      const scroll = require(path.join(bridgeDir, 'features/scroll.native.js'));
+      expect(typeof paint.registerPaint).toBe('function');
+      expect(typeof scroll.registerScroll).toBe('function');
+
+      const adapterSlot = globalThis[Symbol.for('styled-components.native.adapter')];
+      expect(adapterSlot?.activeAdapter?.id).toBe('animated');
+
+      const featuresSlot = globalThis[Symbol.for('styled-components.native.features')];
+      expect(featuresSlot?.anchorPack).toBeDefined();
+      expect(featuresSlot?.colorMathPack).toBeDefined();
+      expect(featuresSlot?.elementPolyfillFn).toBeDefined();
+      expect(featuresSlot?.gridPack).toBeDefined();
+
+      const shorthandsSlot = globalThis[Symbol.for('styled-components.native.shorthands')];
+      expect(typeof shorthandsSlot?.registry?.animation).toBe('function');
+      expect(typeof shorthandsSlot?.registry?.positionArea).toBe('function');
+      expect(typeof shorthandsSlot?.registry?.gridTemplateColumns).toBe('function');
+      expect(typeof shorthandsSlot?.registry?.scrollSnapType).toBe('function');
+      expect(typeof shorthandsSlot?.registry?.cornerShape).toBe('function');
+    });
+  });
+});
