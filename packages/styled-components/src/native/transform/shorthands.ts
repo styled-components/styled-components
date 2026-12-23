@@ -12,12 +12,30 @@ import { Token } from './tokens';
  */
 export type ShorthandHandler = (tokens: Token[], rawValue: string) => Dict<unknown> | null;
 
-const registry: Record<string, ShorthandHandler> = Object.create(null);
+interface ShorthandRegistryState {
+  registry: Record<string, ShorthandHandler>;
+}
+
+const SHORTHAND_SYMBOL = Symbol.for('styled-components.native.shorthands');
+
+function getState(): ShorthandRegistryState {
+  const g = globalThis as Record<symbol, ShorthandRegistryState | undefined>;
+  let state = g[SHORTHAND_SYMBOL];
+  if (state === undefined) {
+    state = {
+      registry: Object.create(null),
+    };
+    g[SHORTHAND_SYMBOL] = state;
+  }
+  return state;
+}
 
 export function register(prop: string, handler: ShorthandHandler): void {
+  const { registry } = getState();
   registry[prop] = handler;
 }
 
 export function getShorthand(prop: string): ShorthandHandler | undefined {
+  const { registry } = getState();
   return registry[prop];
 }

@@ -176,7 +176,7 @@ describe('wrapComponentNots', () => {
     ['.c:not([x])[y]:not([z])', '.c:where(:not([x]))[y]:where(:not([z]))'],
     ['.c:not( [x] )', '.c:where(:not( [x] ))'],
     ['.c:not([x]):not(.a:hover)', '.c:where(:not([x]):not(.a:hover))'],
-    ['.c:not(:checked)', '.c:where(:not(:checked))'],
+    ['.c:not(:visited)', '.c:where(:not(:visited))'],
     ['.c:not(:hover.a)', '.c:where(:not(:hover.a))'],
     ['.c.c:not([a])', '.c.c:where(:not([a]))'],
     ['.c:NOT([x])', '.c:where(:NOT([x]))'],

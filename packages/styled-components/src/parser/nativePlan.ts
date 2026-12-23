@@ -1,9 +1,12 @@
 import { KNOWN_PSEUDOS } from '../native/pseudoBits';
 import * as $ from '../utils/charCodes';
 import {
+  AncestorHop,
   AttrOperator,
   AttrSelector,
   ConditionalAttr,
+  HasInner,
+  HasStep,
   NativeAtClass,
   NativeRuleClass,
   NativeSelectorClass,
@@ -21,6 +24,24 @@ import { scanQPB, STOP_RBRACKET, STOP_RPAREN } from './parser';
  */
 export function classifyAtRuleNow(name: string, prelude: string): NativeAtClass {
   if (name === 'starting-style') return { kind: 'starting-style' };
+  if (name === 'custom-media') {
+    const trimmed = prelude.trim();
+    let i = 0;
+    while (i < trimmed.length && !$.isWS(trimmed.charCodeAt(i))) i++;
+    const cmName = trimmed.substring(0, i);
+    const cmQuery = trimmed.substring(i).trim();
+    if (!cmName.startsWith('--') || cmName.length <= 2 || cmQuery.length === 0) {
+      return { kind: 'unsupported', warn: 'unknown' };
+    }
+    return { kind: 'custom-media', name: cmName, query: cmQuery };
+  }
+  if (name === 'when') {
+    return { condition: prelude.trim(), kind: 'when' };
+  }
+  if (name === 'else') {
+    const trimmed = prelude.trim();
+    return { condition: trimmed.length > 0 ? trimmed : null, kind: 'else' };
+  }
   if (name === 'media' || name === 'container' || name === 'supports') {
     if (name === 'container') {
       // `${Component}` interpolation pre-stringifies as a class selector
@@ -28,7 +49,9 @@ export function classifyAtRuleNow(name: string, prelude: string): NativeAtClass 
       // <name>` slot the bare ident is wanted. Strip a leading dot from
       // the prelude before extraction so both the name and the
       // remaining condition substring stay consistent.
-      const normalizedPrelude = prelude.charCodeAt(0) === $.DOT ? prelude.substring(1) : prelude;
+      const trimmedPrelude = prelude.trim();
+      const normalizedPrelude =
+        trimmedPrelude.charCodeAt(0) === $.DOT ? trimmedPrelude.substring(1) : trimmedPrelude;
       const containerName = extractContainerName(normalizedPrelude);
       const condition = containerName
         ? normalizedPrelude.substring(containerName.length).replace(/^\s+/, '')
@@ -70,12 +93,25 @@ function classifySelector(sel: string): NativeSelectorClass {
     return attrSel === null ? { kind: 'unsupported' } : { kind: 'attr', selectors: [attrSel] };
   }
   if (c1 !== $.COLON) return { kind: 'unsupported' };
+  if (sel.charCodeAt(2) === $.COLON) {
+    return detectPseudoElement(sel) ?? { kind: 'unsupported' };
+  }
   const pseudoCls = detectPseudoTerms(sel);
   if (pseudoCls !== null) return pseudoCls;
   const fanOut = detectIsWhereStates(sel);
   if (fanOut) return { kind: 'pseudoFanOut', pseudos: fanOut };
-  // Sibling-position pseudo-classes, then `&:has(<simple>)`.
+  // Sibling-position pseudo-classes, then `&:has(<selector>)`.
   return detectNthChild(sel) ?? detectHas(sel) ?? { kind: 'unsupported' };
+}
+
+function detectPseudoElement(sel: string): NativeSelectorClass | null {
+  if (sel === '&::before') return { kind: 'pseudoElement', pseudoElement: 'before' };
+  if (sel === '&::after') return { kind: 'pseudoElement', pseudoElement: 'after' };
+  if (sel === '&::placeholder' || sel === '&::-webkit-input-placeholder') {
+    return { kind: 'pseudoElement', pseudoElement: 'placeholder' };
+  }
+  if (sel === '&::selection') return { kind: 'pseudoElement', pseudoElement: 'selection' };
+  return null;
 }
 
 /**
@@ -112,17 +148,94 @@ function parseSimpleInner(inner: string): NthOfBranch | null {
 
 /**
  * `&:has(<inner>)`: match when the element has a descendant matching
- * the inner simple selector. Supported inner forms: a styled-component
- * reference (post-fillAst class selector `.sc-FooId`) or a single
- * attribute selector. Compound / complex inner forms fall through.
+ * the inner selector. Supports:
+ * - simple: `${Component}`, `[attr]`, `[attr='value']`
+ * - direct child: `> ${Component}`
+ * - descendant/child chains: `${A} ${B}`, `${A} > ${B}`
+ * - compound attrs: `[a][b]`
+ * - pseudo-states: `:checked`, `:disabled`, etc.
  */
 function detectHas(sel: string): NativeSelectorClass | null {
   const prefix = '&:has(';
   if (!sel.startsWith(prefix) || sel.charCodeAt(sel.length - 1) !== $.CLOSE_PAREN) return null;
   const inner = sel.substring(prefix.length, sel.length - 1).trim();
-  const parsed = parseSimpleInner(inner);
+  const simple = parseSimpleInner(inner);
+  if (simple !== null) return { kind: 'has', inner: simple };
+  const parsed = parseHasInner(inner);
   if (parsed === null) return null;
   return { kind: 'has', inner: parsed };
+}
+
+function parseHasInner(raw: string): HasInner | null {
+  const steps: HasStep[] = [];
+  let i = 0;
+  const len = raw.length;
+  let pendingCombinator: 'child' | 'descendant' = 'descendant';
+  let sawFirst = false;
+
+  while (i < len) {
+    while (i < len && $.isWS(raw.charCodeAt(i))) i++;
+    if (i >= len) break;
+
+    if (raw.charCodeAt(i) === 0x3e /* > */) {
+      pendingCombinator = 'child';
+      i++;
+      while (i < len && $.isWS(raw.charCodeAt(i))) i++;
+      if (i >= len) return null;
+    } else if (sawFirst) {
+      pendingCombinator = 'descendant';
+    }
+
+    const step: HasStep = {};
+    if (pendingCombinator === 'child' || sawFirst) {
+      step.combinator = pendingCombinator;
+    }
+
+    let matchedAny = false;
+    while (i < len) {
+      const ch = raw.charCodeAt(i);
+      if (ch === $.DOT) {
+        if (step.id !== undefined) return null;
+        let end = i + 1;
+        while (end < len && $.isIdentChar(raw.charCodeAt(end))) end++;
+        if (end === i + 1) return null;
+        step.id = raw.substring(i + 1, end);
+        i = end;
+        matchedAny = true;
+      } else if (ch === $.OPEN_BRACKET) {
+        const end = findClosing(raw, i, STOP_RBRACKET);
+        if (end === -1) return null;
+        const attr = parseAttrInner(raw.substring(i + 1, end));
+        if (attr === null) return null;
+        if (step.attrs === undefined) step.attrs = [];
+        step.attrs.push(attr);
+        i = end + 1;
+        matchedAny = true;
+      } else if (ch === $.COLON) {
+        const parsedPseudo = parseSinglePseudoTerm(raw, i);
+        if (parsedPseudo === null) return null;
+        if (parsedPseudo.attr !== undefined) {
+          if (step.attrs === undefined) step.attrs = [];
+          step.attrs.push(parsedPseudo.attr);
+        } else if (parsedPseudo.term !== undefined) {
+          if (!HAS_SUPPORTED_PSEUDOS.has(parsedPseudo.term.pseudo)) return null;
+          if (step.pseudos === undefined) step.pseudos = [];
+          step.pseudos.push(parsedPseudo.term);
+        }
+        i = parsedPseudo.nextIndex;
+        matchedAny = true;
+      } else {
+        break;
+      }
+    }
+
+    if (!matchedAny) return null;
+    steps.push(step);
+    sawFirst = true;
+    pendingCombinator = 'descendant';
+  }
+
+  return steps.length > 0 ? { kind: 'chain', steps } : null;
 }
 
 /**
@@ -244,11 +357,12 @@ function detectNthChild(sel: string): NativeSelectorClass | null {
   }
 
   let tailTerms: PseudoTerm[] | null = null;
+  let tailAttrs: ConditionalAttr[] | null = null;
   if (headEnd < sel.length) {
-    const tailAttrs: ConditionalAttr[] = [];
-    tailTerms = parsePseudoRun(sel, headEnd, tailAttrs);
-    // A structural entry has no attribute slot, so a negated attribute after the head stays unsupported.
-    if (tailTerms === null || tailAttrs.length > 0 || tailTerms.length === 0) return null;
+    const attrs: ConditionalAttr[] = [];
+    tailTerms = parsePseudoRun(sel, headEnd, attrs);
+    if (tailTerms === null || (tailTerms.length === 0 && attrs.length === 0)) return null;
+    if (attrs.length > 0) tailAttrs = attrs;
   }
 
   const ofType = name.endsWith('type');
@@ -263,7 +377,8 @@ function detectNthChild(sel: string): NativeSelectorClass | null {
     if (parsed.of !== undefined) spec.of = parsed.of;
   }
   const cls: Extract<NativeSelectorClass, { kind: 'nthChild' }> = { kind: 'nthChild', spec };
-  if (tailTerms !== null) attachPseudoTerms(cls, tailTerms);
+  if (tailTerms !== null && tailTerms.length > 0) attachPseudoTerms(cls, tailTerms);
+  if (tailAttrs !== null) cls.attrs = tailAttrs;
   return cls;
 }
 
@@ -311,43 +426,74 @@ function detectPseudoTerms(sel: string): NativeSelectorClass | null {
   return cls;
 }
 
+function lookupPseudoName(raw: string): PseudoState | undefined {
+  const lower = raw.toLowerCase();
+  if (lower === 'dir(ltr)') return 'dirLtr';
+  if (lower === 'dir(rtl)') return 'dirRtl';
+  return KNOWN_PSEUDOS.get(lower);
+}
+
+/** Parse one `:pseudo`, `:dir(ltr|rtl)`, `:not(:pseudo)`, or `:not([attr])` starting at `start`. */
+function parseSinglePseudoTerm(
+  sel: string,
+  start: number
+): { attr?: ConditionalAttr; nextIndex: number; term?: PseudoTerm } | null {
+  if (sel.charCodeAt(start) !== $.COLON) return null;
+  if (sel.slice(start, start + 5).toLowerCase() === ':not(') {
+    const close = findClosing(sel, start + 4, STOP_RPAREN);
+    if (close === -1) return null;
+    const inner = sel.substring(start + 5, close).trim();
+    if (inner.charCodeAt(0) === $.OPEN_BRACKET) {
+      if (findClosing(inner, 0, STOP_RBRACKET) !== inner.length - 1) return null;
+      const attr = parseAttrInner(inner.substring(1, inner.length - 1));
+      if (attr === null) return null;
+      attr.negate = true;
+      return { attr, nextIndex: close + 1 };
+    }
+    if (inner.charCodeAt(0) !== $.COLON) return null;
+    const pseudo = lookupPseudoName(inner.substring(1));
+    if (!pseudo) return null;
+    return { nextIndex: close + 1, term: { negate: true, pseudo } };
+  }
+  if (sel.slice(start, start + 5).toLowerCase() === ':dir(') {
+    const close = findClosing(sel, start + 4, STOP_RPAREN);
+    if (close === -1) return null;
+    const dir = sel
+      .substring(start + 5, close)
+      .trim()
+      .toLowerCase();
+    if (dir !== 'ltr' && dir !== 'rtl') return null;
+    return {
+      nextIndex: close + 1,
+      term: { negate: false, pseudo: dir === 'ltr' ? 'dirLtr' : 'dirRtl' },
+    };
+  }
+  let end = start + 1;
+  while (end < sel.length) {
+    const c = sel.charCodeAt(end);
+    if (c === $.COLON || c === $.OPEN_BRACKET || c === $.DOT || $.isWS(c) || c === 0x3e) break;
+    end++;
+  }
+  if (end === start + 1) return null;
+  const pseudo = lookupPseudoName(sel.substring(start + 1, end));
+  if (!pseudo) return null;
+  return { nextIndex: end, term: { negate: false, pseudo } };
+}
+
 /**
  * The pseudo-class terms `sel` holds from index `start` (a `:`) to its end: each a known pseudo-class,
  * optionally wrapped in `:not(...)`, or null when anything else is there. A `:not([attr])` term is
- * pushed onto `attrs` as a negated attribute instead of returned. A single scan with `indexOf`, so
- * cost is linear in the selector length.
+ * pushed onto `attrs` as a negated attribute instead of returned. A single scan, so cost is linear.
  */
 function parsePseudoRun(sel: string, start: number, attrs: ConditionalAttr[]): PseudoTerm[] | null {
   const terms: PseudoTerm[] = [];
   let i = start;
   while (i < sel.length) {
-    if (sel.charCodeAt(i) !== $.COLON) return null;
-    const negate = sel.startsWith(':not(', i);
-    let name: string;
-    if (negate) {
-      const close = findClosing(sel, i + 4, STOP_RPAREN);
-      if (close === -1) return null;
-      const inner = sel.substring(i + 5, close).trim();
-      i = close + 1;
-      if (inner.charCodeAt(0) === $.OPEN_BRACKET) {
-        if (findClosing(inner, 0, STOP_RBRACKET) !== inner.length - 1) return null;
-        const attr = parseAttrInner(inner.substring(1, inner.length - 1));
-        if (attr === null) return null;
-        attr.negate = true;
-        attrs.push(attr);
-        continue;
-      }
-      if (inner.charCodeAt(0) !== $.COLON) return null;
-      name = inner.substring(1);
-    } else {
-      const next = sel.indexOf(':', i + 1);
-      const end = next === -1 ? sel.length : next;
-      name = sel.substring(i + 1, end);
-      i = end;
-    }
-    const pseudo = KNOWN_PSEUDOS.get(name);
-    if (!pseudo) return null;
-    terms.push({ negate, pseudo });
+    const parsed = parseSinglePseudoTerm(sel, i);
+    if (parsed === null) return null;
+    if (parsed.attr !== undefined) attrs.push(parsed.attr);
+    else if (parsed.term !== undefined) terms.push(parsed.term);
+    i = parsed.nextIndex;
   }
   return terms;
 }
@@ -367,54 +513,77 @@ function parsePseudoRun(sel: string, start: number, attrs: ConditionalAttr[]): P
  * stays visible to the chain as an ancestor.
  */
 function detectCombinator(sel: string): NativeSelectorClass | null {
-  // Caller verified leading `.`. Walk the styled-component id (`sc-` + ident chars + digits).
-  let i = 1;
-  while (i < sel.length) {
-    if (!$.isIdentChar(sel.charCodeAt(i))) break;
-    i++;
+  // Walk one or more `.sc-<id>` hops separated by whitespace / `>` / `+` / `~`, ending in `&[:pseudo]`.
+  const hops: Array<{
+    combinator: 'descendant' | 'child' | 'adjacent-sibling' | 'general-sibling';
+    id: string;
+  }> = [];
+  let j = 0;
+
+  while (j < sel.length) {
+    if (sel.charCodeAt(j) !== $.DOT) return null;
+    let end = j + 1;
+    while (end < sel.length && $.isIdentChar(sel.charCodeAt(end))) end++;
+    if (end === j + 1) return null;
+    const id = sel.substring(j + 1, end);
+    j = end;
+
+    let sawSpace = false;
+    while (j < sel.length && $.isWS(sel.charCodeAt(j))) {
+      sawSpace = true;
+      j++;
+    }
+
+    let combinator: 'descendant' | 'child' | 'adjacent-sibling' | 'general-sibling' = 'descendant';
+    const ch = sel.charCodeAt(j);
+    if (ch === 0x3e /* > */) {
+      combinator = 'child';
+      j++;
+      while (j < sel.length && $.isWS(sel.charCodeAt(j))) j++;
+    } else if (ch === 0x2b /* + */) {
+      combinator = 'adjacent-sibling';
+      j++;
+      while (j < sel.length && $.isWS(sel.charCodeAt(j))) j++;
+    } else if (ch === 0x7e /* ~ */) {
+      combinator = 'general-sibling';
+      j++;
+      while (j < sel.length && $.isWS(sel.charCodeAt(j))) j++;
+    } else if (!sawSpace) {
+      return null;
+    }
+
+    hops.push({ combinator, id });
+    if (sel.charCodeAt(j) === $.AMPERSAND) break;
   }
-  if (i === 1) return null;
-  const ancestorId = sel.substring(1, i);
-  // Whitespace mandatory before the combinator or descendant suffix.
-  let j = i;
-  let sawSpace = false;
-  while (j < sel.length && $.isWS(sel.charCodeAt(j))) {
-    sawSpace = true;
-    j++;
-  }
-  if (!sawSpace) return null;
-  // Optional combinator char: `>` (child), `+` (adjacent sibling),
-  // `~` (general sibling). Absent → descendant.
-  let combinator: 'descendant' | 'child' | 'adjacent-sibling' | 'general-sibling' = 'descendant';
-  const ch = sel.charCodeAt(j);
-  if (ch === 0x3e /* > */) {
-    combinator = 'child';
-    j++;
-    while (j < sel.length && $.isWS(sel.charCodeAt(j))) j++;
-  } else if (ch === 0x2b /* + */) {
-    combinator = 'adjacent-sibling';
-    j++;
-    while (j < sel.length && $.isWS(sel.charCodeAt(j))) j++;
-  } else if (ch === 0x7e /* ~ */) {
-    combinator = 'general-sibling';
-    j++;
-    while (j < sel.length && $.isWS(sel.charCodeAt(j))) j++;
-  }
-  // Must end with `&` optionally followed by a `:pseudo`. Compound
-  // forms (e.g. `&[attr]`, `&.cls`) are unsupported here.
-  if (sel.charCodeAt(j) !== $.AMPERSAND) return null;
+
+  if (hops.length === 0 || sel.charCodeAt(j) !== $.AMPERSAND) return null;
   j++;
   let pseudo: PseudoState | undefined;
   if (j < sel.length) {
     if (sel.charCodeAt(j) !== $.COLON) return null;
-    const name = sel.substring(j + 1);
-    const p = KNOWN_PSEUDOS.get(name);
+    const p = lookupPseudoName(sel.substring(j + 1));
     if (!p) return null;
     pseudo = p;
   }
+
+  if (hops.length === 1) {
+    const only = hops[0];
+    return pseudo === undefined
+      ? { ancestorId: only.id, combinator: only.combinator, kind: 'combinator' }
+      : { ancestorId: only.id, combinator: only.combinator, kind: 'combinator', pseudo };
+  }
+
+  // Multi-hop chains only support ancestor combinators (`descendant` / `child`).
+  const chain: AncestorHop[] = [];
+  for (let k = 0; k < hops.length; k++) {
+    const c = hops[k].combinator;
+    if (c !== 'descendant' && c !== 'child') return null;
+    chain.push({ combinator: c, id: hops[k].id });
+  }
+  const last = chain[chain.length - 1];
   return pseudo === undefined
-    ? { kind: 'combinator', combinator, ancestorId }
-    : { kind: 'combinator', combinator, ancestorId, pseudo };
+    ? { ancestorId: last.id, chain, combinator: last.combinator, kind: 'combinator' }
+    : { ancestorId: last.id, chain, combinator: last.combinator, kind: 'combinator', pseudo };
 }
 
 /**
@@ -429,9 +598,11 @@ function detectCombinator(sel: string): NativeSelectorClass | null {
  * semantically equivalent (union-of-states in the state-predicate sense).
  */
 function detectIsWhereStates(sel: string): PseudoState[] | null {
+  const lower = sel.toLowerCase();
   let innerStart: number;
-  if (sel.startsWith('is(', 2)) innerStart = 5;
-  else if (sel.startsWith('where(', 2)) innerStart = 8;
+  if (lower.startsWith('is(', 2)) innerStart = 5;
+  else if (lower.startsWith('where(', 2)) innerStart = 8;
+  else if (lower.startsWith('matches(', 2)) innerStart = 10;
   else return null;
 
   const closeParen = findClosing(sel, innerStart - 1, STOP_RPAREN);
@@ -443,8 +614,7 @@ function detectIsWhereStates(sel: string): PseudoState[] | null {
   for (let i = 0; i < parts.length; i++) {
     const p = parts[i].trim();
     if (p.charCodeAt(0) !== $.COLON) return null;
-    const name = p.substring(1);
-    const mapped = KNOWN_PSEUDOS.get(name);
+    const mapped = lookupPseudoName(p.substring(1));
     if (!mapped) return null;
     states.push(mapped);
   }
@@ -549,18 +719,33 @@ function isAttrName(name: string): boolean {
   return true;
 }
 
-/**
- * Extract an optional container name from an `@container` prelude.
- * `card (min-width: 400px)` → `card`. Bare `(min-width: 400px)` → `undefined`.
- */
+const HAS_SUPPORTED_PSEUDOS: ReadonlySet<PseudoState> = new Set([
+  'checked',
+  'disabled',
+  'empty',
+  'enabled',
+  'indeterminate',
+  'placeholderShown',
+  'readOnly',
+  'readWrite',
+  'unchecked',
+]);
+
+const CONTAINER_KEYWORDS = new Set(['and', 'none', 'not', 'or']);
+
 function extractContainerName(prelude: string): string | undefined {
-  const firstChar = prelude.charCodeAt(0);
+  const trimmed = prelude.trim();
+  if (trimmed.length === 0) return undefined;
+  const firstChar = trimmed.charCodeAt(0);
   if (firstChar === $.OPEN_PAREN) return undefined;
   let i = 0;
-  while (i < prelude.length) {
-    const c = prelude.charCodeAt(i);
+  while (i < trimmed.length) {
+    const c = trimmed.charCodeAt(i);
     if ($.isWS(c) || c === $.OPEN_PAREN) break;
     i++;
   }
-  return prelude.substring(0, i);
+  if (i === 0 || trimmed.charCodeAt(i) === $.OPEN_PAREN) return undefined;
+  const name = trimmed.substring(0, i);
+  if (CONTAINER_KEYWORDS.has(name.toLowerCase())) return undefined;
+  return name;
 }

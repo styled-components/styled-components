@@ -78,46 +78,82 @@ describe('display: grid subset spec compliance (CSS Grid 2)', () => {
     // unit, which represents a fraction of the leftover space in the
     // grid container." §7.2.3 repeat() "represents a repeated fragment of
     // the track list." `repeat(N, 1fr)` yields N equal flexible columns.
-    it('parses `grid-template-columns: repeat(N, 1fr)` to a column count', () => {
+    it('parses `grid-template-columns: repeat(N, 1fr)` to a column count and template', () => {
       expect(transformDecl('grid-template-columns', 'repeat(3, 1fr)')).toEqual({
         __scGridColumns: 3,
+        __scGridTemplate: {
+          kind: 'tracks',
+          tracks: [
+            { kind: 'fr', value: 1 },
+            { kind: 'fr', value: 1 },
+            { kind: 'fr', value: 1 },
+          ],
+        },
       });
     });
 
-    it('parses an explicit all-`1fr` track list to a column count', () => {
+    it('parses an explicit all-`1fr` track list to a column count and template', () => {
       expect(transformDecl('grid-template-columns', '1fr 1fr 1fr')).toEqual({
         __scGridColumns: 3,
+        __scGridTemplate: {
+          kind: 'tracks',
+          tracks: [
+            { kind: 'fr', value: 1 },
+            { kind: 'fr', value: 1 },
+            { kind: 'fr', value: 1 },
+          ],
+        },
       });
     });
 
     // §7.2.4: each track's share is `<flex> * <leftover space> / <sum of
-    // all flex factors>`. The subset requires every factor to be `1fr`;
-    // mixed track lists (px / minmax / auto / auto-fill / auto-fit /
-    // unequal fr) are not supported and drop.
-    it('drops and warns on px track lists', () => {
+    // all flex factors>`. Mixed px + fr, unequal fr, and repeat(auto-fill|
+    // auto-fit, minmax(<px>, 1fr)) emit __scGridTemplate; unsupported forms
+    // such as `auto` or `minmax(<px>, auto)` still warn and drop.
+    it('parses mixed px + fr track lists and drops unsupported auto tracks', () => {
       const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
       try {
-        expect(transformDecl('grid-template-columns', '100px 1fr')).toEqual({});
+        expect(transformDecl('grid-template-columns', '100px 1fr')).toEqual({
+          __scGridTemplate: {
+            kind: 'tracks',
+            tracks: [
+              { kind: 'px', value: 100 },
+              { kind: 'fr', value: 1 },
+            ],
+          },
+        });
+        expect(transformDecl('grid-template-columns', 'auto 1fr')).toEqual({});
         const messages = warnSpy.mock.calls.map(c => String(c[0]));
-        expect(
-          messages.some(
-            m =>
-              m.includes('native-grid-template-unsupported is not in scope') ||
-              m.includes('grid-template-columns')
-          )
-        ).toBe(true);
+        expect(messages.some(m => m.includes('grid-template-columns'))).toBe(true);
       } finally {
         warnSpy.mockRestore();
       }
     });
 
-    it('drops and warns on auto-fill / minmax track lists', () => {
+    it('parses auto-fill / minmax and unequal fr tracks, drops unsupported minmax', () => {
       const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
       try {
         expect(
           transformDecl('grid-template-columns', 'repeat(auto-fill, minmax(100px, 1fr))')
+        ).toEqual({
+          __scGridTemplate: {
+            kind: 'auto',
+            minPx: 100,
+            mode: 'auto-fill',
+          },
+        });
+        expect(transformDecl('grid-template-columns', '2fr 1fr')).toEqual({
+          __scGridTemplate: {
+            kind: 'tracks',
+            tracks: [
+              { kind: 'fr', value: 2 },
+              { kind: 'fr', value: 1 },
+            ],
+          },
+        });
+        expect(
+          transformDecl('grid-template-columns', 'repeat(auto-fill, minmax(100px, auto))')
         ).toEqual({});
-        expect(transformDecl('grid-template-columns', '2fr 1fr')).toEqual({});
         const messages = warnSpy.mock.calls.map(c => String(c[0]));
         expect(messages.some(m => m.includes('grid-template-columns'))).toBe(true);
       } finally {
@@ -134,10 +170,14 @@ describe('display: grid subset spec compliance (CSS Grid 2)', () => {
       expect(transformDecl('grid-column', 'span 1')).toEqual({ __scGridSpan: 1 });
     });
 
-    it('drops and warns on line-number / named-line / range placement', () => {
+    it('parses explicit grid-column range and drops unsupported single-line / grid-row / grid-area', () => {
       const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
       try {
-        expect(transformDecl('grid-column', '1 / 3')).toEqual({});
+        expect(transformDecl('grid-column', '1 / 3')).toEqual({
+          __scGridColumnEnd: 3,
+          __scGridColumnStart: 1,
+          __scGridSpan: 2,
+        });
         expect(transformDecl('grid-column', '2')).toEqual({});
         expect(transformDecl('grid-row', 'span 2')).toEqual({});
         expect(transformDecl('grid-area', '1 / 1 / 2 / 3')).toEqual({});
@@ -195,7 +235,7 @@ describe('display: grid subset spec compliance (CSS Grid 2)', () => {
         'display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;',
         stubStyleSheet
       );
-      expect(r.gridInfo).toEqual({ columns: 3 });
+      expect(r.gridInfo).toMatchObject({ columns: 3 });
       expect((r.base as any).__scGridContainer).toBeUndefined();
       expect((r.base as any).__scGridColumns).toBeUndefined();
       // Container still lays out as a wrapping flex row.
@@ -296,18 +336,19 @@ describe('display: grid subset spec compliance (CSS Grid 2)', () => {
     });
 
     it('computes pixel widths from the fr formula after layout', () => {
+      const { PixelRatio } = require('react-native');
+      const ratio = PixelRatio.get();
+      const snap = (v: number) =>
+        ratio > 1 ? Math.floor(v * ratio) / ratio : Math.round(v * 100) / 100;
       const tree = renderGrid();
       // border-box width 336 with padding 12 each side => content 312.
-      // columnGap 10, 3 columns. Single column:
-      //   (312 - 2*10) / 3 = 292/3 = 97.333... -> 97.33
-      // Span 2: span * single + (span-1)*gap = 2*97.33 + 10 = 204.67
+      // columnGap 10, 3 columns. Single column: (312 - 2*10) / 3 = 292/3 = 97.333...
+      // Floored to the device pixel grid so rounded physical pixels never overflow.
       fireLayout(tree, 336);
       const widths = tileWidths(tree);
-      // Rounding happens on the final width, not on the intermediate
-      // single-column value, so a span-2 reads the full-precision single.
       const singleRaw = (312 - 2 * 10) / 3;
-      const single = Math.round(singleRaw * 100) / 100;
-      const span2 = Math.round((singleRaw * 2 + 10) * 100) / 100;
+      const single = snap(singleRaw);
+      const span2 = snap(singleRaw * 2 + 10);
       expect(widths[0]).toBeCloseTo(single, 2);
       expect(widths[1]).toBeCloseTo(span2, 2);
       expect(widths[2]).toBeCloseTo(single, 2);
@@ -315,12 +356,16 @@ describe('display: grid subset spec compliance (CSS Grid 2)', () => {
     });
 
     it('updates widths when the container re-lays-out', () => {
+      const { PixelRatio } = require('react-native');
+      const ratio = PixelRatio.get();
+      const snap = (v: number) =>
+        ratio > 1 ? Math.floor(v * ratio) / ratio : Math.round(v * 100) / 100;
       const tree = renderGrid();
       fireLayout(tree, 336);
       const before = tileWidths(tree)[0];
       fireLayout(tree, 636); // content 612
       const after = tileWidths(tree)[0];
-      const expected = Math.round(((612 - 2 * 10) / 3) * 100) / 100;
+      const expected = snap((612 - 2 * 10) / 3);
       expect(after).toBeCloseTo(expected, 2);
       expect(after).not.toBeCloseTo(before, 2);
     });
@@ -463,6 +508,42 @@ describe('display: grid subset spec compliance (CSS Grid 2)', () => {
       const child = tree.root.findAllByType(View)[1];
       // single = (200 - 8) / 2 = 96.
       expect(flattenStyle(child.props.style).width).toBeCloseTo(96, 2);
+    });
+
+    it('floors grid item widths to the PixelRatio grid so fractional densities (e.g. 2.625x) never wrap', () => {
+      const { PixelRatio } = require('react-native');
+      const spy = jest.spyOn(PixelRatio, 'get').mockReturnValue(2.625);
+      try {
+        const Grid = styled.View.withConfig({ displayName: 'FracGrid' })`
+          display: grid;
+          grid-template-columns: 1fr 2fr;
+          gap: 6px;
+        `;
+        const Tile = styled.View.withConfig({ displayName: 'FracTile' })``;
+        const tree = track(
+          TestRenderer.create(
+            React.createElement(
+              Grid,
+              null,
+              React.createElement(Tile, { key: 1 }),
+              React.createElement(Tile, { key: 2 })
+            )
+          )
+        );
+        const host = tree.root.findAllByType(View)[0];
+        act(() => {
+          host.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 352, height: 100 } } });
+        });
+        const [, c1, c2] = tree.root.findAllByType(View);
+        const w1 = flattenStyle(c1.props.style).width as number;
+        const w2 = flattenStyle(c2.props.style).width as number;
+        const snappedTotalPx =
+          Math.round(w1 * 2.625) + Math.round(w2 * 2.625) + Math.round(6 * 2.625);
+        expect(snappedTotalPx).toBeLessThanOrEqual(Math.floor(352 * 2.625));
+        expect(w2).toBeGreaterThan(w1 * 1.9);
+      } finally {
+        spy.mockRestore();
+      }
     });
   });
 });

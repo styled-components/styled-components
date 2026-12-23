@@ -15,6 +15,8 @@ The `__DEV__` and `__*` build-constant scheme is load-bearing for both correctne
 | browser             | `false`      | `false`      | `false`          | deferred  | `false`       |
 | native (Hermes)     | `false`      | `true`       | `false`          | deferred  | `false`       |
 | plugins             | `false`      | `false`      | `false`          | deferred  | `false`       |
+| native/core         | `false`      | `true`       | `false`          | deferred  | `false`       |
+| native/features/*   | `false`      | `true`       | `false`          | deferred  | `false`       |
 | reanimated          | `false`      | `true`       | `false`          | deferred  | `false`       |
 | web-bridge (rn-web) | `false`      | `false`      | `true`           | deferred  | `false`       |
 

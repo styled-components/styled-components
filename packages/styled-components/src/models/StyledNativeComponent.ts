@@ -1,5 +1,8 @@
 import React, { createElement, Ref } from 'react';
-import { getRN, MediaQueryEnv, useMediaEnv } from '../native/responsive';
+import { getRN, matchWhenCondition, MediaQueryEnv, useMediaEnv } from '../native/responsive';
+import { matchSupports } from '../native/supports';
+import { useKeyboardInsets } from '../native/keyboardInsets';
+import type { KeyboardInsets } from '../native/resolverTypes';
 import {
   getAnimationAdapter,
   NOOP_ADAPTER,
@@ -32,10 +35,10 @@ import {
   useAnchorNamePublisher,
 } from '../native/anchorRegistry';
 import {
-  applyStylePolyfills,
-  hasBackgroundBlendMode,
-  withoutBackgroundBlendMode,
-} from '../native/polyfills';
+  getElementPolyfillPack,
+  getGridPack,
+  runElementPolyfill,
+} from '../native/features/registry';
 import {
   contextValueFor,
   type InteractionState,
@@ -46,26 +49,51 @@ import {
   type StateStyle,
   withStateCascade,
 } from '../native/publishCascade';
-import { EMPTY_MATCHED, type MatchedLayers, matchConditionals } from '../native/conditionMatching';
-import { ELEMENT_STATE_BITS, INTERACTION_BITS } from '../native/pseudoBits';
+import {
+  attrMatches,
+  combinatorMatches,
+  conditionMatches,
+  EMPTY_MATCHED,
+  hasMatches,
+  type MatchedLayers,
+  matchConditionals,
+  nthChildMatches,
+} from '../native/conditionMatching';
+import {
+  ELEMENT_STATE_BITS,
+  EXTENDED_PSEUDO_BITS,
+  INTERACTION_BITS,
+  PSEUDO_BIT,
+} from '../native/pseudoBits';
 import {
   elementStates,
+  extendedElementStates,
   normalizeDisabledProps,
+  pseudoActive,
   pseudoStylesForState,
   STATELESS_PSEUDO_MASKS,
   warnInertPseudoStates,
 } from '../native/pseudoState';
+import type { Resolver } from '../native/transform/polyfills/resolvers';
+import { FixedPortal, useFixedPortalHost } from '../native/fixedPortal';
+import type { GridTemplate } from '../native/transform/polyfills/grid';
 import { useSnapSettle } from '../native/snapSettle';
 import {
   getAnimatedComponentCached,
   isScrollableTargetName,
+  registerViewTimeline,
+  ScrollTimelineContext,
   type ScrollTimelineEntry,
+  unregisterViewTimeline,
   useScrollTimelinePublisher,
   useSnapOffsets,
+  useSnappedMask,
   useSnapTargetRegistration,
   useStickyPosition,
   useViewTimelineSubject,
 } from '../native/scrollTimeline';
+import { useComposedRef } from '../native/composeRef';
+import { DEFAULT_NATIVE_STYLE } from '../native/NativeStyleContext';
 import { EMPTY_SAFE_AREA_INSETS, type SafeAreaInsets, useSafeAreaInsets } from '../native/safeArea';
 import { camelize } from '../native/camelize';
 import { applyResolvers, ResolveEnv } from '../native/transform/polyfills/resolvers';
@@ -95,14 +123,24 @@ import hoist from '../utils/hoist';
 import isFunction from '../utils/isFunction';
 import isStyledComponent from '../utils/isStyledComponent';
 import { warnOnce } from '../utils/warnOnce';
-import type { NativeStyles } from './compileNative';
+import type { ConditionalStyle, NativeStyles, PseudoContentSpec, WhenChain } from './compileNative';
 import { applyVarDeferred, hasResponsiveOutput, SPECIAL_CASE_PROPS } from './compileNative';
 import { DefaultTheme, ThemeContext } from './ThemeProvider';
 
 let _View: React.ElementType | undefined;
+let _Text: React.ElementType | undefined;
 function get3dIsolationView(): React.ElementType {
   if (!_View) _View = require('react-native').View as React.ElementType;
   return _View;
+}
+function getI18nDirection(): 'ltr' | 'rtl' {
+  const i18n = getReactNativeExports()?.I18nManager as { isRTL?: boolean } | undefined;
+  return i18n?.isRTL === true ? 'rtl' : 'ltr';
+}
+
+function getPseudoText(): React.ElementType {
+  if (!_Text) _Text = require('react-native').Text as React.ElementType;
+  return _Text;
 }
 
 const MISSING_STATIC_STYLES =
@@ -378,6 +416,464 @@ function applySpecialCases(
   }
 }
 
+const TEXT_TARGET_NAMES = new Set(['Text', 'TextInput', 'VirtualText']);
+const TEXT_ONLY_KEYS: ReadonlyArray<string> = [
+  'fontFamily',
+  'fontStyle',
+  'fontWeight',
+  'letterSpacing',
+  'textAlign',
+  'textTransform',
+];
+
+interface ScannedNativeStyle {
+  usesFixedPosition?: boolean;
+  usesFocusWithin?: boolean;
+  usesKeyboardInsets?: boolean;
+  usesSnapped?: boolean;
+}
+
+function findColorResolver(
+  resolvers: ReadonlyArray<readonly [string, Resolver]> | undefined
+): Resolver | undefined {
+  if (resolvers === undefined) return undefined;
+  for (let i = resolvers.length - 1; i >= 0; i--) {
+    if (resolvers[i][0] === 'color') return resolvers[i][1];
+  }
+  return undefined;
+}
+
+function resolveSnapChildId(props: object, fallbackId: string): string {
+  const p = props as { id?: unknown; testID?: unknown };
+  if (typeof p.id === 'string' && p.id.length > 0) return p.id;
+  if (typeof p.testID === 'string' && p.testID.length > 0) return p.testID;
+  return fallbackId;
+}
+
+function resolvePseudoContentText(
+  spec: PseudoContentSpec,
+  props: Record<string, unknown>
+): string | null {
+  if (spec.content.kind === 'text') return spec.content.value;
+  const raw = props[spec.content.name];
+  if (raw === undefined || raw === null) return null;
+  return String(raw);
+}
+
+function createPseudoElementNode(
+  key: string,
+  spec: PseudoContentSpec,
+  props: Record<string, unknown>,
+  resolveEnv: ResolveEnv | null
+): React.ReactElement | null {
+  const text = resolvePseudoContentText(spec, props);
+  if (text === null) return null;
+  const style =
+    spec.resolvers !== undefined && resolveEnv !== null
+      ? applyResolvers(spec.styles, spec.resolvers, resolveEnv)
+      : spec.styles;
+  if (text.length === 0) {
+    return createElement(get3dIsolationView(), { key, style });
+  }
+  return createElement(getPseudoText(), { key, style }, text);
+}
+
+function withPseudoElementChildren(
+  elementProps: Dict<unknown>,
+  compiled: NativeStyles,
+  props: Record<string, unknown>,
+  host: string | undefined,
+  resolveEnv: ResolveEnv | null
+): Dict<unknown> {
+  if (compiled.before === undefined && compiled.after === undefined) return elementProps;
+  if (host !== undefined && SINGLE_CHILD_CLONING_TARGETS.has(host)) {
+    if (__DEV__) {
+      const which = compiled.before !== undefined ? '::before' : '::after';
+      warnOnce(
+        'native-pseudo-element-single-child-target',
+        `\`${which}\` cannot inject a child into a styled <${host}>, which accepts only a single child. Put \`${which}\` on a <View> inside the <${host}> instead.`,
+        `${which}:${host}`
+      );
+    }
+    return elementProps;
+  }
+  const beforeNode =
+    compiled.before !== undefined
+      ? createPseudoElementNode('__sc_before', compiled.before, props, resolveEnv)
+      : null;
+  const afterNode =
+    compiled.after !== undefined
+      ? createPseudoElementNode('__sc_after', compiled.after, props, resolveEnv)
+      : null;
+  if (beforeNode === null && afterNode === null) return elementProps;
+  const realChildren = elementProps.children as React.ReactNode;
+  const nextChildren: React.ReactNode[] = [];
+  if (beforeNode !== null) nextChildren.push(beforeNode);
+  if (realChildren !== undefined && realChildren !== null) {
+    if (Array.isArray(realChildren)) {
+      for (let i = 0; i < realChildren.length; i++) nextChildren.push(realChildren[i]);
+    } else {
+      nextChildren.push(realChildren);
+    }
+  }
+  if (afterNode !== null) nextChildren.push(afterNode);
+  return { ...elementProps, children: nextChildren };
+}
+
+function wrapDescendantFocusHandlers(
+  elementProps: Dict<unknown>,
+  callback: ((focused: boolean) => void) | undefined
+): Dict<unknown> {
+  if (callback === undefined) return elementProps;
+  const userOnFocus = elementProps.onFocus;
+  const userOnBlur = elementProps.onBlur;
+  const onFocus = (e: unknown) => {
+    callback(true);
+    if (isFunction(userOnFocus)) userOnFocus(e);
+  };
+  const onBlur = (e: unknown) => {
+    callback(false);
+    if (isFunction(userOnBlur)) userOnBlur(e);
+  };
+  return { ...elementProps, onBlur, onFocus };
+}
+
+function useViewTimelineRegistration(
+  decl: NativeStyles['viewTimeline'],
+  elementProps: Dict<unknown>
+): Dict<unknown> {
+  const timelines = React.useContext(ScrollTimelineContext);
+  const nearest = decl !== undefined ? timelines.nearest : null;
+  const userRef = elementProps.ref as React.Ref<unknown> | undefined;
+  const attachedRef = React.useRef(false);
+  const subjectRef = React.useRef<{
+    height: number;
+    width: number;
+    x: number;
+    y: number;
+  } | null>(null);
+  const ref = useComposedRef<unknown>(
+    () => {
+      attachedRef.current = true;
+      if (decl === undefined || nearest === null) {
+        return () => {
+          attachedRef.current = false;
+        };
+      }
+      registerViewTimeline(nearest, decl.name, {
+        axis: decl.axis,
+        inset: decl.inset,
+        subject: subjectRef.current,
+      });
+      return () => {
+        attachedRef.current = false;
+        unregisterViewTimeline(nearest, decl.name);
+      };
+    },
+    userRef,
+    [nearest, decl?.name, decl?.axis, decl?.inset]
+  );
+  if (decl === undefined || nearest === null) return elementProps;
+  const userOnLayout = elementProps.onLayout;
+  const onLayout = (e: {
+    nativeEvent?: { layout?: { height: number; width: number; x: number; y: number } };
+  }) => {
+    const l = e?.nativeEvent?.layout;
+    if (l) {
+      if (attachedRef.current) {
+        const prev = subjectRef.current;
+        if (
+          prev === null ||
+          prev.x !== l.x ||
+          prev.y !== l.y ||
+          prev.width !== l.width ||
+          prev.height !== l.height
+        ) {
+          const next = { height: l.height, width: l.width, x: l.x, y: l.y };
+          subjectRef.current = next;
+          registerViewTimeline(nearest, decl.name, {
+            axis: decl.axis,
+            inset: decl.inset,
+            subject: next,
+          });
+        }
+      } else if (__DEV__) {
+        warnOnce(
+          'native-view-timeline-ref-dropped',
+          `view-timeline-name: ${decl.name} is inactive because the styled component never received a ref. A component that renders its own host without forwarding \`ref\` cannot participate. Forward the ref to the host element, or move view-timeline-name onto one that does.`,
+          decl.name
+        );
+      }
+    }
+    if (isFunction(userOnLayout)) userOnLayout(e);
+  };
+  return { ...elementProps, onLayout, ref };
+}
+
+function isTextTarget(host: string | undefined, leafTarget: LeafTarget): boolean {
+  if (host !== undefined && TEXT_TARGET_NAMES.has(host)) return true;
+  const name = leafName(leafTarget);
+  return name !== undefined && TEXT_TARGET_NAMES.has(name);
+}
+
+function hasInheritedTextKeys(cascade: NativeCascadeValues): boolean {
+  return (
+    cascade.color !== undefined ||
+    cascade.fontFamily !== undefined ||
+    cascade.fontStyle !== undefined ||
+    cascade.fontWeight !== undefined ||
+    cascade.letterSpacing !== undefined ||
+    cascade.textAlign !== undefined ||
+    cascade.textTransform !== undefined ||
+    cascade.fontSize !== DEFAULT_CASCADE.fontSize ||
+    cascade.lineHeight !== DEFAULT_CASCADE.lineHeight
+  );
+}
+
+const inheritedTextLayerCache = new WeakMap<NativeCascadeValues, Dict<unknown> | null>();
+
+function buildInheritedTextLayer(cascade: NativeCascadeValues): Dict<unknown> | null {
+  const cached = inheritedTextLayerCache.get(cascade);
+  if (cached !== undefined) return cached;
+  if (!hasInheritedTextKeys(cascade)) {
+    inheritedTextLayerCache.set(cascade, null);
+    return null;
+  }
+  const layer: Dict<unknown> = {};
+  if (cascade.color !== undefined) layer.color = cascade.color;
+  if (cascade.fontFamily !== undefined) layer.fontFamily = cascade.fontFamily;
+  if (cascade.fontSize !== DEFAULT_CASCADE.fontSize) layer.fontSize = cascade.fontSize;
+  if (cascade.fontStyle !== undefined) layer.fontStyle = cascade.fontStyle;
+  if (cascade.fontWeight !== undefined) layer.fontWeight = cascade.fontWeight;
+  if (cascade.letterSpacing !== undefined) layer.letterSpacing = cascade.letterSpacing;
+  if (cascade.lineHeight !== DEFAULT_CASCADE.lineHeight) layer.lineHeight = cascade.lineHeight;
+  if (cascade.textAlign !== undefined) layer.textAlign = cascade.textAlign;
+  if (cascade.textTransform !== undefined) layer.textTransform = cascade.textTransform;
+  inheritedTextLayerCache.set(cascade, layer);
+  return layer;
+}
+
+function hasTextOnlyKey(obj: object): boolean {
+  for (let i = 0; i < TEXT_ONLY_KEYS.length; i++) {
+    if (TEXT_ONLY_KEYS[i] in obj) return true;
+  }
+  return false;
+}
+
+function stripTextOnlyKeysFromObject(obj: Dict<unknown>): Dict<unknown> {
+  const out: Dict<unknown> = {};
+  for (const k in obj) {
+    if (TEXT_ONLY_KEYS.indexOf(k) === -1) out[k] = obj[k];
+  }
+  return out;
+}
+
+function stripTextOnlyKeys(style: unknown): unknown {
+  if (isFunction(style)) {
+    return (state: InteractionState | undefined) => stripTextOnlyKeys(style(state));
+  }
+  if (style === null || typeof style !== 'object') return style;
+  if (Array.isArray(style)) {
+    let copied: unknown[] | null = null;
+    for (let i = 0; i < style.length; i++) {
+      const next = stripTextOnlyKeys(style[i]);
+      if (next !== style[i]) {
+        if (copied === null) copied = style.slice();
+        copied[i] = next;
+      }
+    }
+    return copied ?? style;
+  }
+  const obj = style as Dict<unknown>;
+  if (!hasTextOnlyKey(obj)) return style;
+  return stripTextOnlyKeysFromObject(obj);
+}
+
+function withColorScheme(
+  cascade: NativeCascadeValues,
+  colorScheme: 'light' | 'dark' | null | undefined
+): NativeCascadeValues {
+  if (colorScheme === undefined || cascade.colorScheme === colorScheme) return cascade;
+  return { ...cascade, colorScheme };
+}
+
+function collectConditionalSpecialCases(
+  baseCases: Dict<unknown> | undefined,
+  nonPseudoEntries: ConditionalStyle[],
+  pseudoEntries: NativeStyles['pseudoEntries'],
+  states: number,
+  env: MediaQueryEnv,
+  containerCtx: ContainerContextValue,
+  props: Record<string, unknown>,
+  resolveEnv: ResolveEnv,
+  parentCtx: ParentContextValue,
+  extraCases: Dict<unknown> | undefined
+): Dict<unknown> | undefined {
+  let merged: Dict<unknown> | undefined;
+  for (let i = 0; i < nonPseudoEntries.length; i++) {
+    const entry = nonPseudoEntries[i];
+    if (entry.specialCases === undefined) continue;
+    let matched = false;
+    if (entry.type === 'attr') {
+      matched = attrMatches(entry, props);
+    } else if (entry.type === 'combinator') {
+      matched = combinatorMatches(entry, parentCtx);
+    } else if (entry.type === 'nthChild') {
+      if (entry.attrs && !attrMatches(entry, props)) continue;
+      const m = nthChildMatches(entry, parentCtx);
+      matched = entry.negate ? !m : m;
+    } else if (entry.type === 'has') {
+      const m = hasMatches(entry, props.children as React.ReactNode);
+      matched = entry.negate ? !m : m;
+    } else {
+      matched =
+        conditionMatches(
+          entry,
+          env,
+          containerCtx,
+          resolveEnv.parentCustomProperties !== undefined
+            ? resolveEnv.parentCustomProperties
+            : resolveEnv.customProperties
+        ) &&
+        (!entry.attrs || attrMatches(entry, props));
+    }
+    if (matched) {
+      if (merged === undefined) merged = { ...(baseCases ?? EMPTY_OBJECT) };
+      Object.assign(merged, entry.specialCases);
+    }
+  }
+  for (let i = 0; i < pseudoEntries.length; i++) {
+    const entry = pseudoEntries[i];
+    if (entry.specialCases === undefined) continue;
+    const pseudoKey = entry.type === 'pseudo' ? entry.condition : entry.pseudo;
+    const bit = PSEUDO_BIT[pseudoKey as keyof typeof PSEUDO_BIT];
+    if (bit === undefined || (bit & INTERACTION_BITS) !== 0) continue;
+    const active = pseudoActive(pseudoKey, EMPTY_OBJECT, states);
+    const pseudoMatched =
+      entry.type === 'pseudo'
+        ? entry.negate
+          ? !active
+          : active
+        : active !== (entry.pseudoNegate === true);
+    if (!pseudoMatched) continue;
+    if (entry.and !== undefined) {
+      let andOk = true;
+      for (let j = 0; j < entry.and.length; j++) {
+        const term = entry.and[j];
+        const termBit = PSEUDO_BIT[term.pseudo];
+        if ((termBit & INTERACTION_BITS) !== 0) {
+          andOk = false;
+          break;
+        }
+        const termActive = pseudoActive(term.pseudo, EMPTY_OBJECT, states);
+        if (term.negate ? termActive : !termActive) {
+          andOk = false;
+          break;
+        }
+      }
+      if (!andOk) continue;
+    }
+    if (entry.type !== 'pseudo') {
+      if (entry.attrs && !attrMatches(entry, props)) continue;
+      if (entry.type === 'combinator' && !combinatorMatches(entry, parentCtx)) continue;
+      if (entry.type === 'nthChild') {
+        const m = nthChildMatches(entry, parentCtx);
+        if (entry.negate ? m : !m) continue;
+      } else if (entry.type === 'has') {
+        const m = hasMatches(entry, props.children as React.ReactNode);
+        if (entry.negate ? m : !m) continue;
+      } else if (
+        entry.type !== 'attr' &&
+        !conditionMatches(
+          entry,
+          env,
+          containerCtx,
+          resolveEnv.parentCustomProperties !== undefined
+            ? resolveEnv.parentCustomProperties
+            : resolveEnv.customProperties
+        )
+      ) {
+        continue;
+      }
+    }
+    if (merged === undefined) merged = { ...(baseCases ?? EMPTY_OBJECT) };
+    Object.assign(merged, entry.specialCases);
+  }
+  if (extraCases !== undefined) {
+    if (merged === undefined) merged = { ...(baseCases ?? EMPTY_OBJECT) };
+    Object.assign(merged, extraCases);
+  }
+  return merged ?? baseCases;
+}
+
+function evalWhenChains(
+  chains: WhenChain[],
+  env: ResolveEnv
+): { importantStyles: object[]; specialCases: Dict<unknown> | undefined; styles: object[] } {
+  const importantStyles: object[] = [];
+  const styles: object[] = [];
+  let specialCases: Dict<unknown> | undefined;
+  for (let i = 0; i < chains.length; i++) {
+    const chain = chains[i];
+    for (let j = 0; j < chain.length; j++) {
+      const branch = chain[j];
+      const matches =
+        branch.condition === null || matchWhenCondition(branch.condition, env.media, matchSupports);
+      if (!matches) continue;
+      let resolved: Dict<unknown> = branch.resolvers
+        ? applyResolvers(branch.styles, branch.resolvers, env)
+        : branch.styles;
+      let resolvedImportant: Dict<unknown> | null =
+        branch.important !== undefined || branch.importantResolvers !== undefined
+          ? branch.importantResolvers !== undefined
+            ? applyResolvers(branch.important ?? EMPTY_OBJECT, branch.importantResolvers, env)
+            : (branch.important ?? EMPTY_OBJECT)
+          : null;
+      if (branch.varDeferred !== undefined) {
+        const varOut = applyVarDeferred(branch.varDeferred, env.customProperties, null, env);
+        if (varOut.normal !== null) resolved = { ...resolved, ...varOut.normal };
+        if (varOut.important !== null) {
+          resolvedImportant =
+            resolvedImportant !== null
+              ? { ...resolvedImportant, ...varOut.important }
+              : varOut.important;
+        }
+      }
+      if (hasOwnKeysLocal(resolved)) styles.push(resolved);
+      if (resolvedImportant !== null && hasOwnKeysLocal(resolvedImportant)) {
+        importantStyles.push(resolvedImportant);
+      }
+      if (branch.specialCases !== undefined) {
+        specialCases =
+          specialCases === undefined
+            ? { ...branch.specialCases }
+            : Object.assign(specialCases, branch.specialCases);
+      }
+      break;
+    }
+  }
+  return { importantStyles, specialCases, styles };
+}
+
+function hasOwnKeysLocal(obj: object): boolean {
+  for (const _k in obj) {
+    void _k;
+    return true;
+  }
+  return false;
+}
+
+function prependStyle(under: object, over: unknown): unknown {
+  if (over === undefined || over === null) return under;
+  if (isFunction(over)) {
+    return (state: InteractionState | undefined) => {
+      const u = over(state);
+      return Array.isArray(u) ? [under].concat(u) : [under, u];
+    };
+  }
+  return Array.isArray(over) ? [under].concat(over) : [under, over];
+}
+
 function buildResolveEnv(
   env: MediaQueryEnv,
   containerCtx: ContainerContextValue,
@@ -386,7 +882,14 @@ function buildResolveEnv(
   parentCtx: ParentContextValue,
   props: Record<string, unknown>,
   insets: SafeAreaInsets,
-  positionAnchor?: string
+  positionAnchor?: string,
+  extra?: {
+    color?: string | undefined;
+    colorScheme?: 'light' | 'dark' | null | undefined;
+    keyboardInsets?: KeyboardInsets | undefined;
+    parentColor?: string | undefined;
+    parentCustomProperties?: ReadonlyMap<string, string> | null | undefined;
+  }
 ): ResolveEnv {
   // Untracked position (parent isn't an indexing styled component)
   // resolves as an only child; see the tree-counting spec block for the
@@ -406,6 +909,22 @@ function buildResolveEnv(
     siblingCount: tracked ? parentCtx.totalSiblings : 1,
     props,
   };
+  const effectiveColor = extra?.color ?? cascade.color;
+  if (effectiveColor !== undefined) out.color = effectiveColor;
+  const effectiveColorScheme =
+    extra?.colorScheme !== undefined ? extra.colorScheme : cascade.colorScheme;
+  if (effectiveColorScheme !== undefined) out.colorScheme = effectiveColorScheme;
+  if (cascade.fontFamily !== undefined) out.fontFamily = cascade.fontFamily;
+  if (cascade.fontStyle !== undefined) out.fontStyle = cascade.fontStyle;
+  if (cascade.fontWeight !== undefined) out.fontWeight = cascade.fontWeight;
+  if (cascade.letterSpacing !== undefined) out.letterSpacing = cascade.letterSpacing;
+  if (cascade.textAlign !== undefined) out.textAlign = cascade.textAlign;
+  if (cascade.textTransform !== undefined) out.textTransform = cascade.textTransform;
+  if (extra?.parentColor !== undefined) out.parentColor = extra.parentColor;
+  if (extra?.parentCustomProperties !== undefined) {
+    out.parentCustomProperties = extra.parentCustomProperties;
+  }
+  if (extra?.keyboardInsets !== undefined) out.keyboardInsets = extra.keyboardInsets;
   if (positionAnchor !== undefined) out.positionAnchor = positionAnchor;
   return out;
 }
@@ -427,6 +946,9 @@ type ResolveEnvCache = {
   anchorVersion: number;
   containerCtx: ContainerContextValue;
   env: MediaQueryEnv;
+  keyboardInsets: KeyboardInsets | undefined;
+  ownColor: string | undefined;
+  parentCustomProperties: ReadonlyMap<string, string> | null;
   parentCtx: ParentContextValue;
   positionAnchor: NativeStyles['positionAnchor'];
   props: object;
@@ -460,6 +982,14 @@ function mergeCustomPropertiesIntoCascade(
     direction: inherited.direction,
     customProperties: merged,
   };
+  if (inherited.color !== undefined) next.color = inherited.color;
+  if (inherited.colorScheme !== undefined) next.colorScheme = inherited.colorScheme;
+  if (inherited.fontFamily !== undefined) next.fontFamily = inherited.fontFamily;
+  if (inherited.fontStyle !== undefined) next.fontStyle = inherited.fontStyle;
+  if (inherited.fontWeight !== undefined) next.fontWeight = inherited.fontWeight;
+  if (inherited.letterSpacing !== undefined) next.letterSpacing = inherited.letterSpacing;
+  if (inherited.textAlign !== undefined) next.textAlign = inherited.textAlign;
+  if (inherited.textTransform !== undefined) next.textTransform = inherited.textTransform;
   if (inherited.grid !== undefined) next.grid = inherited.grid;
   return next;
 }
@@ -589,13 +1119,24 @@ function useStaticImpl<Props extends StyledComponentImplProps>(
     // A `grid-column: span N` item is never static-eligible (the
     // eligibility gate excludes `gridSpan`), so a static grid item always
     // spans one column.
-    composedStyle = appendStyle(composedStyle, { width: computeGridItemWidth(grid, 1) });
+    const itemIndex = parentCtx.siblingIndex >= 0 ? parentCtx.siblingIndex : 0;
+    composedStyle = appendStyle(composedStyle, { width: computeGridItemWidth(grid, 1, itemIndex) });
   }
+  const publishGate = compiled.publishesCascade || props.style != null;
+  const isTextHost = isTextTarget(host, leafTarget);
+  const inheritedTextLayer = isTextHost ? buildInheritedTextLayer(nativeStyleCtx.cascade) : null;
+  const hostStyle = isTextHost
+    ? inheritedTextLayer !== null
+      ? prependStyle(inheritedTextLayer, composedStyle)
+      : composedStyle
+    : publishGate
+      ? stripTextOnlyKeys(composedStyle)
+      : composedStyle;
   const elementProps = finalizeElementProps(
     buildPropsForElement(props, elementToBeCreated, undefined),
     elementToBeCreated,
     host,
-    composedStyle,
+    hostStyle,
     forwardedComponent,
     { forwardedRef, specialCases: compiled.specialCases }
   );
@@ -603,12 +1144,17 @@ function useStaticImpl<Props extends StyledComponentImplProps>(
   if (publishCacheRef.current === null) publishCacheRef.current = createParentPublishCache();
   // Index sibling positions BEFORE running the polyfills and wrapping the host,
   // so each position lands on user JSX.
-  const publishedValue = buildPublishedParentValue(
+  const focusParentCallback = contextParent.onDescendantFocusChange;
+  const publishedValueBase = buildPublishedParentValue(
     publishCacheRef.current,
     parentCtx,
     styledComponentId,
     elementToBeCreated
   );
+  const publishedValue =
+    focusParentCallback !== undefined
+      ? { ...publishedValueBase, onDescendantFocusChange: focusParentCallback }
+      : publishedValueBase;
   let effectiveProps = withIndexedChildren(
     elementProps,
     indexStyledChildren(
@@ -617,6 +1163,14 @@ function useStaticImpl<Props extends StyledComponentImplProps>(
       publishedValue
     )
   );
+  effectiveProps = withPseudoElementChildren(
+    effectiveProps,
+    compiled,
+    props as Record<string, unknown>,
+    host,
+    null
+  );
+  effectiveProps = wrapDescendantFocusHandlers(effectiveProps, focusParentCallback);
   // Static-eligible scroll containers still publish their timeline so
   // descendants' `animation-timeline: scroll()` resolves, and lift
   // sticky children onto stickyHeaderIndices.
@@ -626,20 +1180,22 @@ function useStaticImpl<Props extends StyledComponentImplProps>(
     compiled.scrollTimeline,
     effectiveProps
   );
+  const fallbackSnapId = React.useId();
   effectiveProps = useScrollerSnapProps(
     isScroller,
     compiled,
     compiled.snapTarget,
     timelineEntry,
-    scrollProps
+    scrollProps,
+    resolveSnapChildId(props, fallbackSnapId)
   );
   const publishCache = publishCacheRef.current;
-  const publishGate = compiled.publishesCascade || props.style != null;
   const walkStyle = cascadeWalkStyle(publishGate, composedStyle, host);
-  const published =
+  const publishedBase =
     walkStyle === null
       ? nativeStyleCtx.cascade
       : publishCascade(publishCache, nativeStyleCtx.cascade, walkStyle);
+  const published = withColorScheme(publishedBase, compiled.colorScheme);
   const layeredProps = applyPolyfillsWithLayerSlot(publishCache, compiled, effectiveProps, host);
   const polyfilledProps =
     host === PRESSABLE_TARGET
@@ -686,7 +1242,10 @@ function applyPolyfillsWithLayerSlot(
   host: string | undefined
 ): Dict<unknown> {
   if (host !== undefined && SINGLE_CHILD_CLONING_TARGETS.has(host)) {
-    if (!hasBackgroundBlendMode(elementProps.style)) return elementProps;
+    const pack = getElementPolyfillPack();
+    if (pack === undefined || !pack.hasBackgroundBlendMode(elementProps.style)) {
+      return elementProps;
+    }
     if (__DEV__) {
       warnOnce(
         'native-background-blend-mode-single-child-target',
@@ -694,10 +1253,10 @@ function applyPolyfillsWithLayerSlot(
         host
       );
     }
-    return withoutBackgroundBlendMode(elementProps);
+    return pack.withoutBackgroundBlendMode(elementProps);
   }
   const layerSlot = cache.blendLayerSlot || compiled.blendLayerSlot === true;
-  const out = applyStylePolyfills(elementProps, layerSlot);
+  const out = runElementPolyfill(elementProps, layerSlot);
   cache.blendLayerSlot = layerSlot || out !== elementProps;
   return out;
 }
@@ -769,7 +1328,35 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
   const safeAreaInsets = nativeStyle.usesSafeAreaInsets
     ? useSafeAreaInsets(nativeStyle.usesSafeAreaInsetsStatically)
     : EMPTY_SAFE_AREA_INSETS;
-  // biome-ignore-end lint/correctness/useHookAtTopLevel: end of the two construction-fixed hook gates
+  const scanned = nativeStyle as ScannedNativeStyle;
+  const keyboardInsets = scanned.usesKeyboardInsets ? useKeyboardInsets() : undefined;
+  const tracksFocusWithin = scanned.usesFocusWithin === true;
+  const [focusWithinCount, setFocusWithinCount] = tracksFocusWithin
+    ? React.useState(0)
+    : ([0, undefined] as const);
+  const tracksSnapped = scanned.usesSnapped === true;
+  const instanceId = React.useId();
+  const snapChildId = tracksSnapped ? resolveSnapChildId(props, instanceId) : '';
+  const snapMask = tracksSnapped ? useSnappedMask(snapChildId) : 0;
+  const snappedBoth = snapMask !== 0;
+  const snappedX = (snapMask & 1) !== 0;
+  const snappedY = (snapMask & 2) !== 0;
+  const mayBeFixed = scanned.usesFixedPosition === true;
+  const fixedPortalHost = mayBeFixed ? useFixedPortalHost() : null;
+  // biome-ignore-end lint/correctness/useHookAtTopLevel: end of the construction-fixed hook gates
+
+  const focusParentCallback = contextParent.onDescendantFocusChange;
+  const notifyFocusWithin = React.useCallback(
+    (focused: boolean) => {
+      if (setFocusWithinCount !== undefined) {
+        setFocusWithinCount(c => (focused ? c + 1 : c > 0 ? c - 1 : 0));
+      }
+      if (focusParentCallback !== undefined) {
+        focusParentCallback(focused);
+      }
+    },
+    [setFocusWithinCount, focusParentCallback]
+  );
 
   const publishCacheRef = React.useRef<ParentPublishCache | null>(null);
   let publishCache = publishCacheRef.current;
@@ -834,8 +1421,23 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
   // states match against them and the finalized props are them, so a state and the prop
   // translation agree by construction.
   const forwardedProps = buildPropsForElement(context, elementToBeCreated, shouldForwardProp);
-  const states =
+  const coreStates =
     (compiled.pseudoReads & ELEMENT_STATE_BITS) !== 0 ? elementStates(host, forwardedProps) : 0;
+  const extendedStates =
+    (compiled.pseudoReads & EXTENDED_PSEUDO_BITS) !== 0
+      ? extendedElementStates(host, forwardedProps, compiled.pseudoReads, {
+          direction:
+            nativeStyleCtx === DEFAULT_NATIVE_STYLE
+              ? getI18nDirection()
+              : nativeStyleCtx.cascade.direction,
+          focusWithin: focusWithinCount > 0,
+          isRoot: parentCtx.parentId === null,
+          snapped: snappedBoth,
+          snappedX,
+          snappedY,
+        })
+      : 0;
+  const states = coreStates | extendedStates;
 
   // Merged custom-property cascade: the same merged Map drives buildResolveEnv
   // (own var() resolution + conditional bucket resolvers) AND descendant
@@ -865,6 +1467,24 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
   // reference-stable, so the adapter's env-keyed resolver caches keep hitting on
   // renders that reach the component body with unchanged inputs (an animation
   // tick, for example). Keyed on the real inputs, never on props as a proxy.
+  const parentCustomProps = nativeStyleCtx.cascade.customProperties ?? null;
+  const importantColorResolver = findColorResolver(compiled.importantResolvers);
+  const importantStaticColor =
+    typeof compiled.important?.color === 'string' ? compiled.important.color : undefined;
+  const ownStaticColor =
+    importantStaticColor !== undefined
+      ? importantStaticColor
+      : typeof effectiveBase.color === 'string'
+        ? effectiveBase.color
+        : undefined;
+  const ownColorResolver =
+    importantColorResolver !== undefined
+      ? importantColorResolver
+      : importantStaticColor !== undefined
+        ? undefined
+        : findColorResolver(compiled.resolvers);
+  const ownColorScheme = compiled.colorScheme;
+  const resolveCascade = withColorScheme(renderCascade, ownColorScheme);
   const positionAnchor = compiled.positionAnchor;
   // The theme attrs left in context: the one compile read, so text and object values agree.
   const resolveTheme = context.theme;
@@ -875,12 +1495,16 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
     cachedResolveEnv.env === env &&
     cachedResolveEnv.containerCtx === containerCtx &&
     cachedResolveEnv.theme === resolveTheme &&
-    cachedResolveEnv.renderCascade === renderCascade &&
+    cachedResolveEnv.renderCascade === resolveCascade &&
     cachedResolveEnv.parentCtx === parentCtx &&
     cachedResolveEnv.props === ownProps &&
     cachedResolveEnv.positionAnchor === positionAnchor &&
     cachedResolveEnv.safeAreaInsets === safeAreaInsets &&
-    cachedResolveEnv.anchorVersion === anchorVersion
+    cachedResolveEnv.keyboardInsets === keyboardInsets &&
+    cachedResolveEnv.parentCustomProperties === parentCustomProps &&
+    cachedResolveEnv.anchorVersion === anchorVersion &&
+    cachedResolveEnv.ownColor === ownStaticColor &&
+    ownColorResolver === undefined
   ) {
     resolveEnv = cachedResolveEnv.resolveEnv;
   } else {
@@ -888,20 +1512,36 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
       env,
       containerCtx,
       resolveTheme,
-      renderCascade,
+      resolveCascade,
       parentCtx,
       props as Record<string, unknown>,
       safeAreaInsets,
-      positionAnchor
+      positionAnchor,
+      {
+        color: ownStaticColor,
+        colorScheme: ownColorScheme,
+        keyboardInsets,
+        parentColor: nativeStyleCtx.cascade.color,
+        parentCustomProperties: parentCustomProps,
+      }
     );
+    if (ownColorResolver !== undefined) {
+      const resolvedOwnColor = ownColorResolver(resolveEnv);
+      if (typeof resolvedOwnColor === 'string' && resolvedOwnColor !== resolveEnv.color) {
+        resolveEnv = { ...resolveEnv, color: resolvedOwnColor };
+      }
+    }
     resolveEnvCacheRef.current = {
       anchorVersion,
       containerCtx,
       env,
+      keyboardInsets,
+      ownColor: ownStaticColor,
       parentCtx,
+      parentCustomProperties: parentCustomProps,
       positionAnchor,
       props: ownProps,
-      renderCascade,
+      renderCascade: resolveCascade,
       resolveEnv,
       safeAreaInsets,
       theme: resolveTheme,
@@ -911,7 +1551,7 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
   if (compiled.varDeferred !== undefined) {
     const varOut = applyVarDeferred(
       compiled.varDeferred,
-      renderCascade.customProperties ?? null,
+      resolveCascade.customProperties ?? null,
       compiled.customProperties ?? null,
       resolveEnv
     );
@@ -921,13 +1561,35 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
       } else {
         Object.assign(effectiveBase, varOut.normal);
       }
+      if (typeof varOut.normal.color === 'string') {
+        resolveEnv = { ...resolveEnv, color: varOut.normal.color };
+      }
     }
     if (varOut.important !== null) varImportant = varOut.important;
   }
   const baseOverride = effectiveBase !== compiled.base ? effectiveBase : undefined;
+  const whenOut =
+    compiled.whenChains !== undefined ? evalWhenChains(compiled.whenChains, resolveEnv) : null;
+  const mergedSpecialCases =
+    compiled.nonPseudoEntries.length > 0 ||
+    compiled.pseudoEntries.length > 0 ||
+    (whenOut !== null && whenOut.specialCases !== undefined)
+      ? collectConditionalSpecialCases(
+          compiled.specialCases,
+          compiled.nonPseudoEntries,
+          compiled.pseudoEntries,
+          states,
+          env,
+          containerCtx,
+          props as Record<string, unknown>,
+          resolveEnv,
+          parentCtx,
+          whenOut !== null ? whenOut.specialCases : undefined
+        )
+      : compiled.specialCases;
   // A var() with `!important` is known only after substitution, so the compile-time
   // gate cannot see it; the overlay is built by assembleFinalStyle alone.
-  const baseComposed =
+  const composedStyleBase =
     varImportant !== undefined || hasResponsiveOutput(compiled)
       ? assembleFinalStyle(
           compiled,
@@ -940,16 +1602,23 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
           props as Record<string, unknown>,
           {
             baseOverride,
-            cascade: renderCascade,
+            cascade: resolveCascade,
+            color: resolveEnv.color,
             inertStateTarget: compiled.hasPseudo && dropsFunctionStyle(host) ? host : undefined,
             insets: safeAreaInsets,
+            keyboardInsets,
+            parentColor: nativeStyleCtx.cascade.color,
             parentCtx,
+            parentCustomProperties: parentCustomProps,
+            resolveEnv,
             states,
             varImportant,
+            whenImportant: whenOut !== null ? whenOut.importantStyles : undefined,
+            whenStyles: whenOut !== null ? whenOut.styles : undefined,
           }
         )
       : composeBase(effectiveBase, context.style);
-  let composedStyle = baseComposed;
+  let composedStyle = composedStyleBase;
   // Grid item sizing: a direct child of a `display: grid` container reads the
   // published grid entry and applies a computed width. The owner check
   // (`parentId === grid.ownerId`) enforces the spec's direct-children rule;
@@ -957,8 +1626,22 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
   // `nativeStyleCtx` identity, so the width recomputes on re-layout.
   const grid = renderCascade.grid;
   if (grid !== undefined && parentCtx.parentId === grid.ownerId) {
+    const itemIndex =
+      compiled.gridColumnStart !== undefined
+        ? compiled.gridColumnStart - 1
+        : parentCtx.siblingIndex >= 0
+          ? parentCtx.siblingIndex
+          : 0;
+    const span =
+      compiled.gridSpan !== undefined
+        ? compiled.gridSpan
+        : compiled.gridColumnStart !== undefined &&
+            compiled.gridColumnEnd !== undefined &&
+            compiled.gridColumnEnd > compiled.gridColumnStart
+          ? compiled.gridColumnEnd - compiled.gridColumnStart
+          : 1;
     composedStyle = appendStyle(composedStyle, {
-      width: computeGridItemWidth(grid, compiled.gridSpan ?? 1),
+      width: computeGridItemWidth(grid, span, itemIndex),
     });
   }
 
@@ -973,7 +1656,7 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
   // unconditional inside.
   const isViewSubject = animationsUseViewTimeline(compiled.animations);
   const [viewSubjectLayout, withViewSubjectLayout] = useViewTimelineSubject(isViewSubject);
-  const sticky = useStickyPosition(compiled.sticky === true);
+  const sticky = useStickyPosition(compiled.sticky === true, compiled.stickyTop);
   const animInput: AnimatedStyleInput = {
     compiled,
     resolved: composedStyle,
@@ -1003,27 +1686,53 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
   // among the children) and before layering any cascade / container /
   // isolate-3d Provider wrap, otherwise the positions would count the
   // layers or land on the wrapper rather than the host's user JSX.
-  const publishedValue = buildPublishedParentValue(
+  const publishedValueBase = buildPublishedParentValue(
     publishCache,
     parentCtx,
     forwardedComponent.styledComponentId,
     animOut.elementType
   );
+  const activeFocusCallback =
+    (compiled.pseudoReads & PSEUDO_BIT.focusWithin) !== 0 ? notifyFocusWithin : focusParentCallback;
+  const publishedValue =
+    activeFocusCallback !== undefined
+      ? { ...publishedValueBase, onDescendantFocusChange: activeFocusCallback }
+      : publishedValueBase;
+  // Skip the walk when the compile-time scan found no cascade key and no
+  // `style` (the caller's or attrs') could supply one.
+  const publishGate = compiled.publishesCascade || context.style != null;
+  const isTextHost = isTextTarget(host, leafTarget);
+  const inheritedTextLayer = isTextHost ? buildInheritedTextLayer(resolveCascade) : null;
+  const hostStyle = isTextHost
+    ? inheritedTextLayer !== null
+      ? prependStyle(inheritedTextLayer, renderStyle)
+      : renderStyle
+    : publishGate
+      ? stripTextOnlyKeys(renderStyle)
+      : renderStyle;
   const finalizedProps = finalizeElementProps(
     forwardedProps,
     renderType,
     host,
-    renderStyle,
+    hostStyle,
     forwardedComponent,
-    { forwardedRef, specialCases: compiled.specialCases }
+    { forwardedRef, specialCases: mergedSpecialCases }
+  );
+  const indexedProps = withIndexedChildren(
+    finalizedProps,
+    indexStyledChildren(publishCache, finalizedProps.children as React.ReactNode, publishedValue)
+  );
+  const withPseudos = withPseudoElementChildren(
+    indexedProps,
+    compiled,
+    props as Record<string, unknown>,
+    host,
+    resolveEnv
   );
   const elementProps = applyPolyfillsWithLayerSlot(
     publishCache,
     compiled,
-    withIndexedChildren(
-      finalizedProps,
-      indexStyledChildren(publishCache, finalizedProps.children as React.ReactNode, publishedValue)
-    ),
+    wrapDescendantFocusHandlers(withPseudos, activeFocusCallback),
     host
   );
 
@@ -1044,12 +1753,10 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
     compiled.containerInfo,
     forwardedComponent.styledComponentId
   );
-  // Skip the walk when the compile-time scan found no cascade key and no
-  // `style` (the caller's or attrs') could supply one.
-  const publishGate = compiled.publishesCascade || context.style != null;
   const walkStyle = cascadeWalkStyle(publishGate, composedStyle, host);
-  const published =
-    walkStyle === null ? renderCascade : publishCascade(publishCache, renderCascade, walkStyle);
+  const publishedBase =
+    walkStyle === null ? resolveCascade : publishCascade(publishCache, resolveCascade, walkStyle);
+  const published = withColorScheme(publishedBase, ownColorScheme);
   const ownValue = contextValueFor(publishCache, nativeStyleCtx, published);
 
   let effectiveProps = elementProps;
@@ -1068,8 +1775,10 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
     compiled,
     compiled.snapTarget,
     timelineEntry,
-    scrollProps
+    scrollProps,
+    resolveSnapChildId(props, instanceId)
   );
+  effectiveProps = useViewTimelineRegistration(compiled.viewTimeline, effectiveProps);
   // anchor-name publishers report their parent-relative rect for
   // anchor() / anchor-size() consumers.
   effectiveProps = useAnchorNamePublisher(compiled.anchorName, effectiveProps);
@@ -1102,6 +1811,8 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
       ownerId: forwardedComponent.styledComponentId,
       parent: nativeStyleCtx,
       rowGap: gutters.rowGap,
+      rows: compiled.gridInfo.rows,
+      template: compiled.gridInfo.template,
     });
   } else if (containerName !== undefined) {
     inner = createElement(ContainerPublisher, {
@@ -1122,8 +1833,21 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
   }
 
   inner = wrapScrollTimeline(inner);
+  inner = createElement(ParentContext.Provider, { value: publishedValue }, inner);
 
-  return createElement(ParentContext.Provider, { value: publishedValue }, inner);
+  if (compiled.fixed === true) {
+    if (fixedPortalHost !== null) {
+      inner = createElement(FixedPortal, null, inner);
+    } else if (__DEV__) {
+      warnOnce(
+        'native-position-fixed-no-portal-host',
+        '`position: fixed` requires a mounted `<FixedPortalHost>` ancestor on React Native so the element can render in an overlay above the scrolling tree. Wrap your app root in `<FixedPortalHost>`.',
+        forwardedComponent.styledComponentId
+      );
+    }
+  }
+
+  return inner;
 }
 
 /** Prepended below the composed style: anything in props.style beats
@@ -1175,7 +1899,8 @@ function useScrollerSnapProps(
   compiled: NativeStyles,
   snapTarget: { align: string; stop: boolean } | undefined,
   timelineEntry: ScrollTimelineEntry | null,
-  elementProps: Dict<unknown>
+  elementProps: Dict<unknown>,
+  childId?: string
 ): Dict<unknown> {
   let out = withScrollerDefaults(isScroller, compiled.scrollerFlexPin === true, elementProps);
   // A scroller only snaps if it declared `scroll-snap-type` itself.
@@ -1191,8 +1916,17 @@ function useScrollerSnapProps(
     compiled.specialCases !== undefined &&
     (compiled.specialCases.pagingEnabled === true ||
       compiled.specialCases.snapToAlignment !== undefined);
-  out = useSnapTargetRegistration(snapTarget, out);
-  out = useSnapOffsets(isScroller && snapTypeDeclared, timelineEntry, out);
+  const fullSnapTarget =
+    snapTarget !== undefined
+      ? {
+          align: snapTarget.align,
+          ...(childId !== undefined ? { childId } : undefined),
+          ...(compiled.scrollMargin !== undefined ? { margin: compiled.scrollMargin } : undefined),
+          stop: snapTarget.stop,
+        }
+      : undefined;
+  out = useSnapTargetRegistration(fullSnapTarget, out);
+  out = useSnapOffsets(isScroller && snapTypeDeclared, timelineEntry, out, compiled.scrollPadding);
   return useSnapSettle(
     isScroller &&
       compiled.specialCases !== undefined &&
@@ -1277,19 +2011,39 @@ function mergeStyle(style: unknown, out: Dict<unknown>): void {
  * to a percentage so the item still occupies its share of the row; the
  * pixel form takes over once the measured width arrives.
  */
+type RuntimeGridEntry = NonNullable<NativeCascadeValues['grid']> & {
+  rows?: number[];
+  template?: GridTemplate;
+};
+
 function computeGridItemWidth(
-  grid: NonNullable<NativeCascadeValues['grid']>,
-  span: number
+  grid: RuntimeGridEntry,
+  span: number,
+  itemIndex = 0
 ): number | string {
+  const ratio = getRN().PixelRatio?.get?.() ?? 1;
+  const effectiveGap = ratio > 1 ? Math.ceil(grid.columnGap * ratio) / ratio : grid.columnGap;
   const columns = grid.columns;
-  // A span can't exceed the column count; clamp so it never overflows.
-  const s = span > columns ? columns : span;
-  if (grid.contentWidth > 0) {
-    const single = (grid.contentWidth - (columns - 1) * grid.columnGap) / columns;
-    const width = single * s + (s - 1) * grid.columnGap;
-    return Math.round(width * 100) / 100;
+  if (grid.template !== undefined && grid.contentWidth > 0) {
+    const gridPack = getGridPack();
+    if (gridPack !== undefined) {
+      const raw = gridPack.computeGridItemWidth(
+        grid.template,
+        grid.contentWidth,
+        effectiveGap,
+        itemIndex,
+        span
+      );
+      return ratio > 1 ? Math.floor(raw * ratio) / ratio : raw;
+    }
   }
-  return `${(100 * s) / columns}%`;
+  const s = columns > 0 && span > columns ? columns : span;
+  if (grid.contentWidth > 0 && columns > 0) {
+    const single = (grid.contentWidth - (columns - 1) * effectiveGap) / columns;
+    const width = single * s + (s - 1) * effectiveGap;
+    return ratio > 1 ? Math.floor(width * ratio) / ratio : Math.round(width * 100) / 100;
+  }
+  return columns > 0 ? `${(100 * s) / columns}%` : '100%';
 }
 
 /**
@@ -1301,7 +2055,7 @@ function animationsUseViewTimeline(animations: NativeStyles['animations'] | unde
   if (animations === undefined) return false;
   for (let i = 0; i < animations.length; i++) {
     const tl = animations[i].timeline;
-    if (tl !== undefined && tl.kind === 'view') return true;
+    if (tl !== undefined && (tl.kind === 'view' || tl.kind === 'named')) return true;
   }
   return false;
 }
@@ -1420,6 +2174,8 @@ interface GridPublisherProps {
   /** Inherited NativeStyle; the container state passes through. */
   parent: NativeStyleContextValue;
   rowGap: number;
+  rows?: number[] | undefined;
+  template?: GridTemplate | undefined;
 }
 
 /**
@@ -1457,6 +2213,8 @@ function GridPublisher({
   ownerId,
   parent,
   rowGap,
+  rows,
+  template,
 }: GridPublisherProps): React.ReactElement {
   const [contentBox, setContentBox] = React.useState<{ width: number; height: number }>(EMPTY_BOX);
   const lastRef = React.useRef(EMPTY_BOX);
@@ -1485,9 +2243,18 @@ function GridPublisher({
   );
 
   const value = React.useMemo<NativeStyleContextValue>(() => {
+    const gridEntry: RuntimeGridEntry = {
+      columnGap,
+      columns,
+      contentWidth: contentBox.width,
+      ownerId,
+      rowGap,
+    };
+    if (rows !== undefined) gridEntry.rows = rows;
+    if (template !== undefined) gridEntry.template = template;
     const cascade: NativeCascadeValues = {
       ...publishedCascade,
-      grid: { ownerId, columns, columnGap, rowGap, contentWidth: contentBox.width },
+      grid: gridEntry,
     };
     // A `container-type` declaration on the grid container makes it a
     // query container too; publish its box the same way ContainerPublisher
@@ -1504,7 +2271,18 @@ function GridPublisher({
       container = { nearest: entry, named };
     }
     return { container, cascade };
-  }, [parent, publishedCascade, ownerId, columns, columnGap, rowGap, contentBox, containerName]);
+  }, [
+    parent,
+    publishedCascade,
+    ownerId,
+    columns,
+    columnGap,
+    rowGap,
+    rows,
+    template,
+    contentBox,
+    containerName,
+  ]);
 
   const existingOnLayout = elementProps.onLayout;
   const composedOnLayout = React.useMemo(
@@ -1531,13 +2309,21 @@ interface AssembleFinalStyleOptions {
   /** Post-attrs base (clone with pops applied); the compiled base when absent. */
   baseOverride?: Dict<unknown> | undefined;
   cascade?: NativeCascadeValues | undefined;
+  color?: string | undefined;
   /** Host name that drops function styles; absent keeps the function form. */
   inertStateTarget?: string | undefined;
   insets?: SafeAreaInsets | undefined;
+  keyboardInsets?: KeyboardInsets | undefined;
+  parentColor?: string | undefined;
   parentCtx?: ParentContextValue | undefined;
+  parentCustomProperties?: ReadonlyMap<string, string> | null | undefined;
+  /** Prebuilt env for the render; built from the other inputs when omitted. */
+  resolveEnv?: ResolveEnv | undefined;
   /** The element-state `PSEUDO_BIT` bits the target's props put it in; 0 when no rule reads one. */
   states?: number | undefined;
   varImportant?: Dict<unknown> | undefined;
+  whenImportant?: object[] | undefined;
+  whenStyles?: object[] | undefined;
 }
 
 const NO_ASSEMBLE_OPTIONS: AssembleFinalStyleOptions = {};
@@ -1559,32 +2345,54 @@ export function assembleFinalStyle(
   {
     baseOverride,
     cascade = DEFAULT_CASCADE,
+    color,
     inertStateTarget,
     insets = EMPTY_SAFE_AREA_INSETS,
+    keyboardInsets,
+    parentColor,
     parentCtx = DEFAULT_PARENT_CONTEXT,
+    parentCustomProperties,
+    resolveEnv: resolveEnvOpt,
     states = 0,
     varImportant,
+    whenImportant,
+    whenStyles,
   }: AssembleFinalStyleOptions = NO_ASSEMBLE_OPTIONS
 ): object {
   const nonPseudoEntries = compiled.nonPseudoEntries;
   const pseudoEntries = compiled.pseudoEntries;
   const hasConditional = nonPseudoEntries.length > 0;
   const hasPseudoState = compiled.hasPseudo;
-  const resolveEnv = buildResolveEnv(
-    env,
-    containerCtx,
-    theme,
-    cascade,
-    parentCtx,
-    props,
-    insets,
-    compiled.positionAnchor
-  );
+  const resolveEnv =
+    resolveEnvOpt !== undefined
+      ? resolveEnvOpt
+      : buildResolveEnv(
+          env,
+          containerCtx,
+          theme,
+          cascade,
+          parentCtx,
+          props,
+          insets,
+          compiled.positionAnchor,
+          {
+            color,
+            colorScheme: compiled.colorScheme,
+            keyboardInsets,
+            parentColor,
+            parentCustomProperties,
+          }
+        );
 
   const activeMatched: MatchedLayers = hasConditional
     ? matchConditionals(nonPseudoEntries, env, containerCtx, props, resolveEnv, parentCtx)
     : EMPTY_MATCHED;
-  const activeConditional = activeMatched.normal;
+  const activeConditional =
+    whenStyles !== undefined && whenStyles.length > 0
+      ? activeMatched.normal.length > 0
+        ? activeMatched.normal.concat(whenStyles)
+        : whenStyles
+      : activeMatched.normal;
 
   // Use post-attrs `effectiveBase` (clone with pops applied) when supplied;
   // otherwise the canonical compiled base.
@@ -1641,6 +2449,9 @@ export function assembleFinalStyle(
       if (matched.important !== null) {
         for (let i = 0; i < matched.important.length; i++) styles.push(matched.important[i]);
       }
+      if (whenImportant !== undefined) {
+        for (let i = 0; i < whenImportant.length; i++) styles.push(whenImportant[i]);
+      }
       return styles;
     };
     // Only Pressable invokes a function `style` with interaction state;
@@ -1672,10 +2483,14 @@ export function assembleFinalStyle(
           out.push(activeMatched.important[i]);
         }
       }
+      if (whenImportant !== undefined) {
+        for (let i = 0; i < whenImportant.length; i++) out.push(whenImportant[i]);
+      }
       return out;
     };
   }
-  const importantTail: ReadonlyArray<object> =
+  const hasWhenImportant = whenImportant !== undefined && whenImportant.length > 0;
+  let importantTail: ReadonlyArray<object> =
     baseImportantLayer !== null
       ? activeMatched.important !== null
         ? [baseImportantLayer, ...activeMatched.important]
@@ -1683,6 +2498,9 @@ export function assembleFinalStyle(
       : activeMatched.important !== null
         ? activeMatched.important
         : EMPTY_ARRAY;
+  if (hasWhenImportant) {
+    importantTail = importantTail.length > 0 ? importantTail.concat(whenImportant) : whenImportant;
+  }
   if (userStyle) {
     if (importantTail.length > 0) {
       return activeConditional.length > 0

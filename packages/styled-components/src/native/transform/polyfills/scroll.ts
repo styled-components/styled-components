@@ -1,8 +1,124 @@
 import { Dict } from '../../../types';
+import {
+  viewTimelineAxisLonghand,
+  viewTimelineInsetLonghand,
+  viewTimelineNameLonghand,
+  viewTimelineShorthand,
+} from '../../animation/parse-shorthand';
 import { warnOnce } from '../dev';
 import { register } from '../shorthands';
 import { Token, TokenKind } from '../tokens';
 import { TokenStream } from '../tokenStream';
+
+interface ScrollEdgeBox {
+  bottom: number;
+  left: number;
+  right: number;
+  top: number;
+}
+
+function parseEdgeLength(token: Token, allowAuto: boolean, allowNegative: boolean): number | null {
+  if (token.kind === TokenKind.Ident) {
+    return allowAuto && token.name === 'auto' ? 0 : null;
+  }
+  let v: number;
+  if (token.kind === TokenKind.Length) {
+    if (token.unit !== 'px' && token.unit !== 'dp' && token.unit !== 'pt') return null;
+    v = token.value;
+  } else if (token.kind === TokenKind.Number && token.value === 0) {
+    v = 0;
+  } else {
+    return null;
+  }
+  if (!allowNegative && v < 0) return null;
+  return v;
+}
+
+function parseEdgeValues(
+  tokens: Token[],
+  min: number,
+  max: number,
+  allowAuto: boolean,
+  allowNegative: boolean
+): number[] | null {
+  if (tokens.length < min || tokens.length > max) return null;
+  const values: number[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const v = parseEdgeLength(tokens[i], allowAuto, allowNegative);
+    if (v === null) return null;
+    values.push(v);
+  }
+  return values;
+}
+
+function makeEdgeShorthandHandler(
+  key: '__scScrollPadding' | '__scScrollMargin',
+  allowAuto: boolean,
+  allowNegative: boolean
+): (tokens: Token[]) => Dict<unknown> | null {
+  return tokens => {
+    const vals = parseEdgeValues(tokens, 1, 4, allowAuto, allowNegative);
+    if (vals === null) return null;
+    let box: ScrollEdgeBox;
+    if (vals.length === 1) {
+      box = { bottom: vals[0], left: vals[0], right: vals[0], top: vals[0] };
+    } else if (vals.length === 2) {
+      box = { bottom: vals[0], left: vals[1], right: vals[1], top: vals[0] };
+    } else if (vals.length === 3) {
+      box = { bottom: vals[2], left: vals[1], right: vals[1], top: vals[0] };
+    } else {
+      box = { bottom: vals[2], left: vals[3], right: vals[1], top: vals[0] };
+    }
+    return { [key]: box };
+  };
+}
+
+function makeEdgePairHandler(
+  key: '__scScrollPadding' | '__scScrollMargin',
+  axis: 'block' | 'inline',
+  allowAuto: boolean,
+  allowNegative: boolean
+): (tokens: Token[]) => Dict<unknown> | null {
+  return tokens => {
+    const vals = parseEdgeValues(tokens, 1, 2, allowAuto, allowNegative);
+    if (vals === null) return null;
+    const start = vals[0];
+    const end = vals.length === 2 ? vals[1] : vals[0];
+    const box: Partial<ScrollEdgeBox> =
+      axis === 'block' ? { bottom: end, top: start } : { left: start, right: end };
+    return { [key]: box };
+  };
+}
+
+function makeEdgeSideHandler(
+  key: '__scScrollPadding' | '__scScrollMargin',
+  side: keyof ScrollEdgeBox,
+  allowAuto: boolean,
+  allowNegative: boolean
+): (tokens: Token[]) => Dict<unknown> | null {
+  return tokens => {
+    const vals = parseEdgeValues(tokens, 1, 1, allowAuto, allowNegative);
+    if (vals === null) return null;
+    const box: Partial<ScrollEdgeBox> = { [side]: vals[0] };
+    return { [key]: box };
+  };
+}
+
+const scrollPaddingShorthand = makeEdgeShorthandHandler('__scScrollPadding', true, false);
+const scrollPaddingTop = makeEdgeSideHandler('__scScrollPadding', 'top', true, false);
+const scrollPaddingRight = makeEdgeSideHandler('__scScrollPadding', 'right', true, false);
+const scrollPaddingBottom = makeEdgeSideHandler('__scScrollPadding', 'bottom', true, false);
+const scrollPaddingLeft = makeEdgeSideHandler('__scScrollPadding', 'left', true, false);
+const scrollPaddingBlock = makeEdgePairHandler('__scScrollPadding', 'block', true, false);
+const scrollPaddingInline = makeEdgePairHandler('__scScrollPadding', 'inline', true, false);
+
+const scrollMarginShorthand = makeEdgeShorthandHandler('__scScrollMargin', false, true);
+const scrollMarginTop = makeEdgeSideHandler('__scScrollMargin', 'top', false, true);
+const scrollMarginRight = makeEdgeSideHandler('__scScrollMargin', 'right', false, true);
+const scrollMarginBottom = makeEdgeSideHandler('__scScrollMargin', 'bottom', false, true);
+const scrollMarginLeft = makeEdgeSideHandler('__scScrollMargin', 'left', false, true);
+const scrollMarginBlock = makeEdgePairHandler('__scScrollMargin', 'block', false, true);
+const scrollMarginInline = makeEdgePairHandler('__scScrollMargin', 'inline', false, true);
 
 const OVERSCROLL_KEYWORDS = new Set(['contain', 'none', 'auto', 'chain']);
 const SCROLLBAR_WIDTH_KEYWORDS = new Set(['auto', 'thin', 'none']);
@@ -149,7 +265,37 @@ function scrollSnapStopHandler(tokens: Token[]): Dict<unknown> | null {
 }
 
 register('overscrollBehavior', overscrollBehaviorShorthand);
+register('overscrollBehaviorX', overscrollBehaviorShorthand);
+register('overscrollBehaviorY', overscrollBehaviorShorthand);
+register('overscrollBehaviorInline', overscrollBehaviorShorthand);
+register('overscrollBehaviorBlock', overscrollBehaviorShorthand);
 register('scrollbarWidth', scrollbarWidthHandler);
 register('scrollSnapType', scrollSnapTypeShorthand);
 register('scrollSnapAlign', scrollSnapAlignHandler);
 register('scrollSnapStop', scrollSnapStopHandler);
+register('scrollPadding', scrollPaddingShorthand);
+register('scrollPaddingTop', scrollPaddingTop);
+register('scrollPaddingRight', scrollPaddingRight);
+register('scrollPaddingBottom', scrollPaddingBottom);
+register('scrollPaddingLeft', scrollPaddingLeft);
+register('scrollPaddingBlock', scrollPaddingBlock);
+register('scrollPaddingInline', scrollPaddingInline);
+register('scrollPaddingBlockStart', scrollPaddingTop);
+register('scrollPaddingBlockEnd', scrollPaddingBottom);
+register('scrollPaddingInlineStart', scrollPaddingLeft);
+register('scrollPaddingInlineEnd', scrollPaddingRight);
+register('scrollMargin', scrollMarginShorthand);
+register('scrollMarginTop', scrollMarginTop);
+register('scrollMarginRight', scrollMarginRight);
+register('scrollMarginBottom', scrollMarginBottom);
+register('scrollMarginLeft', scrollMarginLeft);
+register('scrollMarginBlock', scrollMarginBlock);
+register('scrollMarginInline', scrollMarginInline);
+register('scrollMarginBlockStart', scrollMarginTop);
+register('scrollMarginBlockEnd', scrollMarginBottom);
+register('scrollMarginInlineStart', scrollMarginLeft);
+register('scrollMarginInlineEnd', scrollMarginRight);
+register('viewTimeline', viewTimelineShorthand);
+register('viewTimelineName', viewTimelineNameLonghand);
+register('viewTimelineAxis', viewTimelineAxisLonghand);
+register('viewTimelineInset', viewTimelineInsetLonghand);

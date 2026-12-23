@@ -11,11 +11,17 @@
  */
 import { act } from 'react';
 import TestRenderer from 'react-test-renderer';
+import { registerAllFeatures } from '../native/features';
+import '../native/supports';
 
 // Flip the build-time constant used by `createTheme` / `ThemeProvider`
 // to route through the native branch. The production rollup config
 // sets this via `replace`; under jest we assign at setup time.
 (global as any).__NATIVE__ = true;
+
+// Register lazy feature packs so direct unit tests importing `transformDecl`
+// or `buildResolver` without `src/native/index.ts` see the full feature set.
+registerAllFeatures();
 
 const originalCreate = TestRenderer.create;
 (TestRenderer as any).create = ((...args: Parameters<typeof originalCreate>) => {

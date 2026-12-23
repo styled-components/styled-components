@@ -849,7 +849,7 @@ export function PlatonicLogo() {
     let cancelled = false;
     const tick = (now: number) => {
       if (cancelled) return;
-      const dt = last === 0 ? 0 : Math.min((now - last) / 1000, 1 / 30);
+      const dt = last === 0 ? 0 : Math.min((now - last) / 1000, 0.1);
       last = now;
       // 1.0 on a 60Hz display, 0.5 on 120Hz, capped at 2.0 by the dt clamp
       // above (covers tab-resume cases without runaway rotation jumps).

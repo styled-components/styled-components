@@ -856,6 +856,21 @@ function toStyleSheet(_rules?: RuleSet<object>): Record<string, unknown> {
  */
 function setAnimationDebug(_on: boolean | 'timeline'): void {}
 
+/** On the web, browsers handle `position: fixed` natively, so the portal host renders children unchanged. */
+function FixedPortalHost({ children }: { children?: React.ReactNode }): React.ReactElement {
+  return React.createElement(React.Fragment, null, children);
+}
+
+/** On the web, browsers handle `position: fixed` natively, so the portal renders children inline. */
+function FixedPortal({ children }: { children?: React.ReactNode }): React.ReactElement {
+  return React.createElement(React.Fragment, null, children);
+}
+
+/** On the web, no JS portal host is needed for `position: fixed`. */
+function useFixedPortalHost(): null {
+  return null;
+}
+
 export default styled;
 export {
   styled,
@@ -868,8 +883,11 @@ export {
   BridgeThemeProvider as ThemeProvider,
   ThemeConsumer,
   ThemeContext,
+  FixedPortal,
+  FixedPortalHost,
   setAnimationDebug,
   toStyleSheet,
+  useFixedPortalHost,
   useTheme,
   SC_VERSION as version,
   StyleSheetManager,

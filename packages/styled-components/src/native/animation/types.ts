@@ -243,7 +243,21 @@ export interface AnimationAdapter {
   useAnimatedStyle(input: AnimatedStyleInput): AnimatedStyleOutput;
 }
 
-let activeAdapter: AnimationAdapter | undefined;
+interface AnimationAdapterState {
+  activeAdapter: AnimationAdapter | undefined;
+}
+
+const ADAPTER_SYMBOL = Symbol.for('styled-components.native.adapter');
+
+function getAdapterState(): AnimationAdapterState {
+  const g = globalThis as Record<symbol, AnimationAdapterState | undefined>;
+  let state = g[ADAPTER_SYMBOL];
+  if (state === undefined) {
+    state = { activeAdapter: undefined };
+    g[ADAPTER_SYMBOL] = state;
+  }
+  return state;
+}
 
 /**
  * Register an animation adapter. Called by side-effect modules:
@@ -256,17 +270,17 @@ let activeAdapter: AnimationAdapter | undefined;
  * advanced consumers ship custom engines.
  */
 export function setAnimationAdapter(adapter: AnimationAdapter | undefined): void {
-  activeAdapter = adapter;
+  getAdapterState().activeAdapter = adapter;
 }
 
 /** The currently registered animation adapter, or `undefined` if none. */
 export function getAnimationAdapter(): AnimationAdapter | undefined {
-  return activeAdapter;
+  return getAdapterState().activeAdapter;
 }
 
 /** Test utility: clears the active adapter. */
 export function resetAnimationAdapter(): void {
-  activeAdapter = undefined;
+  getAdapterState().activeAdapter = undefined;
 }
 
 /** Convenience: pass-through adapter response when nothing should animate. */

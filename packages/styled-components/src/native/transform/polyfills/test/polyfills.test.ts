@@ -738,25 +738,17 @@ describe('Math L4 spec compliance (CSS Values 4 §10.3-§10.6)', () => {
       ]);
     });
 
-    // A math function nothing can evaluate at render time: a font-relative
-    // operand in a function the resolver does not build, or an operand count
-    // the function does not take.
-    it.each([
-      'abs(1em)',
-      'sign(1em)',
-      'round(1em, 2px)',
-      'pow(2, 1em)',
-      'sin(1em)',
-      'atan2(1em, 1em)',
-      'hypot(1em, 2px)',
-      'calc(1 + 5px)',
-      'calc(1em + )',
-    ])('drops the declaration of a function no resolver can build: %s', value => {
-      expect(transformWithWarnings('width', value)).toEqual({
-        output: {},
-        warnings: [unresolvableMathWarning('width', value)],
-      });
-    });
+    // A math function nothing can evaluate at render time: invalid operand
+    // types, an angle-returning function in a length property, or a syntax error.
+    it.each(['pow(2, 1em)', 'sin(1em)', 'atan2(1em, 1em)', 'calc(1 + 5px)', 'calc(1em + )'])(
+      'drops the declaration of a function no resolver can build: %s',
+      value => {
+        expect(transformWithWarnings('width', value)).toEqual({
+          output: {},
+          warnings: [unresolvableMathWarning('width', value)],
+        });
+      }
+    );
 
     // §10.9: "At a * sub-expression, multiply the types of the left and right
     // arguments. The sub-expression's type is the returned result." A
@@ -810,16 +802,15 @@ describe('Math L4 spec compliance (CSS Values 4 §10.3-§10.6)', () => {
       }
     );
 
-    // Deviation: where a percentage resolves against a length (`width`), a
-    // <length> and a <percentage> have a consistent type (the percent hint
-    // quoted above) and mod(7px, 3%) is valid. The static fold has no
-    // percentage basis and yields no value, and the render-time resolver does
-    // not build mod(), so the declaration drops with a warning.
-    it('drops the declaration of mod() of a <length> and a <percentage>: mod(7px, 3%)', () => {
+    // Where a percentage resolves against a length (`width`), a <length> and a
+    // <percentage> have a consistent type (the percent hint quoted above) and
+    // mod(7px, 3%) is valid. The static fold has no percentage basis and yields
+    // no value, so transformDecl defers the raw string to the render-time resolver.
+    it('defers mod() of a <length> and a <percentage> to the render-time resolver: mod(7px, 3%)', () => {
       expect(mathOf('mod(7px, 3%)')).toBeNull();
       expect(transformWithWarnings('width', 'mod(7px, 3%)')).toEqual({
-        output: {},
-        warnings: [unresolvableMathWarning('width', 'mod(7px, 3%)')],
+        output: { width: 'mod(7px, 3%)' },
+        warnings: [],
       });
     });
 
@@ -1018,16 +1009,16 @@ describe('Math L4 spec compliance (CSS Values 4 §10.3-§10.6)', () => {
     it.each([
       ['width', 'width'],
       ['height', 'height'],
-      ['inline-size', 'inlineSize'],
-      ['block-size', 'blockSize'],
+      ['inline-size', 'width'],
+      ['block-size', 'height'],
       ['min-width', 'minWidth'],
       ['min-height', 'minHeight'],
-      ['min-inline-size', 'minInlineSize'],
-      ['min-block-size', 'minBlockSize'],
+      ['min-inline-size', 'minWidth'],
+      ['min-block-size', 'minHeight'],
       ['max-width', 'maxWidth'],
       ['max-height', 'maxHeight'],
-      ['max-inline-size', 'maxInlineSize'],
-      ['max-block-size', 'maxBlockSize'],
+      ['max-inline-size', 'maxWidth'],
+      ['max-block-size', 'maxHeight'],
     ])('%s: a result below zero clamps to 0 on %s', (property, key) => {
       expect(fold(property, 'calc(2px - 10px)')).toEqual({ [key]: 0 });
     });
@@ -2694,18 +2685,18 @@ describe('standalone transform properties (CSS Transforms 2 §3)', () => {
 
   describe('translate', () => {
     it('single value (x only)', () => {
-      expect(transformDecl('translate', '10px')).toEqual({ transform: 'translateX(10px)' });
+      expect(transformDecl('translate', '10px')).toEqual({ __sc_translate: 'translateX(10px)' });
     });
 
     it('two values (x y)', () => {
       expect(transformDecl('translate', '10px 20px')).toEqual({
-        transform: 'translate(10px, 20px)',
+        __sc_translate: 'translate(10px, 20px)',
       });
     });
 
     it('zero values render without units', () => {
       expect(transformDecl('translate', '0 16px')).toEqual({
-        transform: 'translate(0, 16px)',
+        __sc_translate: 'translate(0, 16px)',
       });
     });
 
@@ -2713,7 +2704,7 @@ describe('standalone transform properties (CSS Transforms 2 §3)', () => {
       // RN's processTransform parses `translate(x, y, z)` into a 3-arg
       // array form, so Z survives on iOS and Android.
       expect(transformDecl('translate', '10px 20px 5px')).toEqual({
-        transform: 'translate(10px, 20px, 5px)',
+        __sc_translate: 'translate(10px, 20px, 5px)',
       });
       expect(warnSpy).not.toHaveBeenCalled();
     });
@@ -2725,19 +2716,19 @@ describe('standalone transform properties (CSS Transforms 2 §3)', () => {
 
   describe('rotate', () => {
     it('angle only', () => {
-      expect(transformDecl('rotate', '45deg')).toEqual({ transform: 'rotate(45deg)' });
+      expect(transformDecl('rotate', '45deg')).toEqual({ __sc_rotate: 'rotate(45deg)' });
     });
 
     it('with explicit z axis', () => {
-      expect(transformDecl('rotate', 'z 45deg')).toEqual({ transform: 'rotateZ(45deg)' });
+      expect(transformDecl('rotate', 'z 45deg')).toEqual({ __sc_rotate: 'rotateZ(45deg)' });
     });
 
     it('with x axis', () => {
-      expect(transformDecl('rotate', 'x 30deg')).toEqual({ transform: 'rotateX(30deg)' });
+      expect(transformDecl('rotate', 'x 30deg')).toEqual({ __sc_rotate: 'rotateX(30deg)' });
     });
 
     it('with y axis', () => {
-      expect(transformDecl('rotate', 'y 60deg')).toEqual({ transform: 'rotateY(60deg)' });
+      expect(transformDecl('rotate', 'y 60deg')).toEqual({ __sc_rotate: 'rotateY(60deg)' });
     });
 
     it('rejects non-angle', () => {
@@ -2747,19 +2738,19 @@ describe('standalone transform properties (CSS Transforms 2 §3)', () => {
 
   describe('scale', () => {
     it('single number value', () => {
-      expect(transformDecl('scale', '2')).toEqual({ transform: 'scale(2)' });
+      expect(transformDecl('scale', '2')).toEqual({ __sc_scale: 'scale(2)' });
     });
 
     it('two values emit scaleX + scaleY (RN rejects scale(x, y) in string form)', () => {
-      expect(transformDecl('scale', '2 0.5')).toEqual({ transform: 'scaleX(2) scaleY(0.5)' });
+      expect(transformDecl('scale', '2 0.5')).toEqual({ __sc_scale: 'scaleX(2) scaleY(0.5)' });
     });
 
     it('single percentage value', () => {
-      expect(transformDecl('scale', '50%')).toEqual({ transform: 'scale(0.5)' });
+      expect(transformDecl('scale', '50%')).toEqual({ __sc_scale: 'scale(0.5)' });
     });
 
     it('three values (3D) warn + drop Z', () => {
-      expect(transformDecl('scale', '2 1 0.5')).toEqual({ transform: 'scaleX(2) scaleY(1)' });
+      expect(transformDecl('scale', '2 1 0.5')).toEqual({ __sc_scale: 'scaleX(2) scaleY(1)' });
       expect(warnSpy).toHaveBeenCalledTimes(1);
     });
 
@@ -5669,16 +5660,13 @@ describe('CSS-wide keywords (CSS Cascade 5 §7.3 Explicit Defaulting)', () => {
   // differ from CSS initial values (e.g. flex-direction: column), so a
   // silent drop in a merged ruleset would invert author intent. The
   // verdict is a loud drop: warn naming the keyword, emit nothing.
-  it.each(['initial', 'inherit', 'unset', 'revert', 'revert-layer'])(
-    '%s warns and drops on native',
-    kw => {
-      expect(transformDecl('color', kw)).toEqual({});
-      expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(warnSpy.mock.calls[0][0]).toMatch(new RegExp(`color: ${kw}`));
-      expect(warnSpy.mock.calls[0][0]).toMatch(/no cascade/);
-      expect(warnSpy.mock.calls[0][0]).toMatch(/explicit value/);
-    }
-  );
+  it.each(['revert', 'revert-layer'])('%s warns and drops on native', kw => {
+    expect(transformDecl('color', kw)).toEqual({});
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0][0]).toMatch(new RegExp(`color: ${kw}`));
+    expect(warnSpy.mock.calls[0][0]).toMatch(/no cascade/);
+    expect(warnSpy.mock.calls[0][0]).toMatch(/explicit value/);
+  });
 
   // Keywords are ASCII case-insensitive.
   it('matches case-insensitively', () => {

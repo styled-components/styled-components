@@ -345,6 +345,128 @@ const nativeConfig = {
   ],
 };
 
+const nativeCoreConfig = {
+  ...configBase,
+  input: './src/native/core.ts',
+  output: [
+    getCJS({
+      file: 'native/dist/core.native.js',
+    }),
+    getESM({
+      file: 'native/dist/core.native.esm.js',
+    }),
+  ],
+  plugins: [
+    ...nativeBasePlugins,
+    replace({
+      __SERVER__: JSON.stringify(false),
+      __NATIVE__: JSON.stringify(true),
+      __NATIVE_WEB__: JSON.stringify(false),
+      __DEV__: DEFERRED_DEV,
+    }),
+    minifierPlugin,
+    {
+      name: 'native-core-web-fallback',
+      writeBundle(options) {
+        if (options.file === 'native/dist/core.native.js') {
+          writeFileSync(
+            'native/dist/core.js',
+            "module.exports = require('./styled-components.web.js');\n",
+            'utf8'
+          );
+          writeFileSync(
+            'native/dist/core.web.js',
+            "module.exports = require('./styled-components.web.js');\n",
+            'utf8'
+          );
+          writeFileSync(
+            'native/dist/core.web.esm.js',
+            "export * from './styled-components.web.esm.js';\nexport { default } from './styled-components.web.esm.js';\n",
+            'utf8'
+          );
+        }
+      },
+    },
+  ],
+};
+
+const nativeFeatureExports = {
+  anchor: { noop: ['registerAnchor'] },
+  animations: { noop: ['registerAnimations'] },
+  'color-math': { noop: ['registerColorMath'] },
+  grid: { noop: ['registerGrid'] },
+  index: {
+    identity: ['runElementPolyfill'],
+    noop: [
+      'getAnchorPack',
+      'getColorMathPack',
+      'getElementPolyfill',
+      'getElementPolyfillPack',
+      'getGridPack',
+      'registerAllFeatures',
+      'registerAnchorPack',
+      'registerColorMathPack',
+      'registerElementPolyfill',
+      'registerGridPack',
+    ],
+  },
+  paint: { noop: ['registerPaint'] },
+  scroll: { noop: ['registerScroll'] },
+};
+
+function buildFeatureWebCJSStub({ identity = [], noop = [] }) {
+  const lines = ["'use strict';", 'function noop() {}'];
+  if (identity.length > 0) lines.push('function identity(x) { return x; }');
+  for (const name of noop) lines.push(`exports.${name} = noop;`);
+  for (const name of identity) lines.push(`exports.${name} = identity;`);
+  return `${lines.join('\n')}\n`;
+}
+
+function buildFeatureWebESMStub({ identity = [], noop = [] }) {
+  const lines = [];
+  for (const name of noop) lines.push(`export function ${name}() {}`);
+  for (const name of identity) lines.push(`export function ${name}(x) { return x; }`);
+  return `${lines.join('\n')}\n`;
+}
+
+const nativeFeatureNames = Object.keys(nativeFeatureExports);
+
+const nativeFeatureConfigs = nativeFeatureNames.map(name => ({
+  ...configBase,
+  input: `./src/native/features/${name}.ts`,
+  output: [
+    getCJS({
+      file: `native/dist/features/${name}.native.js`,
+    }),
+    getESM({
+      file: `native/dist/features/${name}.native.esm.js`,
+    }),
+  ],
+  plugins: [
+    ...nativeBasePlugins,
+    replace({
+      __SERVER__: JSON.stringify(false),
+      __NATIVE__: JSON.stringify(true),
+      __NATIVE_WEB__: JSON.stringify(false),
+      __DEV__: DEFERRED_DEV,
+    }),
+    minifierPlugin,
+    {
+      name: `native-feature-web-stub-${name}`,
+      writeBundle(options) {
+        if (options.file === `native/dist/features/${name}.native.js`) {
+          const spec = nativeFeatureExports[name];
+          const cjsStub = buildFeatureWebCJSStub(spec);
+          const esmStub = buildFeatureWebESMStub(spec);
+          writeFileSync(`native/dist/features/${name}.js`, cjsStub, 'utf8');
+          writeFileSync(`native/dist/features/${name}.web.js`, cjsStub, 'utf8');
+          writeFileSync(`native/dist/features/${name}.web.esm.js`, esmStub, 'utf8');
+        }
+      },
+    },
+  ],
+}));
+
 const pluginsConfig = {
   ...configBase,
   input: './src/plugins/index.ts',
@@ -458,6 +580,8 @@ const allConfigs = [
   serverCJSProdConfig,
   browserConfig,
   nativeConfig,
+  nativeCoreConfig,
+  ...nativeFeatureConfigs,
   pluginsConfig,
   serverStylesConfig,
   reanimatedConfig,

@@ -41,3 +41,4 @@ function lineClampShorthand(tokens: Token[]): Dict<unknown> | null {
 }
 
 register('lineClamp', lineClampShorthand);
+register('webkitLineClamp', lineClampShorthand);

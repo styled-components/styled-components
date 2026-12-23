@@ -54,8 +54,20 @@ const EMPTY_CONTAINER_CTX: ContainerContextValue = Object.freeze({
 });
 
 export interface NativeCascadeValues {
+  /** Inherited foreground color. Anchors `currentColor` and `Text` inheritance. */
+  color?: string;
+  /** Scoped `color-scheme` override (`'light' | 'dark'`), or `null` to defer to OS. */
+  colorScheme?: 'light' | 'dark' | null;
   /** Parent's resolved font-size in px. Anchors `em` resolution. */
   fontSize: number;
+  /** Inherited font-family. */
+  fontFamily?: string;
+  /** Inherited font-style. */
+  fontStyle?: string;
+  /** Inherited font-weight. */
+  fontWeight?: string | number;
+  /** Inherited letter-spacing in px. */
+  letterSpacing?: number;
   /**
    * Parent's resolved line-height in px. Anchors `lh` resolution. RN's
    * `lineHeight` is always px once resolved, even when the source CSS
@@ -69,6 +81,10 @@ export interface NativeCascadeValues {
    * resolution under horizontal-tb.
    */
   direction: 'ltr' | 'rtl';
+  /** Inherited text-align. */
+  textAlign?: string;
+  /** Inherited text-transform. */
+  textTransform?: string;
   /**
    * CSS custom properties contributed by every ancestor on the path to
    * the root, deep-merged so the nearest ancestor wins. Anchors `var()`
@@ -110,8 +126,15 @@ export const DEFAULT_NATIVE_STYLE: NativeStyleContextValue = {
   cascade: DEFAULT_CASCADE,
 };
 
-export const NativeStyleContext =
-  React.createContext<NativeStyleContextValue>(DEFAULT_NATIVE_STYLE);
+const NATIVE_STYLE_CTX_KEY = Symbol.for('styled-components.native.styleContext');
+const globalWithCtx = globalThis as Record<symbol, unknown>;
+
+export const NativeStyleContext: React.Context<NativeStyleContextValue> =
+  (globalWithCtx[NATIVE_STYLE_CTX_KEY] as React.Context<NativeStyleContextValue> | undefined) ??
+  ((globalWithCtx[NATIVE_STYLE_CTX_KEY] =
+    React.createContext<NativeStyleContextValue>(
+      DEFAULT_NATIVE_STYLE
+    )) as React.Context<NativeStyleContextValue>);
 
 /**
  * The nearest styled ancestor's container entries and cascade values at its

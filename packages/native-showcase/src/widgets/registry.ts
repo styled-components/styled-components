@@ -9,6 +9,7 @@ import { BackgroundShorthandBoard } from './BackgroundShorthandBoard';
 import { BlendModeBoard } from './BlendModeBoard';
 import { BoxSizingHyphensBoard } from './BoxSizingHyphensBoard';
 import { CaretColorBoard } from './CaretColorBoard';
+import { CascadeInheritanceWidget } from './CascadeInheritanceWidget';
 import { ColorFunctionsLab } from './ColorFunctionsLab';
 import { CompositeRules } from './CompositeRules';
 import { CornerShapeBoard } from './CornerShapeBoard';
@@ -24,6 +25,7 @@ import { GridLayoutBoard } from './GridLayoutBoard';
 import { GridTiles } from './GridTiles';
 import { InteractivityBoard } from './InteractivityBoard';
 import { KeyframeOrchestra } from './KeyframeOrchestra';
+import { LayoutPaintScrollWidget } from './LayoutPaintScrollWidget';
 import { LightDarkSwatch } from './LightDarkSwatch';
 import { LogicalSpacingDial } from './LogicalSpacingDial';
 import { MathFunctionsLab } from './MathFunctionsLab';
@@ -32,10 +34,12 @@ import { ObjectFitBoard } from './ObjectFitBoard';
 import { PlaceShelf } from './PlaceShelf';
 import { PressInteractive } from './PressInteractive';
 import { PropertyRegistration } from './PropertyRegistration';
+import { QueriesExtendedWidget } from './QueriesExtendedWidget';
 import { RelativeUnitsScale } from './RelativeUnitsScale';
 import { ScrollStory } from './ScrollStory';
 import { ScrollSurfacesBoard } from './ScrollSurfacesBoard';
 import { SelectorComboBoard } from './SelectorComboBoard';
+import { SelectorsPseudoElementsWidget } from './SelectorsPseudoElementsWidget';
 import { SiblingNthBoard } from './SiblingNthBoard';
 import { SnapCarousel } from './SnapCarousel';
 import { HasSelectorBoard } from './HasSelectorBoard';
@@ -43,6 +47,7 @@ import { ImportantBoard } from './ImportantBoard';
 import { ReducedMotionBeacon } from './ReducedMotionBeacon';
 import { SafeAreaInsetsBadge } from './SafeAreaInsetsBadge';
 import { ShadowComposer } from './ShadowComposer';
+import { ShorthandsUnitsWidget } from './ShorthandsUnitsWidget';
 import { StandaloneTransforms } from './StandaloneTransforms';
 import { SystemColorsBoard } from './SystemColorsBoard';
 import { TextDecorationAlignment } from './TextDecorationAlignment';
@@ -55,6 +60,7 @@ import { TransformPlayground } from './TransformPlayground';
 import { TransitionGallery } from './TransitionGallery';
 import { TreeCountingStaircase } from './TreeCountingStaircase';
 import { TypeFeaturesShelf } from './TypeFeaturesShelf';
+import { Values5FunctionsWidget } from './Values5FunctionsWidget';
 import { ViewportUnitsRibbon } from './ViewportUnitsRibbon';
 
 export type FidgetCategory =
@@ -579,6 +585,60 @@ export const fidgets: ReadonlyArray<FidgetEntry> = [
     feature: '!important',
     category: 'Selectors & state',
     Widget: ImportantBoard,
+  },
+  {
+    slug: 'shorthands-units-parity',
+    title: 'Shorthands & units parity',
+    summary:
+      'Physical per-side borders, logical sizing (`inline-size` / `block-size`), 2-corner radii, `box-shadow-*` longhands, `background-position-x/y`, `white-space: nowrap`, `-webkit-line-clamp`, `tabular-nums`, `input-security`, absolute units (`pt` / `cm` / `in`), spec-order transforms, and `matrix3d()`.',
+    feature: 'shorthands / units / transforms',
+    category: 'Layout',
+    Widget: ShorthandsUnitsWidget,
+  },
+  {
+    slug: 'cascade-inheritance',
+    title: 'Cascade & inheritance',
+    summary:
+      'Scoped `color-scheme`, `currentColor` cascade into `border-color` and `color-mix()`, `View` to `Text` typography inheritance, `font-weight: bolder | lighter`, CSS-wide keywords (`initial`, `inherit`, `unset`), `@layer` ordering, and conditional `line-clamp`.',
+    feature: 'color-scheme / @layer / cascade',
+    category: 'Theming',
+    Widget: CascadeInheritanceWidget,
+  },
+  {
+    slug: 'values-5-functions',
+    title: 'Values 5 & color functions',
+    summary:
+      '`contrast-color()`, dynamic CSS Values 4 math (`abs()`, `round()`, `hypot()`), `progress()`, `if()`, `inherit(--prop)`, `first-valid()`, `random()` / `random-item()`, and `env(preferred-text-scale)` / `env(keyboard-inset-height)`.',
+    feature: 'contrast-color / if / env',
+    category: 'Math & units',
+    Widget: Values5FunctionsWidget,
+  },
+  {
+    slug: 'queries-extended',
+    title: 'Extended queries',
+    summary:
+      'MQ4 `not`/`or`, `resolution`, `prefers-contrast`, `prefers-reduced-transparency`, `inverted-colors`, `hover`/`pointer`, `@container` `inline-size` + `style()`, `@supports selector()`, `@custom-media`, and `@when`/`@else`.',
+    feature: '@media / @container / @when',
+    category: 'Responsive environment',
+    Widget: QueriesExtendedWidget,
+  },
+  {
+    slug: 'selectors-pseudo-elements',
+    title: 'Selectors & pseudo-elements',
+    summary:
+      '`:empty`, `:dir()`, `:checked` / `:unchecked` / `:indeterminate`, `:placeholder-shown`, `::placeholder`, `::selection`, `:focus-within`, `:root`, compound `:has()`, multi-hop combinators, and `::before` / `::after`.',
+    feature: ':empty / :has / ::before',
+    category: 'Selectors & state',
+    Widget: SelectorsPseudoElementsWidget,
+  },
+  {
+    slug: 'layout-paint-scroll',
+    title: 'Layout, paint & scroll',
+    summary:
+      'Standalone `background-image: url()` / `image-set()`, responsive `display: grid` (`auto-fill`, `1fr 2fr`), `anchor()` `bottom`/`right` + `position-area`, `visibility`, `position: sticky` inset and push-off, and `scroll-padding` / `scroll-margin`.',
+    feature: 'url() / grid / anchor / sticky',
+    category: 'Layout',
+    Widget: LayoutPaintScrollWidget,
   },
 ];
 

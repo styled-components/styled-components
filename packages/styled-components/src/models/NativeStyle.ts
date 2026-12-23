@@ -50,8 +50,12 @@ export default function makeNativeStyleClass<Props extends object>(styleSheet: S
     staticEligible = false;
     staticCompiled: NativeStyles | null = null;
     usesAnchorFunctions = false;
+    usesFixedPosition = false;
+    usesFocusWithin = false;
+    usesKeyboardInsets = false;
     usesSafeAreaInsets = false;
     usesSafeAreaInsetsStatically = false;
+    usesSnapped = false;
 
     constructor(rules: RuleSet<Props>) {
       this.rules = rules;
@@ -59,10 +63,14 @@ export default function makeNativeStyleClass<Props extends object>(styleSheet: S
       const scan: RuleScan = {
         allStatic: true,
         anchor: false,
+        fixed: false,
         fn: false,
+        focusWithin: false,
+        keyboardInsets: false,
         pendingEnvOpen: false,
         plain: '',
         safeArea: false,
+        snapped: false,
       };
       scanRules(rules, scan);
       this.staticCSS = scan.allStatic ? scan.plain : null;
@@ -84,6 +92,15 @@ export default function makeNativeStyleClass<Props extends object>(styleSheet: S
       // "no inset source" warning so a function interpolation that never emits
       // env() does not trigger a false "install the peer" nudge.
       this.usesSafeAreaInsetsStatically = scan.safeArea;
+      // useFixedPortalHost() only reads a React context (no store subscription),
+      // so dynamic interpolations can safely opt in without re-render cost.
+      this.usesFixedPosition = scan.fixed || hasFn;
+      // Lifetime-constant gates that intentionally do NOT opt in on opaque
+      // function interpolations, so ordinary dynamic components do not
+      // subscribe to Keyboard, focus-within, or snap stores.
+      this.usesFocusWithin = scan.focusWithin;
+      this.usesKeyboardInsets = scan.keyboardInsets;
+      this.usesSnapped = scan.snapped;
       // A template of only text and createTheme values: no user code runs, so the theme object alone decides the output.
       this.holdsThemeText =
         this.staticCSS !== null &&
@@ -111,12 +128,16 @@ export default function makeNativeStyleClass<Props extends object>(styleSheet: S
           compiled.importantResolvers === undefined &&
           // The anchor rect publisher needs the dynamic path's hooks.
           compiled.anchorName === undefined &&
+          // View timeline registration uses a layout/ref hook and context.
+          compiled.viewTimeline === undefined &&
           // Sticky elements translate via a hook-built Animated node.
           compiled.sticky === undefined &&
           // Grid containers publish a measured cascade entry and grid
           // items read it; both require the dynamic path's hooks.
           compiled.gridInfo === undefined &&
-          compiled.gridSpan === undefined;
+          compiled.gridSpan === undefined &&
+          compiled.gridColumnStart === undefined &&
+          compiled.gridColumnEnd === undefined;
       }
     }
 
@@ -303,14 +324,42 @@ interface RuleScan {
   allStatic: boolean;
   /** Whether any string rule holds an `anchor()` or `anchor-size()` call. */
   anchor: boolean;
+  /** Whether any string or object rule declares `position: fixed`. */
+  fixed: boolean;
   /** Whether any function interpolation is present. */
   fn: boolean;
+  /** Whether any string or object rule references `:focus-within`. */
+  focusWithin: boolean;
+  /** Whether any string or object rule references `keyboard-inset-*`. */
+  keyboardInsets: boolean;
   /** Whether the last non-whitespace string chunk ended with an open `env(` call. */
   pendingEnvOpen: boolean;
   /** String rules joined with no separator. */
   plain: string;
   /** Whether any string rule holds an `env(safe-area-inset-*)` call. */
   safeArea: boolean;
+  /** Whether any string or object rule references `:snapped`, `:snapped-x`, or `:snapped-y`. */
+  snapped: boolean;
+}
+
+function scanObjectRule(obj: Record<string, unknown>, out: RuleScan): void {
+  for (const k in obj) {
+    const v = obj[k];
+    if (!out.anchor && k === 'positionArea') out.anchor = true;
+    if (!out.fixed && k === 'position' && v === 'fixed') out.fixed = true;
+    if (!out.focusWithin && FOCUS_WITHIN_RE.test(k)) out.focusWithin = true;
+    if (!out.snapped && SNAPPED_RE.test(k)) out.snapped = true;
+    if (typeof v === 'string') {
+      if (!out.anchor && ANCHOR_FN_RE.test(v)) out.anchor = true;
+      if (!out.keyboardInsets && KEYBOARD_INSET_RE.test(v)) out.keyboardInsets = true;
+      if (!out.fixed && FIXED_RE.test(v)) out.fixed = true;
+      if (!out.focusWithin && FOCUS_WITHIN_RE.test(v)) out.focusWithin = true;
+      if (!out.safeArea && SAFE_AREA_ENV_RE.test(v)) out.safeArea = true;
+      if (!out.snapped && SNAPPED_RE.test(v)) out.snapped = true;
+    } else if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+      scanObjectRule(v as Record<string, unknown>, out);
+    }
+  }
 }
 
 /** One recursive pass over `rules` (nested `css` fragments included). */
@@ -320,6 +369,10 @@ function scanRules(rules: ReadonlyArray<unknown>, out: RuleScan): void {
     if (typeof r === 'string') {
       if (out.allStatic) out.plain += r;
       if (!out.anchor && ANCHOR_FN_RE.test(r)) out.anchor = true;
+      if (!out.fixed && FIXED_RE.test(r)) out.fixed = true;
+      if (!out.focusWithin && FOCUS_WITHIN_RE.test(r)) out.focusWithin = true;
+      if (!out.keyboardInsets && KEYBOARD_INSET_RE.test(r)) out.keyboardInsets = true;
+      if (!out.snapped && SNAPPED_RE.test(r)) out.snapped = true;
       if (!out.safeArea) {
         if (SAFE_AREA_ENV_RE.test(r) || (out.pendingEnvOpen && SAFE_AREA_INSET_HEAD_RE.test(r))) {
           out.safeArea = true;
@@ -332,16 +385,24 @@ function scanRules(rules: ReadonlyArray<unknown>, out: RuleScan): void {
     } else {
       out.allStatic = false;
       out.pendingEnvOpen = false;
-      if (typeof r === 'function') out.fn = true;
+      if (typeof r === 'function') {
+        out.fn = true;
+      } else if (r !== null && typeof r === 'object') {
+        scanObjectRule(r as Record<string, unknown>, out);
+      }
     }
   }
 }
 
-// Syntactic gate for anchor() / anchor-size() usage (CSS Anchor
+// Syntactic gate for anchor() / anchor-size() / position-area usage (CSS Anchor
 // Positioning). Declared here rather than imported from the anchor
 // polyfill so NativeStyle, which the web path also loads, pulls in no
 // polyfill module for a one-line regex.
-const ANCHOR_FN_RE = /\banchor(?:-size)?\(/;
+const ANCHOR_FN_RE = /\b(?:anchor(?:-size)?\(|position-area\s*:)/;
+const FIXED_RE = /position\s*:\s*fixed\b/;
+const FOCUS_WITHIN_RE = /:focus-within\b/;
+const KEYBOARD_INSET_RE = /keyboard-inset-/;
+const SNAPPED_RE = /:snapped(?:-x|-y)?\b/;
 
 /** Syntactic gate for env(safe-area-inset-*). */
 const SAFE_AREA_ENV_RE = /\benv\(\s*safe-area-inset-(?:top|right|bottom|left)\b/;

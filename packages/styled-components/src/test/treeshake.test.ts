@@ -24,10 +24,14 @@ const serverCJSBuilds = [
   'styled-components.development.cjs.js',
   'styled-components.production.cjs.js',
 ];
-const jsFiles = (dir: string) =>
+const jsFiles = (dir: string, prefix = ''): string[] =>
   fs
-    .readdirSync(dir)
-    .filter(file => file.endsWith('.js'))
+    .readdirSync(dir, { withFileTypes: true })
+    .flatMap(entry => {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) return jsFiles(path.join(dir, entry.name), rel);
+      return entry.name.endsWith('.js') ? [rel] : [];
+    })
     .sort();
 
 let defaultConsumerBundle: Promise<{ bundle: string; map: string }> | undefined;
@@ -346,12 +350,11 @@ describe('native build isolation', () => {
     expect(nativeCJS).not.toMatch(/exports\.StyleSheetManager/);
   });
 
-  it('drops the rn-web matrix3d transport rewrite from the Hermes bundle', () => {
-    // The matrix3d rewrite lives only in the rn-web bridge, and the
-    // literal `matrix3d` appears nowhere else in shipped code, so its
+  it('drops the rn-web $$css styleq transport from the Hermes bundle', () => {
+    // The $$css styleq marker lives only in the rn-web bridge, so its
     // absence proves the bridge stays out of the Hermes bundle.
-    expect(nativeCJS).not.toContain('matrix3d');
-    expect(nativeESM).not.toContain('matrix3d');
+    expect(nativeCJS).not.toContain('$$css');
+    expect(nativeESM).not.toContain('$$css');
   });
 });
 
@@ -469,6 +472,19 @@ describe('Hermes native build keeps the Animated-bridge adapter', () => {
     expect(nativeCJS).toContain('createAnimatedComponent');
     expect(nativeESM).toContain('createAnimatedComponent');
   });
+
+  it('keeps the animation and reanimated adapters in their standalone bundles', () => {
+    expect(readNative('features/animations.native.js')).toContain('createAnimatedComponent');
+    expect(readNative('features/animations.native.esm.js')).toContain('createAnimatedComponent');
+    expect(readNative('styled-components.native.reanimated.cjs.js')).toContain(
+      'createAnimatedComponent'
+    );
+    expect(readNative('styled-components.native.reanimated.esm.js')).toContain(
+      'createAnimatedComponent'
+    );
+    expect(readNative('styled-components.native.reanimated.cjs.js')).toContain('reanimated');
+    expect(readNative('styled-components.native.reanimated.esm.js')).toContain('reanimated');
+  });
 });
 
 describe('native subpath platform-extension entries', () => {
@@ -524,16 +540,45 @@ describe('native subpath platform-extension entries', () => {
     // accept `<base>.js` for a target with no extension of its own.
     const resolvesToFile = (p: string) =>
       fs.existsSync(p) || (path.extname(p) === '' && fs.existsSync(`${p}.js`));
-    for (const rel of ['package.json', 'web-bridge/package.json', 'reanimated/package.json']) {
+    for (const rel of [
+      'package.json',
+      'core/package.json',
+      'web-bridge/package.json',
+      'reanimated/package.json',
+      'features/package.json',
+      'features/anchor/package.json',
+      'features/animations/package.json',
+      'features/color-math/package.json',
+      'features/grid/package.json',
+      'features/paint/package.json',
+      'features/scroll/package.json',
+    ]) {
       const pkgPath = path.join(nativeRoot, rel);
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
       const pkgDir = path.dirname(pkgPath);
+      if (rel.startsWith('features/') || rel === 'core/package.json') {
+        expect(pkg.browser).toBeUndefined();
+        expect(path.extname(pkg.main)).toBe('');
+        expect(pkg.module.endsWith('.web.esm.js')).toBe(true);
+      }
       for (const field of ['main', 'module', 'types'] as const) {
         if (!pkg[field]) continue;
         const target = path.resolve(pkgDir, pkg[field]);
         expect(`${rel} ${field}=${pkg[field]} resolves=${resolvesToFile(target)}`).toBe(
           `${rel} ${field}=${pkg[field]} resolves=true`
         );
+      }
+    }
+  });
+
+  it('ships tiny web no-op stubs for every feature pack', () => {
+    for (const name of ['index', 'anchor', 'animations', 'color-math', 'grid', 'paint', 'scroll']) {
+      for (const ext of ['.js', '.web.js', '.web.esm.js']) {
+        const stub = readNative(`features/${name}${ext}`);
+        expect(stub.length).toBeGreaterThan(0);
+        expect(stub.length).toBeLessThan(1024);
+        expect(stub).not.toContain('createAnimatedComponent');
+        expect(stub).not.toContain('4122214708');
       }
     }
   });
@@ -831,6 +876,44 @@ describe('built bundles reach only declared packages', () => {
     'styled-components.development.cjs.js': ['react', ownName],
     'styled-components.production.cjs.js': ['react', ownName],
     'styled-components.esm.js': ['react', ownName],
+    'native/core.js': [],
+    'native/core.web.js': [],
+    'native/core.web.esm.js': [],
+    'native/features/anchor.js': [],
+    'native/features/anchor.native.esm.js': ['react'],
+    'native/features/anchor.native.js': ['react'],
+    'native/features/anchor.web.esm.js': [],
+    'native/features/anchor.web.js': [],
+    'native/features/animations.js': [],
+    'native/features/animations.native.esm.js': ['react', 'react-native'],
+    'native/features/animations.native.js': ['react', 'react-native'],
+    'native/features/animations.web.esm.js': [],
+    'native/features/animations.web.js': [],
+    'native/features/color-math.js': [],
+    'native/features/color-math.native.esm.js': [],
+    'native/features/color-math.native.js': [],
+    'native/features/color-math.web.esm.js': [],
+    'native/features/color-math.web.js': [],
+    'native/features/grid.js': [],
+    'native/features/grid.native.esm.js': [],
+    'native/features/grid.native.js': [],
+    'native/features/grid.web.esm.js': [],
+    'native/features/grid.web.js': [],
+    'native/features/index.js': [],
+    'native/features/index.native.esm.js': ['react', 'react-native'],
+    'native/features/index.native.js': ['react', 'react-native'],
+    'native/features/index.web.esm.js': [],
+    'native/features/index.web.js': [],
+    'native/features/paint.js': [],
+    'native/features/paint.native.esm.js': ['react', 'react-native'],
+    'native/features/paint.native.js': ['react', 'react-native'],
+    'native/features/paint.web.esm.js': [],
+    'native/features/paint.web.js': [],
+    'native/features/scroll.js': [],
+    'native/features/scroll.native.esm.js': [],
+    'native/features/scroll.native.js': [],
+    'native/features/scroll.web.esm.js': [],
+    'native/features/scroll.web.js': [],
     'native/styled-components.js': [],
     'native/styled-components.native.esm.js': ['react', 'react-native'],
     'native/styled-components.native.js': ['react', 'react-native'],

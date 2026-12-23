@@ -50,12 +50,7 @@ import {
   setAnimationAdapter,
 } from './types';
 import { applyResolvers, type ResolveEnv } from '../transform/polyfills/resolvers';
-import {
-  staticColorFunctionToRgb,
-  srgbToOklab,
-  oklabToRgb,
-  nibble,
-} from '../transform/polyfills/colorMath';
+import { getColorMathPack } from '../features/registry';
 import { tokenize } from '../transform/tokenize';
 import { TokenKind } from '../transform/tokens';
 import { getRN } from '../responsive';
@@ -187,6 +182,23 @@ interface PropAnim {
    * the change moment) for the next transition's shortening factor.
    */
   activeEasing?: EasingDescriptor;
+  /** Monotonic wall-clock start timestamp (`nowMs()`) of the active timing. */
+  startedAt?: number;
+  /** Effective duration (ms) of the active timing for wall-clock progress. */
+  durationMs?: number;
+  /** Delay (ms) of the active timing for wall-clock progress. */
+  delayMs?: number;
+  /** Whether the active timing runs on RN's native driver. */
+  useNative?: boolean;
+  /** Cached AnimatedInterpolation / transform override reused across mid-flight renders. */
+  cachedOverride?: unknown;
+}
+
+/** Monotonic wall-clock timestamp in milliseconds (falls back to Date.now()). */
+function nowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
 }
 
 interface AnimationHandle {
@@ -371,11 +383,26 @@ function samplesForDuration(durationMs: number): number {
  * keep animations off-thread. The caller picks a sample count via
  * `samplesForDuration` so we always have ≥1 stop per displayed frame.
  */
+const EASING_CACHE_LIMIT = 64;
+const easingCurveCache = new Map<string, { input: number[]; output: number[] }>();
+const LINEAR_UNIT_CURVE = { input: [0, 1], output: [0, 1] };
+
+function easingCacheKey(easing: EasingDescriptor, samples: number): string {
+  if (easing.kind === 'cubic-bezier') {
+    const p = easing.p;
+    return `cb:${p[0]},${p[1]},${p[2]},${p[3]}:${samples}`;
+  }
+  if (easing.kind === 'steps') {
+    return `st:${easing.n}:${easing.jump}:${samples}`;
+  }
+  return '';
+}
+
 function easingToInterpolation(
   easing: EasingDescriptor,
   samples: number = MIN_SAMPLES
 ): { input: number[]; output: number[] } {
-  if (easing.kind === 'linear') return { input: [0, 1], output: [0, 1] };
+  if (easing.kind === 'linear') return LINEAR_UNIT_CURVE;
   if (easing.kind === 'linear-stops') {
     const input: number[] = [];
     const output: number[] = [];
@@ -385,6 +412,9 @@ function easingToInterpolation(
     }
     return { input, output };
   }
+  const key = easingCacheKey(easing, samples);
+  const hit = easingCurveCache.get(key);
+  if (hit !== undefined) return hit;
   const input: number[] = new Array(samples + 1);
   const output: number[] = new Array(samples + 1);
   for (let i = 0; i <= samples; i++) {
@@ -397,7 +427,13 @@ function easingToInterpolation(
       output[i] = evaluateSteps(easing.n, easing.jump, t);
     }
   }
-  return { input, output };
+  const entry = { input, output };
+  if (easingCurveCache.size >= EASING_CACHE_LIMIT) {
+    const oldest = easingCurveCache.keys().next().value;
+    if (oldest !== undefined) easingCurveCache.delete(oldest);
+  }
+  easingCurveCache.set(key, entry);
+  return entry;
 }
 
 function buildInterpolation(
@@ -621,24 +657,61 @@ function isSmoothlyInterpolable(prev: unknown, next: unknown, isTransform: boole
  * The caller falls back to `state.next` (= the prior end target),
  * which is the v6/v7-pre-fix behavior.
  */
+function readLinearProgress(state: PropAnim): number | undefined {
+  const read = (state.progress as { __getValue?: () => number } | null)?.__getValue;
+  let jsVal: number | undefined;
+  if (typeof read === 'function') {
+    try {
+      const v = read.call(state.progress);
+      if (Number.isFinite(v)) jsVal = v;
+    } catch {
+      /* ignore */
+    }
+  }
+  // Native-driver animations do not sync progress back to JS __getValue()
+  // mid-flight (it stays at 0 until completion). When wall-clock time has
+  // elapsed past the delay while jsVal is still 0, derive the true linear
+  // progress from monotonic wall-clock time so interruptions and reversals
+  // continue smoothly across all frame rates and device densities.
+  if (
+    state.active !== null &&
+    state.useNative &&
+    (jsVal === undefined || jsVal === 0) &&
+    state.startedAt !== undefined &&
+    state.durationMs !== undefined &&
+    state.durationMs > 0
+  ) {
+    const elapsed = nowMs() - state.startedAt - (state.delayMs ?? 0);
+    if (elapsed > 0) {
+      return Math.min(1, elapsed / state.durationMs);
+    }
+  }
+  return jsVal;
+}
+
 function captureCurrentValue(
   prev: unknown,
   next: unknown,
   progress: unknown,
-  easing: EasingDescriptor
+  easing: EasingDescriptor,
+  linearOverride?: number
 ): number | string | undefined {
-  if (
-    progress === null ||
-    progress === undefined ||
-    typeof (progress as { __getValue?: () => number }).__getValue !== 'function'
-  ) {
-    return undefined;
-  }
   let linear: number;
-  try {
-    linear = (progress as { __getValue: () => number }).__getValue();
-  } catch {
-    return undefined;
+  if (linearOverride !== undefined) {
+    linear = linearOverride;
+  } else {
+    if (
+      progress === null ||
+      progress === undefined ||
+      typeof (progress as { __getValue?: () => number }).__getValue !== 'function'
+    ) {
+      return undefined;
+    }
+    try {
+      linear = (progress as { __getValue: () => number }).__getValue();
+    } catch {
+      return undefined;
+    }
   }
   if (!Number.isFinite(linear)) return undefined;
   const eased = evaluateEasing(easing, Math.max(0, Math.min(1, linear)));
@@ -650,6 +723,11 @@ function captureCurrentValue(
     const n = parseUnitString(next);
     if (p && n && p.unit === n.unit) {
       return p.n + (n.n - p.n) * eased + p.unit;
+    }
+    const c1 = parseAnimColor(prev);
+    const c2 = parseAnimColor(next);
+    if (c1 !== null && c2 !== null) {
+      return rgbaToCss(interpolateColorOklab(c1, c2, eased));
     }
   }
   return undefined;
@@ -820,9 +898,13 @@ function startTiming(
   });
   scratch.running.add(handle);
   state.active = handle;
-  // Remember the easing so the next interruption can compute the
-  // reversing-shortening-factor against `old_timing(t)` per spec.
+  // Remember the easing and monotonic wall-clock timing so mid-flight
+  // interruptions can derive exact progress on native-driver animations.
   state.activeEasing = easing;
+  state.startedAt = nowMs();
+  state.durationMs = duration;
+  state.delayMs = delay;
+  state.useNative = useNative;
   handle.start((result?: { finished: boolean }) => {
     scratch.running.delete(handle);
     // A newer transition may have replaced state.active mid-flight; only
@@ -830,6 +912,7 @@ function startTiming(
     const wasActive = state.active === handle;
     if (wasActive) {
       state.active = null;
+      state.cachedOverride = undefined;
       // Settled transition resets the factor: the next change starts a
       // fresh cycle from a rested state.
       state.reversingFactor = 1;
@@ -1004,35 +1087,27 @@ function applyTransitions(
       const activeEasing = state.activeEasing;
       const isReversal =
         state.active !== null && activeEasing !== undefined && Object.is(next, wasPrev);
-      if (isReversal) {
-        const readProgress = (state.progress as { __getValue?: () => number } | null)?.__getValue;
-        if (typeof readProgress === 'function') {
-          try {
-            const linear = readProgress.call(state.progress);
-            if (Number.isFinite(linear)) {
-              const eased = evaluateEasing(activeEasing, Math.max(0, Math.min(1, linear)));
-              const oldFactor = state.reversingFactor ?? 1;
-              const sum = eased * oldFactor + (1 - oldFactor);
-              reverseFactor = Math.max(0, Math.min(1, Math.abs(sum)));
-            }
-          } catch {
-            /* fall through; use 1 */
-          }
-        }
+      const linearNow = readLinearProgress(state);
+      if (isReversal && linearNow !== undefined) {
+        const eased = evaluateEasing(activeEasing, Math.max(0, Math.min(1, linearNow)));
+        const oldFactor = state.reversingFactor ?? 1;
+        const sum = eased * oldFactor + (1 - oldFactor);
+        reverseFactor = Math.max(0, Math.min(1, Math.abs(sum)));
       }
       // An interrupted transition's new round starts from the
       // currently animated value, not from the prior end target. Try
       // to capture the mid-flight value; fall back to the prior end
       // target for shapes the helper can't reconstruct (transforms,
-      // color strings, unit-mismatched strings).
+      // unit-mismatched strings).
       const wasNext = state.next;
       let newPrev: unknown = state.next;
-      if (!isTransform) {
+      if (!isTransform && !Object.is(state.prev, state.next)) {
         const captured = captureCurrentValue(
           state.prev,
           state.next,
           state.progress,
-          t.timingFunction
+          activeEasing ?? t.timingFunction,
+          linearNow
         );
         if (captured !== undefined) newPrev = captured;
       }
@@ -1069,6 +1144,7 @@ function applyTransitions(
       // doesn't keep ticking into the void on the JS thread.
       state.progress.stopAnimation?.();
       state.active = null;
+      state.cachedOverride = undefined;
       state.progress = new Animated.Value(0);
       state.reversingFactor = reverseFactor;
       // Cancel any pending discrete-flip; the new round restarts the clock.
@@ -1132,6 +1208,11 @@ function applyTransitions(
       if (debugEnabled) dbg('emit-discrete', k, `shown=${state.discrete.shown}`);
       continue;
     }
+    if (!changeStarted && state.cachedOverride !== undefined) {
+      if (overrides === null) overrides = {};
+      overrides[k] = state.cachedOverride;
+      continue;
+    }
     if (isTransform) {
       const emitKinds = state.transformKinds ?? [];
       const animatedTransform = interpolateTransform(
@@ -1143,6 +1224,7 @@ function applyTransitions(
         t.durationMs
       );
       if (animatedTransform === null) continue;
+      state.cachedOverride = animatedTransform;
       if (overrides === null) overrides = {};
       overrides[k] = animatedTransform;
       if (debugEnabled) {
@@ -1153,14 +1235,16 @@ function applyTransitions(
         );
       }
     } else {
-      if (overrides === null) overrides = {};
-      overrides[k] = buildInterpolation(
+      const interp = buildInterpolation(
         state.progress,
         state.prev,
         state.next,
         t.timingFunction,
         t.durationMs
       );
+      state.cachedOverride = interp;
+      if (overrides === null) overrides = {};
+      overrides[k] = interp;
       if (debugEnabled) dbg('emit', k, `${state.prev}→${state.next}`);
     }
   }
@@ -1312,30 +1396,94 @@ function processNativeColor(s: string): number | null {
  * (discrete interpolation) as the documented fallback for genuinely
  * unparseable colors.
  */
+function nibble(c: number): number {
+  if (c <= 57) return c - 48;
+  if (c <= 70) return c - 55;
+  return c - 87;
+}
+
+function srgbToLinear(v: number): number {
+  const x = v < 0 ? 0 : v > 1 ? 1 : v;
+  return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+}
+
+function linearToSrgb(v: number): number {
+  const x = v < 0 ? 0 : v > 1 ? 1 : v;
+  return x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055;
+}
+
+function srgbToOklab(
+  r: number,
+  g: number,
+  b: number,
+  alpha: number
+): { L: number; a: number; b: number; alpha: number } {
+  const rLin = srgbToLinear(r);
+  const gLin = srgbToLinear(g);
+  const bLin = srgbToLinear(b);
+  const l = 0.4122214708 * rLin + 0.5363325363 * gLin + 0.0514459929 * bLin;
+  const m = 0.2119034982 * rLin + 0.6806995451 * gLin + 0.1073969566 * bLin;
+  const s = 0.0883024619 * rLin + 0.2817188376 * gLin + 0.6299787005 * bLin;
+  const l_ = Math.cbrt(l);
+  const m_ = Math.cbrt(m);
+  const s_ = Math.cbrt(s);
+  return {
+    L: 0.2104542553 * l_ + 0.793617785 * m_ - 0.0040720468 * s_,
+    a: 1.9779984951 * l_ - 2.428592205 * m_ + 0.4505937099 * s_,
+    b: 0.0259040371 * l_ + 0.7827717662 * m_ - 0.808675766 * s_,
+    alpha,
+  };
+}
+
+function oklabToRgb(
+  L: number,
+  a: number,
+  b: number,
+  alpha: number
+): { a: number; b: number; g: number; r: number } {
+  if (L >= 1) return { r: 1, g: 1, b: 1, a: alpha };
+  if (L <= 0) return { r: 0, g: 0, b: 0, a: alpha };
+  const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+  const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+  const s_ = L - 0.0894841775 * a - 1.291485548 * b;
+  const l = l_ * l_ * l_;
+  const m = m_ * m_ * m_;
+  const s = s_ * s_ * s_;
+  const lr = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+  const lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+  const lb = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
+  return {
+    r: linearToSrgb(lr),
+    g: linearToSrgb(lg),
+    b: linearToSrgb(lb),
+    a: alpha,
+  };
+}
+
+function parseHexColor(t: string): RGBA255 | null {
+  const len = t.length;
+  if (len === 4 || len === 5) {
+    const r = nibble(t.charCodeAt(1)) * 17;
+    const g = nibble(t.charCodeAt(2)) * 17;
+    const b = nibble(t.charCodeAt(3)) * 17;
+    const a = len === 5 ? (nibble(t.charCodeAt(4)) * 17) / 255 : 1;
+    return { r, g, b, a };
+  }
+  if (len === 7 || len === 9) {
+    const r = (nibble(t.charCodeAt(1)) << 4) | nibble(t.charCodeAt(2));
+    const g = (nibble(t.charCodeAt(3)) << 4) | nibble(t.charCodeAt(4));
+    const b = (nibble(t.charCodeAt(5)) << 4) | nibble(t.charCodeAt(6));
+    const a = len === 9 ? ((nibble(t.charCodeAt(7)) << 4) | nibble(t.charCodeAt(8))) / 255 : 1;
+    return { r, g, b, a };
+  }
+  return null;
+}
+
 function parseAnimColor(s: string): RGBA255 | null {
   const t = s.trim();
-  const len = t.length;
 
-  // Fast path: hex. Uses bit-math + a charCode→nibble lookup so the
-  // short-form (3/4) and long-form (6/8) share one code path with zero
-  // intermediate string allocations.
   if (t.charCodeAt(0) === 0x23) {
-    if (len === 4 || len === 5) {
-      // 3 / 4 nibble shorthand: expand each nibble to a byte (×17).
-      const r = nibble(t.charCodeAt(1)) * 17;
-      const g = nibble(t.charCodeAt(2)) * 17;
-      const b = nibble(t.charCodeAt(3)) * 17;
-      const a = len === 5 ? (nibble(t.charCodeAt(4)) * 17) / 255 : 1;
-      return { r, g, b, a };
-    }
-    if (len === 7 || len === 9) {
-      const r = (nibble(t.charCodeAt(1)) << 4) | nibble(t.charCodeAt(2));
-      const g = (nibble(t.charCodeAt(3)) << 4) | nibble(t.charCodeAt(4));
-      const b = (nibble(t.charCodeAt(5)) << 4) | nibble(t.charCodeAt(6));
-      const a = len === 9 ? ((nibble(t.charCodeAt(7)) << 4) | nibble(t.charCodeAt(8))) / 255 : 1;
-      return { r, g, b, a };
-    }
-    return null;
+    return parseHexColor(t);
   }
   const m =
     /^rgba?\(\s*([0-9.]+)\s*,?\s*([0-9.]+)\s*,?\s*([0-9.]+)(?:\s*[,/]\s*([0-9.]+)(%?))?\s*\)$/i.exec(
@@ -1355,14 +1503,13 @@ function parseAnimColor(s: string): RGBA255 | null {
     };
   }
 
-  // Slow path: modern function forms via the colorMath polyfill. Goes
-  // RGB → RGB directly (no hex string round-trip).
-  if (t.indexOf('(') !== -1) {
+  const colorMath = getColorMathPack();
+  if (colorMath !== undefined && t.indexOf('(') !== -1) {
     const tokens = tokenize(t);
     if (tokens.length === 1 && tokens[0].kind === TokenKind.Function) {
-      const rgb = staticColorFunctionToRgb(tokens[0]);
-      if (rgb !== null) {
-        return { r: rgb.r * 255, g: rgb.g * 255, b: rgb.b * 255, a: rgb.a };
+      const hex = colorMath.staticColorFunctionToHex(tokens[0]);
+      if (hex !== null) {
+        return parseHexColor(hex);
       }
     }
   }
@@ -2184,7 +2331,7 @@ function startKeyframeAnimation(
   // the delay window (animS.startedAt + delayMs > now) from the actual
   // animation phase. Fill-mode `backwards` / `both` apply the 0%
   // keyframe during delay; `none` / `forwards` apply nothing.
-  animS.startedAt = Date.now();
+  animS.startedAt = nowMs();
   animS.delayMs = delay;
   body.start((result?: { finished: boolean }) => {
     scratch.running.delete(handle);
@@ -2439,7 +2586,7 @@ function applyAnimations(
           // trip; we divide by the round-trip duration to keep parity
           // information implicit in the index.
           if (animS.startedAt !== undefined && desc.durationMs > 0) {
-            const elapsedMs = Date.now() - animS.startedAt - (animS.delayMs ?? 0);
+            const elapsedMs = nowMs() - animS.startedAt - (animS.delayMs ?? 0);
             if (elapsedMs > 0) {
               animS.pausedIterIndex = Math.floor(elapsedMs / desc.durationMs);
             } else {
@@ -2490,7 +2637,7 @@ function applyAnimations(
       animS.delayMs !== undefined &&
       animS.delayMs > 0 &&
       !animS.finished &&
-      Date.now() - animS.startedAt < animS.delayMs;
+      nowMs() - animS.startedAt < animS.delayMs;
     if (inDelay && (desc.fillMode === 'none' || desc.fillMode === 'forwards')) continue;
     if (Object.keys(animS.overrides).length > 0) {
       if (mergedOverrides === null) mergedOverrides = {};

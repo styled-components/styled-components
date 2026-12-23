@@ -25,11 +25,65 @@ export interface NumericResult {
   unit: string;
 }
 
+function isIdentEndChar(c: number): boolean {
+  return (
+    (c >= 0x61 && c <= 0x7a) ||
+    (c >= 0x41 && c <= 0x5a) ||
+    (c >= 0x30 && c <= 0x39) ||
+    c === 0x2d ||
+    c === 0x5f
+  );
+}
+
+/**
+ * Rewrite bare grouping parentheses `(...)` into `calc(...)` in a single
+ * linear pass with an explicit stack so function-call parens stay verbatim.
+ */
+export function expandBareParens(value: string): string {
+  if (value.indexOf('(') === -1) return value;
+  const outParts: string[] = [];
+  const openStack: number[] = [];
+  let start = 0;
+  let rewrote = false;
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i);
+    if (c === 0x28 /* ( */) {
+      const prev = i > 0 ? value.charCodeAt(i - 1) : -1;
+      const isFunctionCall = prev !== -1 && isIdentEndChar(prev);
+      if (i > start) outParts.push(value.slice(start, i));
+      if (isFunctionCall) {
+        openStack.push(-1);
+        outParts.push('(');
+      } else {
+        openStack.push(outParts.length);
+        outParts.push('calc(');
+        rewrote = true;
+      }
+      start = i + 1;
+    } else if (c === 0x29 /* ) */ && openStack.length > 0) {
+      openStack.pop();
+    }
+  }
+  if (!rewrote) return value;
+  if (start < value.length) outParts.push(value.slice(start));
+  for (let i = 0; i < openStack.length; i++) {
+    const idx = openStack[i];
+    if (idx !== -1) outParts[idx] = '(';
+  }
+  return outParts.join('');
+}
+
 export function resolveStaticMathFunction(
   fn: Token,
   permitNonFinite = false
 ): NumericResult | null {
   if (fn.kind !== TokenKind.Function) return null;
+  if (fn.args !== undefined && fn.args.indexOf('(') !== -1) {
+    const expanded = expandBareParens(fn.args);
+    if (expanded !== fn.args) {
+      fn = { ...fn, argTokens: null, args: expanded };
+    }
+  }
   const name = fn.name || '';
   if (name === 'calc') return resolveCalc(fn, permitNonFinite);
   if (name === 'min' || name === 'max' || name === 'clamp') {
@@ -55,7 +109,76 @@ export function resolveStaticMathFunction(
   if (name === 'abs' || name === 'sign') {
     return resolveAbsSign(name, fn, permitNonFinite);
   }
+  if (name === 'progress') {
+    return resolveProgress(fn, permitNonFinite);
+  }
   return null;
+}
+
+/**
+ * Evaluate `progress([no-clamp]? <calc-sum>, [from]? <calc-sum>, [to]? <calc-sum>)`.
+ * Returns a unitless `<number>` representing `(value - start) / (end - start)`,
+ * clamped to `[0, 1]` unless `no-clamp` is given.
+ */
+function resolveProgress(fn: Token, permitNonFinite: boolean): NumericResult | null {
+  const args = tokenizeFunctionArgs(fn);
+  const groups: Token[][] = [];
+  let current: Token[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const t = args[i];
+    if (t.kind === TokenKind.Comma) {
+      if (current.length === 0) return null;
+      groups.push(current);
+      current = [];
+    } else {
+      current.push(t);
+    }
+  }
+  if (current.length === 0) return null;
+  groups.push(current);
+  if (groups.length !== 3) return null;
+
+  let noClamp = false;
+  let valTokens = groups[0];
+  let startTokens = groups[1];
+  let endTokens = groups[2];
+
+  if (
+    valTokens.length > 1 &&
+    valTokens[0].kind === TokenKind.Ident &&
+    valTokens[0].name === 'no-clamp'
+  ) {
+    noClamp = true;
+    valTokens = valTokens.slice(1);
+  }
+  if (
+    startTokens.length > 1 &&
+    startTokens[0].kind === TokenKind.Ident &&
+    startTokens[0].name === 'from'
+  ) {
+    startTokens = startTokens.slice(1);
+  }
+  if (endTokens.length > 1 && endTokens[0].kind === TokenKind.Ident && endTokens[0].name === 'to') {
+    endTokens = endTokens.slice(1);
+  }
+
+  const val = evalSequence(valTokens, permitNonFinite);
+  const start = evalSequence(startTokens, permitNonFinite);
+  const end = evalSequence(endTokens, permitNonFinite);
+  if (val === null || start === null || end === null) return null;
+  if (unifyUnits([val, start, end]) === null) return null;
+
+  const span = end.value - start.value;
+  if (span === 0) {
+    if (!noClamp) return { unit: '', value: 0 };
+    if (val.value === start.value) return { unit: '', value: 0 };
+    if (!permitNonFinite) return null;
+    return { unit: '', value: val.value > start.value ? Infinity : -Infinity };
+  }
+  const ratio = (val.value - start.value) / span;
+  if (!permitNonFinite && !Number.isFinite(ratio)) return null;
+  const clamped = noClamp ? ratio : Math.max(0, Math.min(1, ratio));
+  return { unit: '', value: clamped };
 }
 
 /**
@@ -105,12 +228,13 @@ function resolveStepped(name: string, fn: Token, permitNonFinite: boolean): Nume
       if (!permitNonFinite) return null;
       return { value: NaN, unit };
     }
+    const step = Math.abs(b.value);
     let q: number;
-    if (strategy === 'up') q = Math.ceil(a.value / b.value);
-    else if (strategy === 'down') q = Math.floor(a.value / b.value);
-    else if (strategy === 'to-zero') q = Math.trunc(a.value / b.value);
-    else q = Math.round(a.value / b.value);
-    return { value: q * b.value, unit };
+    if (strategy === 'up') q = Math.ceil(a.value / step);
+    else if (strategy === 'down') q = Math.floor(a.value / step);
+    else if (strategy === 'to-zero') q = Math.trunc(a.value / step);
+    else q = Math.round(a.value / step);
+    return { value: q * step, unit };
   }
 
   if (keyword !== null) return null;
@@ -269,11 +393,13 @@ function resolveAbsSign(name: string, fn: Token, permitNonFinite: boolean): Nume
  */
 function readCommaOperands(fn: Token, permitNonFinite: boolean): NumericResult[] | null {
   const args = tokenizeFunctionArgs(fn);
+  if (args.length === 0) return null;
   const operands: NumericResult[] = [];
   let current: Token[] = [];
   for (let i = 0; i < args.length; i++) {
     const t = args[i];
     if (t.kind === TokenKind.Comma) {
+      if (current.length === 0) return null;
       const r = evalSequence(current, permitNonFinite);
       if (r === null) return null;
       operands.push(r);
@@ -282,11 +408,10 @@ function readCommaOperands(fn: Token, permitNonFinite: boolean): NumericResult[]
       current.push(t);
     }
   }
-  if (current.length > 0) {
-    const r = evalSequence(current, permitNonFinite);
-    if (r === null) return null;
-    operands.push(r);
-  }
+  if (current.length === 0) return null;
+  const r = evalSequence(current, permitNonFinite);
+  if (r === null) return null;
+  operands.push(r);
   return operands;
 }
 
@@ -310,11 +435,13 @@ function readCommaOperandsWithLeadingKeyword(
       start = 2;
     }
   }
+  if (start >= args.length) return null;
   const operands: NumericResult[] = [];
   let current: Token[] = [];
   for (let i = start; i < args.length; i++) {
     const t = args[i];
     if (t.kind === TokenKind.Comma) {
+      if (current.length === 0) return null;
       const r = evalSequence(current, permitNonFinite);
       if (r === null) return null;
       operands.push(r);
@@ -323,11 +450,10 @@ function readCommaOperandsWithLeadingKeyword(
       current.push(t);
     }
   }
-  if (current.length > 0) {
-    const r = evalSequence(current, permitNonFinite);
-    if (r === null) return null;
-    operands.push(r);
-  }
+  if (current.length === 0) return null;
+  const r = evalSequence(current, permitNonFinite);
+  if (r === null) return null;
+  operands.push(r);
   return { keyword, args: operands };
 }
 
@@ -475,7 +601,7 @@ function toNumeric(
   if (t.kind === TokenKind.Number) return { value: t.value, unit: '' };
   if (t.kind === TokenKind.Length) {
     if (t.unit === 'px' || t.unit === '') return { value: t.value, unit: t.unit || '' };
-    if (t.value === 0) return { value: 0, unit: '' };
+    if (t.value === 0) return { value: 0, unit: 'px' };
     return null; // em/rem/vh/etc.; dynamic, caller defers
   }
   if (t.kind === TokenKind.Percent) return { value: t.value, unit: '%' };

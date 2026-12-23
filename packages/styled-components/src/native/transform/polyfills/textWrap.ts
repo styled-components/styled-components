@@ -116,6 +116,35 @@ function textWrapStyleLonghand(tokens: Token[]): Dict<unknown> | null {
   return out;
 }
 
+const WHITE_SPACE_UNSUPPORTED = new Set(['break-spaces', 'pre', 'pre-line', 'pre-wrap']);
+
+function whiteSpaceHandler(tokens: Token[]): Dict<unknown> | null {
+  const stream = new TokenStream(tokens);
+  const t = stream.consume();
+  if (!t || t.kind !== TokenKind.Ident || !stream.eof()) return null;
+  const name = t.name;
+  if (name === 'normal') return {};
+  if (name === 'nowrap') {
+    const out: Dict<unknown> = {};
+    applyTextWrapNowrap(out);
+    return out;
+  }
+  if (WHITE_SPACE_UNSUPPORTED.has(name)) {
+    if (__DEV__) {
+      warnOnce(
+        'native-white-space-unsupported',
+        '`white-space: ' +
+          name +
+          "` is ignored on React Native. Use 'normal' or 'nowrap', or preserve line breaks explicitly in your text content.",
+        name
+      );
+    }
+    return {};
+  }
+  return null;
+}
+
 register('textWrap', textWrapShorthand);
 register('textWrapMode', textWrapModeLonghand);
 register('textWrapStyle', textWrapStyleLonghand);
+register('whiteSpace', whiteSpaceHandler);

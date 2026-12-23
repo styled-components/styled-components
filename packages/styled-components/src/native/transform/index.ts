@@ -14,7 +14,7 @@ import {
   normalizeBackgroundPositionValue,
   substituteBackgroundSizeKeywordsForNative,
 } from './passthrough';
-import { hasRelativeFromPrefix, staticColorFunctionToHex } from './polyfills/colorMath';
+import { getColorMathPack } from '../features/registry';
 import {
   clampNumericResult,
   mathRangeOf,
@@ -41,6 +41,8 @@ import { coerceRawValue } from './units';
 // independently (polyfills reuse getShorthand without dragging in the
 // full shorthand set).
 import './shorthands.register';
+import './polyfills/colorScheme';
+import { resolveCssWideKeyword } from './polyfills/cssWideKeywords';
 
 // Per-property single-passthrough handlers. Properties listed here have
 // either a target-specific lift, a value rewrite, or a dual-emit shape
@@ -184,32 +186,12 @@ function transformValue(prop: string, rawValue: string): Dict<unknown> {
     return { display: 'flex', flexDirection: 'row', flexWrap: 'wrap', __scGridContainer: true };
   }
 
-  // CSS-wide keywords (initial / inherit / unset / revert / revert-layer):
-  // React Native has no cascade to resolve them against, and its style
-  // defaults differ from CSS initial values, so a silent drop or a literal
-  // string reaching RN would both misrender. Drop loudly.
+  // CSS-wide keywords (initial / inherit / unset / revert / revert-layer)
+  // and `all` shorthand: resolve against the spec-backed initial-value
+  // table or emit a cascade-inheritance resolver; warn and drop otherwise.
   const wideKeyword = asCssWideKeyword(rawValue);
-  if (
-    wideKeyword !== null &&
-    // Exempt pairs the platform (or a spec'd shorthand expansion)
-    // implements natively: RN's `direction` enum includes `inherit` (the
-    // Yoga default), and Flexbox defines `flex: initial` as the static
-    // `0 1 auto`.
-    !(camel === 'direction' && wideKeyword === 'inherit') &&
-    !(camel === 'flex' && wideKeyword === 'initial')
-  ) {
-    if (__DEV__) {
-      warnOnce(
-        'native-css-wide-keyword',
-        '`' +
-          prop +
-          ': ' +
-          wideKeyword +
-          '` is a CSS-wide keyword; React Native has no cascade to resolve it against, and its style defaults can differ from the CSS initial values, so the declaration was ignored. Set an explicit value instead.',
-        camel + ':' + wideKeyword
-      );
-    }
-    return {};
+  if (wideKeyword !== null) {
+    return resolveCssWideKeyword(prop, camel, wideKeyword);
   }
 
   const passthroughKeys = getPassthroughKeys(camel);
@@ -354,26 +336,29 @@ function transformValue(prop: string, rawValue: string): Dict<unknown> {
   // (`@react-native/normalize-colors`), so folding to hex up front
   // guarantees a renderable value; out-of-gamut values clip per channel.
   if (mightBeModernColor(rawValue)) {
-    tokens = tokens ?? tokenize(rawValue);
-    if (tokens.length === 1 && tokens[0].kind === TokenKind.Function) {
-      const hex = staticColorFunctionToHex(tokens[0]);
-      if (hex !== null) return { [camel]: hex };
-    }
-    // Static fold bailed, but the value may still resolve at render
-    // time: tree-counting functions (`sibling-index()`) and
-    // env-dependent channel math get a resolver from `buildResolver`
-    // and fold to hex per render. Warn
-    // only when nothing downstream can render the value (unknown
-    // colorspace, an interpolation space RN can't reach), so it doesn't
-    // silently paint transparent. The dedupeSuffix is the value itself
-    // so repeat declarations don't spam.
-    if (__DEV__ && buildResolver(rawValue, camel) === null) {
-      warnOnce(
-        'native-modern-color-cant-fold',
-        `the value "${rawValue}" for "${camel}" uses a modern color form React Native cannot render directly. ` +
-          `Use a literal \`#hex\`, \`rgb()\`, or \`hsl()\` value, or make sure any color math can be resolved before render.`,
-        camel + ':' + rawValue
-      );
+    const colorMath = getColorMathPack();
+    if (colorMath !== undefined) {
+      tokens = tokens ?? tokenize(rawValue);
+      if (tokens.length === 1 && tokens[0].kind === TokenKind.Function) {
+        const hex = colorMath.staticColorFunctionToHex(tokens[0]);
+        if (hex !== null) return { [camel]: hex };
+      }
+      // Static fold bailed, but the value may still resolve at render
+      // time: tree-counting functions (`sibling-index()`) and
+      // env-dependent channel math get a resolver from `buildResolver`
+      // and fold to hex per render. Warn
+      // only when nothing downstream can render the value (unknown
+      // colorspace, an interpolation space RN can't reach), so it doesn't
+      // silently paint transparent. The dedupeSuffix is the value itself
+      // so repeat declarations don't spam.
+      if (__DEV__ && buildResolver(rawValue, camel) === null) {
+        warnOnce(
+          'native-modern-color-cant-fold',
+          `the value "${rawValue}" for "${camel}" uses a modern color form React Native cannot render directly. ` +
+            `Use a literal \`#hex\`, \`rgb()\`, or \`hsl()\` value, or make sure any color math can be resolved before render.`,
+          camel + ':' + rawValue
+        );
+      }
     }
   }
 
@@ -428,10 +413,10 @@ function hasUpperInPrefix(v: string, endExclusive: number): boolean {
 
 function mightBeMathFn(v: string): boolean {
   // Cheap prefix check before tokenizing; avoids work on `10px` etc. Function
-  // names are ASCII case-insensitive, so scan a 6-char prefix for any uppercase
-  // letter and lowercase only when one is found (longest fn name is `atan2(`).
+  // names are ASCII case-insensitive, so scan a 9-char prefix for any uppercase
+  // letter and lowercase only when one is found (longest fn name is `progress(`).
   if (v.length <= 4) return false;
-  const haystack = hasUpperInPrefix(v, 6) ? v.toLowerCase() : v;
+  const haystack = hasUpperInPrefix(v, 9) ? v.toLowerCase() : v;
   const c0 = haystack.charCodeAt(0);
   if (c0 === 0x63 /* c */)
     return (
@@ -455,7 +440,7 @@ function mightBeMathFn(v: string): boolean {
       haystack.startsWith('atan(') ||
       haystack.startsWith('atan2(')
     );
-  if (c0 === 0x70 /* p */) return haystack.startsWith('pow(');
+  if (c0 === 0x70 /* p */) return haystack.startsWith('pow(') || haystack.startsWith('progress(');
   if (c0 === 0x68 /* h */) return haystack.startsWith('hypot(');
   if (c0 === 0x6c /* l */) return haystack.startsWith('log(');
   if (c0 === 0x65 /* e */) return haystack.startsWith('exp(');
@@ -470,9 +455,11 @@ function mightBeMathFn(v: string): boolean {
  * values.
  */
 function asCssWideKeyword(v: string): string | null {
-  const c0 = v.charCodeAt(0) | 0x20;
+  const trimmed = v.trim();
+  if (trimmed.length === 0) return null;
+  const c0 = trimmed.charCodeAt(0) | 0x20;
   if (c0 !== 0x69 /* i */ && c0 !== 0x75 /* u */ && c0 !== 0x72 /* r */) return null;
-  const t = v.trim().toLowerCase();
+  const t = trimmed.toLowerCase();
   if (t === 'initial' || t === 'inherit' || t === 'unset' || t === 'revert' || t === 'revert-layer')
     return t;
   return null;
@@ -485,23 +472,31 @@ function mightBeModernColor(v: string): boolean {
   // runtime, so those bypass the fold. The relative-color from-forms of
   // rgb / hsl / hwb (`rgb(from red r g b)`) are NOT understood by RN's
   // normalizeColor, so they must fold; gate them on a `from` prefix.
-  // Longest prefix is `color-mix(` (10).
+  // Longest prefix is `contrast-color(` (15).
   if (v.length < 5) return false;
-  const haystack = hasUpperInPrefix(v, 10) ? v.toLowerCase() : v;
+  const haystack = hasUpperInPrefix(v, 15) ? v.toLowerCase() : v;
   const c0 = haystack.charCodeAt(0);
   if (c0 === 0x6f /* o */) return haystack.startsWith('oklch(') || haystack.startsWith('oklab(');
   if (c0 === 0x6c /* l */) return haystack.startsWith('lch(') || haystack.startsWith('lab(');
   if (c0 === 0x63 /* c */)
-    return haystack.startsWith('color-mix(') || haystack.startsWith('color(');
+    return (
+      haystack.startsWith('color-mix(') ||
+      haystack.startsWith('color(') ||
+      haystack.startsWith('contrast-color(')
+    );
   if (c0 === 0x72 /* r */) {
-    if (haystack.startsWith('rgb(')) return hasRelativeFromPrefix(v, 3);
-    if (haystack.startsWith('rgba(')) return hasRelativeFromPrefix(v, 4);
+    const colorMath = getColorMathPack();
+    if (colorMath === undefined) return false;
+    if (haystack.startsWith('rgb(')) return colorMath.hasRelativeFromPrefix(v, 3);
+    if (haystack.startsWith('rgba(')) return colorMath.hasRelativeFromPrefix(v, 4);
     return false;
   }
   if (c0 === 0x68 /* h */) {
+    const colorMath = getColorMathPack();
+    if (colorMath === undefined) return false;
     if (haystack.startsWith('hsl(') || haystack.startsWith('hwb('))
-      return hasRelativeFromPrefix(v, 3);
-    if (haystack.startsWith('hsla(')) return hasRelativeFromPrefix(v, 4);
+      return colorMath.hasRelativeFromPrefix(v, 3);
+    if (haystack.startsWith('hsla(')) return colorMath.hasRelativeFromPrefix(v, 4);
     return false;
   }
   return false;
