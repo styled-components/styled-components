@@ -464,8 +464,8 @@ describe('applyResolvers', () => {
   });
 
   it('drops keys when resolver returns null', () => {
-    const r = [['keyboard', buildResolver('env(keyboard-inset-top)')!]] as const;
-    const out = applyResolvers({ keyboard: 'env(...)' }, r as any, baseEnv);
+    const r = [['titlebar', buildResolver('env(titlebar-area-x)')!]] as const;
+    const out = applyResolvers({ titlebar: 'env(...)' }, r as any, baseEnv);
     expect(out).toEqual({});
   });
 
@@ -996,12 +996,12 @@ describe('light-dark() spec compliance (CSS Color Module Level 5 §7)', () => {
 
 describe('env() with resolvable fallback', () => {
   it('returns the resolved dynamic fallback when name is unknown', () => {
-    const r = buildResolver('env(keyboard-inset-top, 10vw)')!;
+    const r = buildResolver('env(titlebar-area-x, 10vw)')!;
     expect(r(baseEnv)).toBe(40);
   });
 
   it('static fallback path still works for unknown names', () => {
-    const r = buildResolver('env(keyboard-inset-top, 12px)')!;
+    const r = buildResolver('env(titlebar-area-x, 12px)')!;
     expect(r(baseEnv)).toBe(12);
   });
 
@@ -1019,7 +1019,7 @@ describe('cross-feature integrations', () => {
   });
 
   it('calc(viewport + env fallback)', () => {
-    const r = buildResolver('calc(10vw + env(keyboard-inset-top, 16px))')!;
+    const r = buildResolver('calc(10vw + env(titlebar-area-x, 16px))')!;
     expect(r({ ...baseEnv, media: { ...baseEnv.media, width: 500 } })).toBe(66);
   });
 

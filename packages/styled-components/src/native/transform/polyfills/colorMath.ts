@@ -47,9 +47,43 @@ export function staticColorFunctionToRgb(tok: Token): RGB | null {
       return parseColorMix(tok);
     case 'color':
       return parseColorFn(tok);
+    case 'contrast-color':
+      return parseContrastColor(tok);
     default:
       return null;
   }
+}
+
+/** True when `tok` is a statically recognized CSS color literal or color function. */
+export function isStaticColorToken(tok: Token): boolean {
+  return resolveSingleColorToken(tok) !== null;
+}
+
+function resolveSingleColorToken(tok: Token): RGB | null {
+  if (tok.kind === TokenKind.Hash) {
+    const len = tok.name.length;
+    return len === 3 || len === 4 || len === 6 || len === 8 ? parseHex(tok.name) : null;
+  }
+  if (tok.kind === TokenKind.Ident) {
+    const named = NAMED_TO_RGB[tok.name];
+    return named !== undefined ? named : null;
+  }
+  if (tok.kind === TokenKind.Function) {
+    return staticColorFunctionToRgb(tok);
+  }
+  return null;
+}
+
+function parseContrastColor(tok: Token): RGB | null {
+  const args = tokenizeFunctionArgs(tok);
+  if (args.length !== 1) return null;
+  const rgb = resolveSingleColorToken(args[0]);
+  if (rgb === null) return null;
+  const luminance =
+    0.2126 * srgbToLinear(rgb.r) + 0.7152 * srgbToLinear(rgb.g) + 0.0722 * srgbToLinear(rgb.b);
+  const contrastWhite = 1.05 / (luminance + 0.05);
+  const contrastBlack = (luminance + 0.05) / 0.05;
+  return contrastWhite >= contrastBlack ? { a: 1, b: 1, g: 1, r: 1 } : { a: 1, b: 0, g: 0, r: 0 };
 }
 
 /** Precomputed 0..255 → "00".."ff" lookup; replaces per-byte `padStart` allocations. */

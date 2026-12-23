@@ -496,6 +496,102 @@ export function fontVariantShorthand(tokens: Token[]): Dict<unknown> | null {
   return { fontVariant: out };
 }
 
+const NUMERIC_FIGURE_VALUES = new Set(['lining-nums', 'oldstyle-nums']);
+const NUMERIC_SPACING_VALUES = new Set(['proportional-nums', 'tabular-nums']);
+const NUMERIC_UNSUPPORTED_VALUES = new Set([
+  'diagonal-fractions',
+  'ordinal',
+  'slashed-zero',
+  'stacked-fractions',
+]);
+const CAPS_UNSUPPORTED_VALUES = new Set([
+  'all-petite-caps',
+  'all-small-caps',
+  'petite-caps',
+  'titling-caps',
+  'unicase',
+]);
+
+/** `font-variant-numeric` longhand emitting React Native's `fontVariant` array. */
+export function fontVariantNumericHandler(tokens: Token[]): Dict<unknown> | null {
+  const stream = new TokenStream(tokens);
+  const first = stream.peek();
+  if (first === undefined) return null;
+  if (first.kind === TokenKind.Ident && first.name === 'normal') {
+    stream.consume();
+    return stream.eof() ? { fontVariant: [] } : null;
+  }
+
+  let sawFigure = false;
+  let sawSpacing = false;
+  let sawFraction = false;
+  let sawOrdinal = false;
+  let sawSlashedZero = false;
+  const out: string[] = [];
+
+  while (!stream.eof()) {
+    const t = stream.consume();
+    if (!t || t.kind !== TokenKind.Ident) return null;
+    const name = t.name;
+    if (NUMERIC_FIGURE_VALUES.has(name)) {
+      if (sawFigure) return null;
+      sawFigure = true;
+      out.push(name);
+    } else if (NUMERIC_SPACING_VALUES.has(name)) {
+      if (sawSpacing) return null;
+      sawSpacing = true;
+      out.push(name);
+    } else if (NUMERIC_UNSUPPORTED_VALUES.has(name)) {
+      if (name === 'diagonal-fractions' || name === 'stacked-fractions') {
+        if (sawFraction) return null;
+        sawFraction = true;
+      } else if (name === 'ordinal') {
+        if (sawOrdinal) return null;
+        sawOrdinal = true;
+      } else {
+        if (sawSlashedZero) return null;
+        sawSlashedZero = true;
+      }
+      if (__DEV__) {
+        warnOnce(
+          'native-font-variant-numeric-unsupported',
+          '`font-variant-numeric: ' +
+            name +
+            "` is ignored on React Native. Use 'lining-nums', 'oldstyle-nums', 'proportional-nums', 'tabular-nums', or 'normal'.",
+          name
+        );
+      }
+    } else {
+      return null;
+    }
+  }
+
+  return out.length > 0 ? { fontVariant: out } : {};
+}
+
+/** `font-variant-caps` longhand emitting React Native's `fontVariant` array. */
+export function fontVariantCapsHandler(tokens: Token[]): Dict<unknown> | null {
+  const stream = new TokenStream(tokens);
+  const t = stream.consume();
+  if (!t || t.kind !== TokenKind.Ident || !stream.eof()) return null;
+  const name = t.name;
+  if (name === 'normal') return { fontVariant: [] };
+  if (name === 'small-caps') return { fontVariant: ['small-caps'] };
+  if (CAPS_UNSUPPORTED_VALUES.has(name)) {
+    if (__DEV__) {
+      warnOnce(
+        'native-font-variant-caps-unsupported',
+        '`font-variant-caps: ' +
+          name +
+          "` is ignored on React Native. Use 'small-caps' or 'normal'.",
+        name
+      );
+    }
+    return {};
+  }
+  return null;
+}
+
 /**
  * `aspect-ratio: auto || <ratio>`. `auto` alone yields `'auto'`. A ratio
  * (combined with `auto` or not) emits the number: non-replaced boxes use

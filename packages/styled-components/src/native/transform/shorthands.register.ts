@@ -1,38 +1,30 @@
 import {
-  animationDelayLonghand,
-  animationDirectionLonghand,
-  animationDurationLonghand,
-  animationCompositionLonghand,
-  animationFillModeLonghand,
-  animationIterationCountLonghand,
-  animationNameLonghand,
-  animationPlayStateLonghand,
-  animationRangeEndLonghand,
-  animationRangeShorthand,
-  animationRangeStartLonghand,
-  animationShorthand,
-  animationTimelineLonghand,
-  animationTimingFunctionLonghand,
-  scrollTimelineAxisLonghand,
-  scrollTimelineNameLonghand,
-  scrollTimelineShorthand,
-  transitionBehaviorLonghand,
-  transitionDelayLonghand,
-  transitionDurationLonghand,
-  transitionPropertyLonghand,
-  transitionShorthand,
-  transitionTimingFunctionLonghand,
-} from '../animation/parse-shorthand';
-import {
   backgroundAttachmentLonghand,
   backgroundClipLonghand,
   backgroundOriginLonghand,
+  backgroundPositionBlockLonghand,
+  backgroundPositionInlineLonghand,
+  backgroundPositionXLonghand,
+  backgroundPositionYLonghand,
+  backgroundRepeatBlockLonghand,
+  backgroundRepeatInlineLonghand,
+  backgroundRepeatXLonghand,
+  backgroundRepeatYLonghand,
   backgroundShorthand,
 } from './handlers/background';
 import {
+  borderBottomShorthand,
   borderColorShorthand,
+  borderLeftShorthand,
+  borderRightShorthand,
   borderShorthand,
   borderStyleShorthand,
+  borderTopShorthand,
+  boxShadowBlurLonghand,
+  boxShadowColorLonghand,
+  boxShadowOffsetLonghand,
+  boxShadowPositionLonghand,
+  boxShadowSpreadLonghand,
   outlineShorthand,
 } from './handlers/border';
 import {
@@ -41,6 +33,8 @@ import {
   fontShorthand,
   fontSizeHandler,
   fontStyleHandler,
+  fontVariantCapsHandler,
+  fontVariantNumericHandler,
   fontVariantShorthand,
   letterSpacingHandler,
   lineHeightHandler,
@@ -53,9 +47,19 @@ import {
   placeSelfShorthand,
 } from './handlers/flex';
 import {
+  borderBlockEndRadiusShorthand,
+  borderBlockStartRadiusShorthand,
+  borderBottomRadiusShorthand,
+  borderInlineEndRadiusShorthand,
+  borderInlineStartRadiusShorthand,
+  borderLeftRadiusShorthand,
   borderRadiusShorthand,
+  borderRightRadiusShorthand,
+  borderTopRadiusShorthand,
   borderWidthShorthand,
   gapShorthand,
+  gridColumnGapAlias,
+  gridRowGapAlias,
   marginShorthand,
   paddingShorthand,
 } from './handlers/spacing';
@@ -75,11 +79,31 @@ import { register } from './shorthands';
 register('margin', marginShorthand);
 register('padding', paddingShorthand);
 register('gap', gapShorthand);
+register('gridGap', gapShorthand);
+register('gridRowGap', gridRowGapAlias);
+register('gridColumnGap', gridColumnGapAlias);
 register('borderWidth', borderWidthShorthand);
 register('borderRadius', borderRadiusShorthand);
+register('borderTopRadius', borderTopRadiusShorthand);
+register('borderRightRadius', borderRightRadiusShorthand);
+register('borderBottomRadius', borderBottomRadiusShorthand);
+register('borderLeftRadius', borderLeftRadiusShorthand);
+register('borderBlockStartRadius', borderBlockStartRadiusShorthand);
+register('borderBlockEndRadius', borderBlockEndRadiusShorthand);
+register('borderInlineStartRadius', borderInlineStartRadiusShorthand);
+register('borderInlineEndRadius', borderInlineEndRadiusShorthand);
 register('borderColor', borderColorShorthand);
 register('borderStyle', borderStyleShorthand);
 register('border', borderShorthand);
+register('borderTop', borderTopShorthand);
+register('borderRight', borderRightShorthand);
+register('borderBottom', borderBottomShorthand);
+register('borderLeft', borderLeftShorthand);
+register('boxShadowOffset', boxShadowOffsetLonghand);
+register('boxShadowBlur', boxShadowBlurLonghand);
+register('boxShadowSpread', boxShadowSpreadLonghand);
+register('boxShadowColor', boxShadowColorLonghand);
+register('boxShadowPosition', boxShadowPositionLonghand);
 register('outline', outlineShorthand);
 register('flex', flexShorthand);
 register('flexFlow', flexFlowShorthand);
@@ -91,6 +115,8 @@ register('fontFamily', fontFamilyShorthand);
 register('fontSize', fontSizeHandler);
 register('fontStyle', fontStyleHandler);
 register('fontVariant', fontVariantShorthand);
+register('fontVariantNumeric', fontVariantNumericHandler);
+register('fontVariantCaps', fontVariantCapsHandler);
 register('lineHeight', lineHeightHandler);
 register('letterSpacing', letterSpacingHandler);
 register('aspectRatio', aspectRatioShorthand);
@@ -108,43 +134,27 @@ register('background', backgroundShorthand);
 register('backgroundAttachment', backgroundAttachmentLonghand);
 register('backgroundOrigin', backgroundOriginLonghand);
 register('backgroundClip', backgroundClipLonghand);
+register('backgroundPositionX', backgroundPositionXLonghand);
+register('backgroundPositionY', backgroundPositionYLonghand);
+register('backgroundPositionInline', backgroundPositionInlineLonghand);
+register('backgroundPositionBlock', backgroundPositionBlockLonghand);
+register('backgroundRepeatX', backgroundRepeatXLonghand);
+register('backgroundRepeatY', backgroundRepeatYLonghand);
+register('backgroundRepeatInline', backgroundRepeatInlineLonghand);
+register('backgroundRepeatBlock', backgroundRepeatBlockLonghand);
 
-register('animation', animationShorthand);
-register('animationName', animationNameLonghand);
-register('animationDuration', animationDurationLonghand);
-register('animationTimingFunction', animationTimingFunctionLonghand);
-register('animationDelay', animationDelayLonghand);
-register('animationIterationCount', animationIterationCountLonghand);
-register('animationDirection', animationDirectionLonghand);
-register('animationFillMode', animationFillModeLonghand);
-register('animationPlayState', animationPlayStateLonghand);
-register('animationComposition', animationCompositionLonghand);
-register('animationRange', animationRangeShorthand);
-register('animationRangeStart', animationRangeStartLonghand);
-register('animationRangeEnd', animationRangeEndLonghand);
-register('animationTimeline', animationTimelineLonghand);
-register('scrollTimeline', scrollTimelineShorthand);
-register('scrollTimelineName', scrollTimelineNameLonghand);
-register('scrollTimelineAxis', scrollTimelineAxisLonghand);
-register('transition', transitionShorthand);
-register('transitionProperty', transitionPropertyLonghand);
-register('transitionDuration', transitionDurationLonghand);
-register('transitionTimingFunction', transitionTimingFunctionLonghand);
-register('transitionDelay', transitionDelayLonghand);
-register('transitionBehavior', transitionBehaviorLonghand);
-
-// Side-effect imports register polyfill handlers.
+// Side-effect imports register core polyfill handlers.
 import './polyfills/logicalShorthand';
 import './polyfills/logicalBorder';
 import './polyfills/interactivity';
 import './polyfills/accentColor';
 import './polyfills/lineClamp';
-import './polyfills/scroll';
 import './polyfills/textOverflow';
 import './polyfills/textWrap';
 import './polyfills/hyphens';
 import './polyfills/caretColor';
 import './polyfills/standaloneTransform';
 import './polyfills/fieldSizing';
-import './polyfills/cornerShape';
-import './polyfills/grid';
+import './polyfills/inputSecurity';
+import './polyfills/containerShorthand';
+import './polyfills/overflowAxis';

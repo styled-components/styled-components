@@ -1,26 +1,38 @@
 import type { Dict } from '../../../types';
-import type { ResolveEnv, Resolver, SafeAreaInsets } from '../../resolverTypes';
+import type { KeyboardInsets, ResolveEnv, Resolver, SafeAreaInsets } from '../../resolverTypes';
 import * as $ from '../../../utils/charCodes';
 import { warnOnce } from '../dev';
 import { isSafeThemePath } from '../sanitize';
 import { tokenize, tokenizeFunctionArgs } from '../tokenize';
 import { Token, TokenKind } from '../tokens';
 import { fifoSet } from '../../../utils/fifoMap';
+import { getKeyboardInsetsSnapshot } from '../../keyboardInsets';
 import { getCssPropertyRegistration } from '../../propertyRegistry';
-import { buildAnchorResolver } from './anchorFns';
-import { hasRelativeFromPrefix, staticColorFunctionToHex } from './colorMath';
+import { matchMedia } from '../../responsive';
 import {
+  evalBoolCondition,
+  findMatchingParen,
+  startsWithBoolKeyword,
+  type Tri,
+} from '../../boolCondition';
+import { getAnchorPack, getColorMathPack, getSupportsMatcher } from '../../features/registry';
+import { isSingleTokenColorArg } from '../shorthandHelpers';
+import { INHERIT_SENTINEL_PREFIX } from './cssWideKeywords';
+import {
+  clampNumericResult,
   clampToRange,
+  expandBareParens,
   identToNumeric,
   MathRange,
   mathRangeOf,
   NumericResult,
+  numericResultToRn,
   resolveStaticMathFunction,
   scaleUnit,
   unifyUnits,
 } from './mathFns';
 
-export type { ResolveEnv, Resolver, SafeAreaInsets };
+export type { KeyboardInsets, ResolveEnv, Resolver, SafeAreaInsets };
 
 /**
  * Escape a string so it can ride a sentinel fallback unmolested by the
@@ -135,6 +147,30 @@ export function buildResolver(value: unknown, prop?: string): Resolver | null {
     if (c1 === 0x2d /* - */) return env => relativeSize(env.fontSize, -1);
   }
 
+  // CSS-wide `inherit` / `unset` sentinel emitted by `cssWideKeywords.ts`.
+  if (c0 === 0 && value.startsWith(INHERIT_SENTINEL_PREFIX)) {
+    return cascadeInheritResolver(value.slice(INHERIT_SENTINEL_PREFIX.length));
+  }
+
+  // `font-weight: bolder | lighter` relative to inherited weight.
+  const lc = c0 | 0x20;
+  if (prop === 'fontWeight' && (lc === 0x62 /* b */ || lc === 0x6c) /* l */) {
+    const lowerWeight = value.toLowerCase();
+    if (lowerWeight === 'bolder' || lowerWeight === 'lighter') {
+      const isBolder = lowerWeight === 'bolder';
+      return env => resolveRelativeFontWeight(env.fontWeight, isBolder);
+    }
+  }
+
+  // Whole-value `currentColor` (ASCII case-insensitive).
+  if (
+    value.length === 12 &&
+    (c0 === 0x63 /* c */ || c0 === 0x43) /* C */ &&
+    value.toLowerCase() === 'currentcolor'
+  ) {
+    return prop === 'color' ? parentCurrentColorResolver : currentColorResolver;
+  }
+
   // createTheme placeholder; `\0<prefix>:<path>:<fallback>`. A whole-value
   // placeholder reaches here only when its theme value is not text.
   if (c0 === 0 && findSentinelTerminator(value, 0) === value.length) {
@@ -171,15 +207,23 @@ export function buildResolver(value: unknown, prop?: string): Resolver | null {
   //   resolution, set `container-type: inline-size` on the layout root;
   //   otherwise calc resolves against viewport (close for top-level
   //   layouts, slightly off for nested cards).
-  if (c0 === 0x63 /* c */) {
-    if (value.startsWith('calc(') || value.startsWith('clamp(')) {
+  const lower = hasUpperInPrefix(value, 18) ? value.toLowerCase() : value;
+  const lc0 = lower.charCodeAt(0);
+
+  if (lc0 === 0x63 /* c */) {
+    if (lower.startsWith('calc(') || lower.startsWith('clamp(') || lower.startsWith('cos(')) {
       return resolveMathFn(value, prop);
     }
-    if (value.startsWith('color-mix(')) return colorFnResolver(value);
-    if (value.startsWith('color(')) return colorFnResolver(value);
+    if (
+      lower.startsWith('color-mix(') ||
+      lower.startsWith('color(') ||
+      lower.startsWith('contrast-color(')
+    ) {
+      return colorFnResolver(value);
+    }
   }
-  if (c0 === 0x6d /* m */) {
-    if (value.startsWith('min(') || value.startsWith('max(')) {
+  if (lc0 === 0x6d /* m */) {
+    if (lower.startsWith('min(') || lower.startsWith('max(') || lower.startsWith('mod(')) {
       return resolveMathFn(value, prop);
     }
   }
@@ -187,56 +231,98 @@ export function buildResolver(value: unknown, prop?: string): Resolver | null {
   // Color functions (`oklch`, `oklab`, `lch`, `lab`);same shape: static
   // fold in transformDecl handles fully-literal channels; dynamic arms
   // (sibling-index(), env()) defer to colorFnResolver which substitutes + re-converts.
-  if (c0 === 0x6f /* o */ && (value.startsWith('oklch(') || value.startsWith('oklab('))) {
+  if (lc0 === 0x6f /* o */ && (lower.startsWith('oklch(') || lower.startsWith('oklab('))) {
     return colorFnResolver(value);
   }
 
   // Non-numeric prefix; `light-dark(` and `lch`/`lab` color fns share `l`.
-  if (c0 === 0x6c /* l */) {
-    if (value.startsWith('light-dark(')) return lightDarkResolver(value, prop);
-    if (value.startsWith('lch(') || value.startsWith('lab(')) return colorFnResolver(value);
+  if (lc0 === 0x6c /* l */) {
+    if (lower.startsWith('light-dark(')) {
+      const ld = lightDarkResolver(value, prop);
+      if (ld !== null) return ld;
+    }
+    if (lower.startsWith('log(')) return resolveMathFn(value, prop);
+    if (lower.startsWith('lch(') || lower.startsWith('lab(')) return colorFnResolver(value);
   }
-  if (c0 === 0x65 /* e */ && value.startsWith('env(')) return envResolver(value, prop);
+  if (lc0 === 0x65 /* e */) {
+    if (lower.startsWith('env(')) return envResolver(value, prop);
+    if (lower.startsWith('exp(')) return resolveMathFn(value, prop);
+  }
 
-  // round(line-width, A) defers to a runtime resolver because the device
-  // pixel ratio isn't known at compile time. The relative from-forms of
-  // rgb()/rgba() also start with `r`; route them to colorFnResolver so a
-  // runtime-dependent origin folds at render time. Absolute rgb()
-  // stays un-resolved (RN normalizeColor handles it).
-  if (c0 === 0x72 /* r */) {
-    if (value.startsWith('round(line-width,')) return lineWidthRoundResolver(value);
-    if (value.startsWith('rgb(') && hasRelativeFromPrefix(value, 3)) return colorFnResolver(value);
-    if (value.startsWith('rgba(') && hasRelativeFromPrefix(value, 4)) return colorFnResolver(value);
+  if (lc0 === 0x72 /* r */) {
+    if (lower.startsWith('round(line-width,')) return lineWidthRoundResolver(value);
+    if (lower.startsWith('round(') || lower.startsWith('rem(')) return resolveMathFn(value, prop);
+    if (lower.startsWith('random-item(')) return randomItemResolver(value, prop);
+    if (lower.startsWith('random(')) return randomResolver(value, prop);
+    if (lower.startsWith('rgb(') && getColorMathPack()?.hasRelativeFromPrefix(value, 3))
+      return colorFnResolver(value);
+    if (lower.startsWith('rgba(') && getColorMathPack()?.hasRelativeFromPrefix(value, 4))
+      return colorFnResolver(value);
   }
 
   // Relative from-forms of hsl()/hsla()/hwb() route to colorFnResolver
   // for the same reason; absolute forms stay un-resolved for RN.
-  if (c0 === 0x68 /* h */) {
-    if ((value.startsWith('hsl(') || value.startsWith('hwb(')) && hasRelativeFromPrefix(value, 3)) {
+  if (lc0 === 0x68 /* h */) {
+    if (lower.startsWith('hypot(')) return resolveMathFn(value, prop);
+    if (
+      (lower.startsWith('hsl(') || lower.startsWith('hwb(')) &&
+      getColorMathPack()?.hasRelativeFromPrefix(value, 3)
+    ) {
       return colorFnResolver(value);
     }
-    if (value.startsWith('hsla(') && hasRelativeFromPrefix(value, 4)) return colorFnResolver(value);
+    if (lower.startsWith('hsla(') && getColorMathPack()?.hasRelativeFromPrefix(value, 4))
+      return colorFnResolver(value);
   }
 
   // Tree-counting functions take no arguments; exact match only so a
   // malformed `sibling-index(2)` stays invalid.
-  if (c0 === 0x73 /* s */) {
-    if (value === 'sibling-index()') return siblingIndexResolver;
-    if (value === 'sibling-count()') return siblingCountResolver;
+  if (lc0 === 0x73 /* s */) {
+    if (lower === 'sibling-index()') return siblingIndexResolver;
+    if (lower === 'sibling-count()') return siblingCountResolver;
+    if (lower.startsWith('sin(') || lower.startsWith('sqrt(') || lower.startsWith('sign(')) {
+      return resolveMathFn(value, prop);
+    }
   }
 
-  if (c0 === 0x61 /* a */) {
-    if (value.startsWith('attr(')) {
+  if (lc0 === 0x74 /* t */ && lower.startsWith('tan(')) {
+    return resolveMathFn(value, prop);
+  }
+
+  if (lc0 === 0x70 /* p */ && (lower.startsWith('pow(') || lower.startsWith('progress('))) {
+    return resolveMathFn(value, prop);
+  }
+
+  if (lc0 === 0x69 /* i */) {
+    if (lower.startsWith('if(')) return ifResolver(value, prop);
+    if (lower.startsWith('inherit(')) return inheritResolver(value, prop);
+  }
+
+  if (lc0 === 0x66 /* f */ && lower.startsWith('first-valid(')) {
+    return firstValidResolver(value, prop);
+  }
+
+  if (lc0 === 0x61 /* a */) {
+    if (
+      lower.startsWith('abs(') ||
+      (prop === undefined &&
+        (lower.startsWith('asin(') ||
+          lower.startsWith('acos(') ||
+          lower.startsWith('atan(') ||
+          lower.startsWith('atan2(')))
+    ) {
+      return resolveMathFn(value, prop);
+    }
+    if (lower.startsWith('attr(')) {
       const r = attrResolver(value, prop);
       if (r !== null) return r.resolve;
     }
     // anchor() / anchor-size() need the destination property for the
     // spec's axis rules, so they only resolve when the caller knows it.
-    if (prop !== undefined && value.startsWith('anchor-size(')) {
-      const r = buildAnchorResolver(value, prop, true);
+    if (prop !== undefined && lower.startsWith('anchor-size(')) {
+      const r = getAnchorPack()?.buildAnchorResolver(value, prop, true) ?? null;
       if (r !== null) return r;
-    } else if (prop !== undefined && value.startsWith('anchor(')) {
-      const r = buildAnchorResolver(value, prop, false);
+    } else if (prop !== undefined && lower.startsWith('anchor(')) {
+      const r = getAnchorPack()?.buildAnchorResolver(value, prop, false) ?? null;
       if (r !== null) return r;
     }
   }
@@ -251,7 +337,89 @@ export function buildResolver(value: unknown, prop?: string): Resolver | null {
     if (r !== null) return r;
   }
 
+  // Embedded `currentColor` inside compound values (e.g. `box-shadow: 0 2px 4px currentColor`).
+  if (value.length > 12 && CURRENT_COLOR_RE.test(value)) {
+    return embeddedCurrentColorResolver(value);
+  }
+
   return null;
+}
+
+const CURRENT_COLOR_RE = /(?:^|[^a-z0-9_-])currentcolor(?![a-z0-9_-])/i;
+
+function effectiveColorScheme(env: ResolveEnv): 'light' | 'dark' | null | undefined {
+  return env.colorScheme === 'light' || env.colorScheme === 'dark'
+    ? env.colorScheme
+    : env.media.colorScheme;
+}
+
+function defaultColorForEnv(env: ResolveEnv): string {
+  return effectiveColorScheme(env) === 'dark' ? '#ffffff' : '#000000';
+}
+
+const currentColorResolver: Resolver = env =>
+  env.color ?? env.parentColor ?? defaultColorForEnv(env);
+
+const parentCurrentColorResolver: Resolver = env => env.parentColor ?? defaultColorForEnv(env);
+
+function embeddedCurrentColorResolver(value: string): Resolver {
+  const re = new RegExp(CURRENT_COLOR_RE.source, 'gi');
+  return env => {
+    const color = env.color ?? env.parentColor ?? defaultColorForEnv(env);
+    return value.replace(re, match => {
+      const idx = match.toLowerCase().indexOf('currentcolor');
+      return match.slice(0, idx) + color;
+    });
+  };
+}
+
+function parseInheritedFontWeight(raw: string | number | undefined): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (typeof raw === 'string') {
+    const s = raw.trim().toLowerCase();
+    if (s === 'normal') return 400;
+    if (s === 'bold') return 700;
+    const n = parseFloat(s);
+    if (Number.isFinite(n)) return n;
+  }
+  return 400;
+}
+
+function resolveRelativeFontWeight(raw: string | number | undefined, bolder: boolean): string {
+  const w = parseInheritedFontWeight(raw);
+  if (w < 350) return bolder ? '400' : '100';
+  if (w < 550) return bolder ? '700' : '100';
+  if (w < 750) return bolder ? '900' : '400';
+  return bolder ? '900' : '700';
+}
+
+function cascadeInheritResolver(key: string): Resolver | null {
+  switch (key) {
+    case 'color':
+      return parentCurrentColorResolver;
+    case 'colorScheme':
+      return env => env.colorScheme ?? null;
+    case 'direction':
+      return env => env.direction;
+    case 'fontFamily':
+      return env => env.fontFamily ?? null;
+    case 'fontSize':
+      return env => env.fontSize;
+    case 'fontStyle':
+      return env => env.fontStyle ?? null;
+    case 'fontWeight':
+      return env => (env.fontWeight !== undefined ? String(env.fontWeight) : null);
+    case 'letterSpacing':
+      return env => env.letterSpacing ?? null;
+    case 'lineHeight':
+      return env => env.lineHeight;
+    case 'textAlign':
+      return env => env.textAlign ?? null;
+    case 'textTransform':
+      return env => env.textTransform ?? null;
+    default:
+      return null;
+  }
 }
 
 /**
@@ -305,61 +473,13 @@ function clampMathResult(v: number | string | null, range: MathRange): number | 
   return v;
 }
 
-/**
- * Convert bare grouping parentheses inside a math expression to a nested
- * `calc(...)` call so the existing nested-calc dispatch picks them up.
- * Function-call parens (preceded by an ident-character) are left intact;
- * only bare grouping is rewritten. Recurses into function-call args so
- * `min(2 * (3 + 1), 5)` is rewritten to `min(2 * calc(3 + 1), 5)`.
- *
- * Strings ('...' / "...") are not expected inside math values; we skip
- * the quoted-string handling that a fully general CSS preprocessor would
- * need. If a string ever reaches here it falls through to a copy.
- */
-function expandBareParens(value: string): string {
-  let result = '';
-  let i = 0;
-  const len = value.length;
-  while (i < len) {
-    const c = value.charCodeAt(i);
-    if (c !== $.OPEN_PAREN) {
-      result += value[i];
-      i++;
-      continue;
-    }
-    // Look back through trailing whitespace in `result` for an
-    // ident-end character (a-z A-Z 0-9 _ -). If present, this `(` opens
-    // a function call; emit verbatim and recurse into the args. Else,
-    // it's bare grouping;rewrite as calc(...).
-    let j = result.length - 1;
-    while (j >= 0) {
-      const cc = result.charCodeAt(j);
-      if (cc === 0x20 || cc === 0x09) j--;
-      else break;
-    }
-    const prev = j >= 0 ? result.charCodeAt(j) : -1;
-    const isFunctionCall =
-      prev !== -1 &&
-      ((prev >= 0x61 && prev <= 0x7a) || // a-z
-        (prev >= 0x41 && prev <= 0x5a) || // A-Z
-        (prev >= 0x30 && prev <= 0x39) || // 0-9
-        prev === 0x2d ||
-        prev === 0x5f); // - _
-    const close = findMatchingClose(value, i);
-    if (close === -1) {
-      // Unmatched paren; bail by emitting the rest verbatim.
-      result += value.substring(i);
-      return result;
-    }
-    const inner = expandBareParens(value.substring(i + 1, close));
-    if (isFunctionCall) {
-      result += '(' + inner + ')';
-    } else {
-      result += 'calc(' + inner + ')';
-    }
-    i = close + 1;
+function hasUpperInPrefix(v: string, endExclusive: number): boolean {
+  const limit = v.length < endExclusive ? v.length : endExclusive;
+  for (let i = 0; i < limit; i++) {
+    const c = v.charCodeAt(i);
+    if (c >= 0x41 && c <= 0x5a) return true;
   }
-  return result;
+  return false;
 }
 
 function findMatchingClose(s: string, openIdx: number): number {
@@ -591,6 +711,7 @@ function containerResolver(n: number, unit: string): Resolver {
  * branch validation reject 0 / 1 / 3+ args and empty branches.
  */
 function lightDarkResolver(value: string, prop?: string): Resolver | null {
+  if (findMatchingClose(value, 'light-dark('.length - 1) !== value.length - 1) return null;
   const inner = value.slice('light-dark('.length, -1).trim();
   const commaIdx = singleTopLevelCommaIdx(inner);
   if (commaIdx === -1) return null;
@@ -605,7 +726,7 @@ function lightDarkResolver(value: string, prop?: string): Resolver | null {
   // at render time; the OS color-scheme change re-renders via the
   // Appearance listener.
   return env => {
-    const isDark = env.media.colorScheme === 'dark';
+    const isDark = effectiveColorScheme(env) === 'dark';
     if (isDark) return darkR !== null ? darkR(env) : dark;
     return lightR !== null ? lightR(env) : light;
   };
@@ -738,6 +859,20 @@ function envResolver(value: string, prop?: string): Resolver | null {
       return env => env.insets.bottom;
     case 'safe-area-inset-left':
       return env => env.insets.left;
+    case 'keyboard-inset-top':
+      return env => (env.keyboardInsets ?? getKeyboardInsetsSnapshot()).top;
+    case 'keyboard-inset-right':
+      return env => (env.keyboardInsets ?? getKeyboardInsetsSnapshot()).right;
+    case 'keyboard-inset-bottom':
+      return env => (env.keyboardInsets ?? getKeyboardInsetsSnapshot()).bottom;
+    case 'keyboard-inset-left':
+      return env => (env.keyboardInsets ?? getKeyboardInsetsSnapshot()).left;
+    case 'keyboard-inset-width':
+      return env => (env.keyboardInsets ?? getKeyboardInsetsSnapshot()).width;
+    case 'keyboard-inset-height':
+      return env => (env.keyboardInsets ?? getKeyboardInsetsSnapshot()).height;
+    case 'preferred-text-scale':
+      return env => env.media.fontScale;
     default:
       if (fallbackR !== null) return fallbackR;
       return () => fallbackValue;
@@ -1054,6 +1189,7 @@ const ATTR_COLOR_FN_NAMES = new Set([
   'lab',
   'color',
   'color-mix',
+  'contrast-color',
   'light-dark',
 ]);
 
@@ -1337,6 +1473,14 @@ function mathFnResolver(value: string, opts?: BuildOpts): Resolver | null {
     effOpts = opts.prop !== undefined ? { prop: opts.prop } : undefined;
   }
   const isMinMaxClamp = name === 'min' || name === 'max' || name === 'clamp';
+  if (DYNAMIC_MATH_FNS.has(name)) {
+    const evalFn = dynamicMathFnEval(name, fn, effOpts);
+    if (evalFn === null) return null;
+    return env => {
+      const r = evalFn(env);
+      return r === null ? null : numericToCss(r);
+    };
+  }
   if (name !== 'calc' && !isMinMaxClamp) return null;
   const unit = staticMathUnit(fn);
   if (unit === null) return null;
@@ -1347,6 +1491,206 @@ function mathFnResolver(value: string, opts?: BuildOpts): Resolver | null {
     ? minMaxClampResolverFromFn(name, fn, effOpts)
     : calcResolverFromFn(fn, effOpts);
 }
+
+const DYNAMIC_MATH_FNS = new Set([
+  'abs',
+  'acos',
+  'asin',
+  'atan',
+  'atan2',
+  'cos',
+  'exp',
+  'hypot',
+  'log',
+  'mod',
+  'pow',
+  'progress',
+  'rem',
+  'round',
+  'sign',
+  'sin',
+  'sqrt',
+  'tan',
+]);
+
+const ROUND_STRATEGIES = new Set(['down', 'nearest', 'to-zero', 'up']);
+
+function hasDynamicMathToken(fn: Token): boolean {
+  const args = tokenizeFunctionArgs(fn);
+  for (let i = 0; i < args.length; i++) {
+    const t = args[i];
+    if (t.kind === TokenKind.Percent) return true;
+    if (t.kind === TokenKind.Length && t.unit !== 'px' && t.unit !== '') return true;
+    if (t.kind === TokenKind.Function) {
+      const name = t.name || '';
+      if (
+        name === 'env' ||
+        name === 'sibling-index' ||
+        name === 'sibling-count' ||
+        name === 'attr' ||
+        name === 'anchor' ||
+        name === 'anchor-size' ||
+        name === 'light-dark' ||
+        name === 'inherit' ||
+        name === 'random'
+      ) {
+        return true;
+      }
+      if (hasDynamicMathToken(t)) return true;
+    }
+  }
+  return false;
+}
+
+function splitTokensByComma(tokens: Token[]): Token[][] {
+  const groups: Token[][] = [];
+  let current: Token[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t.kind === TokenKind.Comma) {
+      groups.push(current);
+      current = [];
+    } else {
+      current.push(t);
+    }
+  }
+  if (current.length > 0) groups.push(current);
+  return groups;
+}
+
+function dynamicMathFnEval(
+  name: string,
+  fn: Token,
+  opts?: BuildOpts
+): ((env: ResolveEnv) => NumericResult | null) | null {
+  const staticFold = resolveStaticMathFunction(fn);
+  if (staticFold !== null) return () => staticFold;
+  if (!hasDynamicMathToken(fn)) return null;
+
+  const args = tokenizeFunctionArgs(fn);
+  let leadingKeyword: string | null = null;
+  let groups = splitTokensByComma(args);
+
+  if (name === 'round') {
+    if (
+      groups.length >= 2 &&
+      groups[0].length === 1 &&
+      groups[0][0].kind === TokenKind.Ident &&
+      ROUND_STRATEGIES.has(groups[0][0].name)
+    ) {
+      leadingKeyword = groups[0][0].name;
+      groups = groups.slice(1);
+    }
+    if (groups.length < 1 || groups.length > 2) return null;
+  } else if (name === 'progress') {
+    if (groups.length !== 3) return null;
+    if (
+      groups[0].length > 1 &&
+      groups[0][0].kind === TokenKind.Ident &&
+      groups[0][0].name === 'no-clamp'
+    ) {
+      leadingKeyword = 'no-clamp';
+      groups[0] = groups[0].slice(1);
+    }
+    if (
+      groups[1].length > 1 &&
+      groups[1][0].kind === TokenKind.Ident &&
+      groups[1][0].name === 'from'
+    ) {
+      groups[1] = groups[1].slice(1);
+    }
+    if (
+      groups[2].length > 1 &&
+      groups[2][0].kind === TokenKind.Ident &&
+      groups[2][0].name === 'to'
+    ) {
+      groups[2] = groups[2].slice(1);
+    }
+  } else if (
+    name === 'abs' ||
+    name === 'sign' ||
+    name === 'sqrt' ||
+    name === 'exp' ||
+    name === 'sin' ||
+    name === 'cos' ||
+    name === 'tan' ||
+    name === 'asin' ||
+    name === 'acos' ||
+    name === 'atan'
+  ) {
+    if (groups.length !== 1) return null;
+  } else if (name === 'mod' || name === 'rem' || name === 'pow' || name === 'atan2') {
+    if (groups.length !== 2) return null;
+  } else if (name === 'log') {
+    if (groups.length < 1 || groups.length > 2) return null;
+  } else if (name === 'hypot') {
+    if (groups.length === 0) return null;
+  }
+
+  const armEvals: Array<(env: ResolveEnv) => NumericResult | null> = [];
+  for (let i = 0; i < groups.length; i++) {
+    const e = buildExpression(groups[i], opts);
+    if (e === null) return null;
+    armEvals.push(e);
+  }
+
+  const evalDynamic = (env: ResolveEnv): NumericResult | null => {
+    const parts: string[] = [];
+    for (let i = 0; i < armEvals.length; i++) {
+      const r = armEvals[i](env);
+      if (r === null || !Number.isFinite(r.value)) return null;
+      parts.push(r.unit === '' ? String(r.value) : `${r.value}${r.unit}`);
+    }
+    let callStr: string;
+    if (name === 'round' && leadingKeyword !== null) {
+      callStr = `round(${leadingKeyword}, ${parts.join(', ')})`;
+    } else if (name === 'progress' && leadingKeyword === 'no-clamp') {
+      callStr = `progress(no-clamp ${parts[0]}, ${parts[1]}, ${parts[2]})`;
+    } else {
+      callStr = `${name}(${parts.join(', ')})`;
+    }
+    const toks = tokenize(callStr);
+    if (toks.length !== 1 || toks[0].kind !== TokenKind.Function) return null;
+    return resolveStaticMathFunction(toks[0]);
+  };
+
+  // Probe argument types against a finite sample env: if every arm resolves
+  // to a concrete value yet `resolveStaticMathFunction` rejects the call
+  // (e.g. `pow(2, 1em)` or `sin(1em)`), the operand types are invalid for
+  // every env and must drop at compile time.
+  let allArmsProbed = true;
+  for (let i = 0; i < armEvals.length; i++) {
+    const r = armEvals[i](MATH_TYPE_PROBE_ENV);
+    if (r === null || !Number.isFinite(r.value)) {
+      allArmsProbed = false;
+      break;
+    }
+  }
+  if (allArmsProbed && evalDynamic(MATH_TYPE_PROBE_ENV) === null) return null;
+
+  return evalDynamic;
+}
+
+const MATH_TYPE_PROBE_ENV: ResolveEnv = {
+  container: { height: 300, width: 300 },
+  customProperties: null,
+  direction: 'ltr',
+  fontSize: 16,
+  insets: { bottom: 0, left: 0, right: 0, top: 0 },
+  lineHeight: 20,
+  media: {
+    colorScheme: 'light',
+    fontScale: 1,
+    height: 844,
+    pixelRatio: 2,
+    reduceMotion: false,
+    width: 390,
+  },
+  rootFontSize: 16,
+  siblingCount: 2,
+  siblingIndex: 1,
+  theme: {},
+};
 
 /** The unit of an operand whose type only render time can tell. */
 const UNKNOWN_UNIT = '?';
@@ -1771,6 +2115,16 @@ function buildOperand(
     const v = t.value;
     return () => ({ value: v, unit: '%' });
   }
+  if (t.kind === TokenKind.Angle) {
+    const unit = t.unit || 'deg';
+    let deg: number;
+    if (unit === 'deg') deg = t.value;
+    else if (unit === 'rad') deg = (t.value * 180) / Math.PI;
+    else if (unit === 'grad') deg = t.value * 0.9;
+    else if (unit === 'turn') deg = t.value * 360;
+    else return null;
+    return () => ({ unit: 'deg', value: deg });
+  }
   if (t.kind === TokenKind.Ident) {
     // Math-context numeric constants. `pi` / `e` are <number>s.
     // `infinity` / `-infinity` / `NaN` warn + drop.
@@ -1789,8 +2143,18 @@ function buildOperand(
     if (inner === 'min' || inner === 'max' || inner === 'clamp') {
       return minMaxClampEvalFromFn(inner, t, opts);
     }
+    if (DYNAMIC_MATH_FNS.has(inner)) {
+      return dynamicMathFnEval(inner, t, opts);
+    }
     if (inner === 'env' || inner === 'light-dark') {
       const r = buildResolver(t.raw);
+      if (r === null) return null;
+      const defaultUnit =
+        inner === 'env' && (t.args || '').trim().startsWith('preferred-text-scale') ? '' : 'px';
+      return env => valueToNumeric(r(env), defaultUnit);
+    }
+    if (inner === 'inherit') {
+      const r = inheritResolver(t.raw, opts?.prop);
       if (r === null) return null;
       return env => valueToNumeric(r(env), 'px');
     }
@@ -1807,7 +2171,8 @@ function buildOperand(
       return r === null ? null : r.operand;
     }
     if ((inner === 'anchor' || inner === 'anchor-size') && opts?.prop !== undefined) {
-      const r = buildAnchorResolver(t.raw, opts.prop, inner === 'anchor-size');
+      const r =
+        getAnchorPack()?.buildAnchorResolver(t.raw, opts.prop, inner === 'anchor-size') ?? null;
       if (r === null) return null;
       return env => valueToNumeric(r(env), 'px');
     }
@@ -1903,22 +2268,72 @@ function numericToCss(r: NumericResult): number | string {
   return `${r.value}${r.unit}`;
 }
 
-/** Math-function heads whose results are spliced into a color string. */
-function matchColorMathHead(value: string, i: number): 'math' | 'sibling' | null {
+/** Function heads whose results are spliced into a color string at render time. */
+function matchColorMathHead(
+  value: string,
+  i: number
+): 'math' | 'resolver' | 'sibling' | 'var' | null {
   const c = value.charCodeAt(i);
   if (c === 0x63 /* c */) {
-    if (value.startsWith('calc(', i) || value.startsWith('clamp(', i)) return 'math';
+    if (
+      value.startsWith('calc(', i) ||
+      value.startsWith('clamp(', i) ||
+      value.startsWith('cos(', i)
+    )
+      return 'math';
     return null;
   }
   if (c === 0x6d /* m */) {
-    if (value.startsWith('min(', i) || value.startsWith('max(', i)) return 'math';
+    if (value.startsWith('min(', i) || value.startsWith('max(', i) || value.startsWith('mod(', i))
+      return 'math';
     return null;
   }
   if (c === 0x73 /* s */) {
     if (value.startsWith('sibling-index()', i) || value.startsWith('sibling-count()', i)) {
       return 'sibling';
     }
+    if (value.startsWith('sin(', i) || value.startsWith('sqrt(', i) || value.startsWith('sign(', i))
+      return 'math';
+    return null;
   }
+  if (c === 0x6c /* l */) {
+    if (value.startsWith('light-dark(', i)) return 'resolver';
+    if (value.startsWith('log(', i)) return 'math';
+    return null;
+  }
+  if (c === 0x76 /* v */ && value.startsWith('var(', i)) return 'var';
+  if (c === 0x69 /* i */ && (value.startsWith('inherit(', i) || value.startsWith('if(', i))) {
+    return 'resolver';
+  }
+  if (c === 0x65 /* e */) {
+    if (value.startsWith('env(', i)) return 'resolver';
+    if (value.startsWith('exp(', i)) return 'math';
+    return null;
+  }
+  if (c === 0x61 /* a */) {
+    if (value.startsWith('attr(', i)) return 'resolver';
+    if (
+      value.startsWith('abs(', i) ||
+      value.startsWith('asin(', i) ||
+      value.startsWith('acos(', i) ||
+      value.startsWith('atan(', i) ||
+      value.startsWith('atan2(', i)
+    ) {
+      return 'math';
+    }
+    return null;
+  }
+  if (c === 0x72 /* r */) {
+    if (value.startsWith('random-item(', i) || value.startsWith('random(', i)) return 'resolver';
+    if (value.startsWith('round(', i) || value.startsWith('rem(', i)) return 'math';
+    return null;
+  }
+  if (c === 0x66 /* f */ && value.startsWith('first-valid(', i)) return 'resolver';
+  if (c === 0x70 /* p */ && (value.startsWith('pow(', i) || value.startsWith('progress(', i))) {
+    return 'math';
+  }
+  if (c === 0x68 /* h */ && value.startsWith('hypot(', i)) return 'math';
+  if (c === 0x74 /* t */ && value.startsWith('tan(', i)) return 'math';
   return null;
 }
 
@@ -1934,22 +2349,14 @@ function isIdentChar(c: number): boolean {
 
 /**
  * Runtime resolver for color functions (`oklch()` / `oklab()` / `lch()` /
- * `lab()` / `color-mix()` / `color()` / relative forms) when one or more
- * channel arms are dynamic. The static fold in `staticColorFunctionToHex`
- * (colorMath.ts) bails the moment a channel isn't a literal; we land
- * here, substitute the dynamic arms at render time (env-dependent math:
- * calc()/min()/max()/clamp() and bare sibling-index()/sibling-count()),
- * then run the assembled string back through the static converter to
- * produce a hex. Without the substitution the raw function string reached
- * React Native, whose color parser rejects it and paints transparent.
- *
- * Returns null when the string has no dynamic segment this recognizes.
+ * `lab()` / `color-mix()` / `color()` / `contrast-color()` / relative forms)
+ * when one or more arms are dynamic.
  */
 function colorFnResolver(value: string): Resolver | null {
   interface Seg {
-    start: number;
     end: number;
     resolver: Resolver;
+    start: number;
   }
   const segments: Seg[] = [];
   let i = 0;
@@ -1974,17 +2381,25 @@ function colorFnResolver(value: string): Resolver | null {
         const close = findMatchingClose(value, open);
         if (close !== -1) {
           const seg = value.substring(i, close + 1);
-          const r = head === 'sibling' ? buildResolver(seg) : resolveMathFn(seg);
+          const r: Resolver | null =
+            head === 'var'
+              ? env => substituteVars(seg, env.customProperties)
+              : head === 'sibling' || head === 'resolver'
+                ? buildResolver(seg)
+                : resolveMathFn(seg);
           if (r !== null) {
-            segments.push({ start: i, end: close + 1, resolver: r });
+            segments.push({ end: close + 1, resolver: r, start: i });
             i = close + 1;
             continue;
           }
         }
       }
-      // Skip the whole ident run so heads aren't re-matched mid-word.
+      // Match standalone `currentColor` (ASCII case-insensitive) inside color functions.
       let j = i + 1;
       while (j < len && isIdentChar(value.charCodeAt(j))) j++;
+      if (isBoundary && j - i === 12 && value.slice(i, j).toLowerCase() === 'currentcolor') {
+        segments.push({ end: j, resolver: currentColorResolver, start: i });
+      }
       i = j;
       continue;
     }
@@ -2005,7 +2420,517 @@ function colorFnResolver(value: string): Resolver | null {
     if (pos < value.length) out += value.substring(pos);
     const tokens = tokenize(out);
     if (tokens.length !== 1 || tokens[0].kind !== TokenKind.Function) return null;
-    return staticColorFunctionToHex(tokens[0]);
+    return getColorMathPack()?.staticColorFunctionToHex(tokens[0]) ?? null;
+  };
+}
+
+// ============================================================================
+// CSS Values 5 resolvers: if(), inherit(), first-valid(), random(), random-item()
+// ============================================================================
+
+function splitTopLevelByChar(s: string, sepCode: number): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c === 0x22 || c === 0x27) {
+      i = skipString(s, i, c);
+      continue;
+    }
+    if (c === $.OPEN_PAREN) depth++;
+    else if (c === $.CLOSE_PAREN) depth--;
+    else if (c === sepCode && depth === 0) {
+      parts.push(s.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(s.slice(start));
+  return parts;
+}
+
+function indexOfTopLevelChar(s: string, targetCode: number): number {
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c === 0x22 || c === 0x27) {
+      i = skipString(s, i, c);
+      continue;
+    }
+    if (c === $.OPEN_PAREN) depth++;
+    else if (c === $.CLOSE_PAREN) depth--;
+    else if (c === targetCode && depth === 0) return i;
+  }
+  return -1;
+}
+
+function resolveBranchValue(
+  raw: string,
+  prop: string | undefined,
+  env: ResolveEnv
+): number | string | null {
+  let text = raw.trim();
+  if (text.length === 0) return null;
+  if (indexOfUnquotedSubstring(text, 'var(', 0) !== -1) {
+    const sub = substituteVars(text, env.customProperties);
+    if (sub === null) return null;
+    text = sub.trim();
+    if (text.length === 0) return null;
+  }
+  const r = buildResolver(text, prop);
+  if (r !== null) return r(env);
+  const toks = tokenize(text);
+  if (toks.length === 1 && toks[0].kind === TokenKind.Function) {
+    const num = resolveStaticMathFunction(toks[0]);
+    if (num !== null) {
+      const range = prop === undefined ? undefined : mathRangeOf(prop);
+      return numericResultToRn(range === undefined ? num : clampNumericResult(num, range));
+    }
+    const hex = getColorMathPack()?.staticColorFunctionToHex(toks[0]) ?? null;
+    if (hex !== null) return hex;
+  }
+  return parseLengthLiteral(text);
+}
+
+function evalStyleTerm(raw: string, customProperties: ReadonlyMap<string, string> | null): Tri {
+  const s = raw.trim();
+  if (s.length === 0) return null;
+  if (s.charCodeAt(0) === $.OPEN_PAREN && findMatchingParen(s, 0) === s.length - 1) {
+    return evalBoolCondition(s.slice(1, -1), t => evalStyleTerm(t, customProperties));
+  }
+  if (startsWithBoolKeyword(s, 'not')) {
+    const inner = evalStyleTerm(s.slice(3), customProperties);
+    return inner === null ? null : !inner;
+  }
+  const colonIdx = indexOfTopLevelChar(s, 0x3a /* : */);
+  if (colonIdx === -1) {
+    if (!s.startsWith('--') || customProperties === null) return false;
+    const v = customProperties.get(s);
+    if (v === undefined) return false;
+    const trimmed = v.trim();
+    return trimmed.length > 0 && trimmed.toLowerCase() !== 'initial';
+  }
+  const propName = s.slice(0, colonIdx).trim();
+  const expected = s.slice(colonIdx + 1).trim();
+  if (!propName.startsWith('--') || customProperties === null) return false;
+  const actual = customProperties.get(propName);
+  return actual !== undefined && actual.trim() === expected;
+}
+
+function evalStyleQuery(
+  query: string,
+  customProperties: ReadonlyMap<string, string> | null
+): boolean {
+  return evalBoolCondition(query, t => evalStyleTerm(t, customProperties)) === true;
+}
+
+function evalIfTerm(raw: string, env: ResolveEnv): Tri {
+  const s = raw.trim();
+  if (s.length === 0) return null;
+  const lower = s.toLowerCase();
+  if (lower === 'else') return true;
+  if (s.charCodeAt(0) === $.OPEN_PAREN && findMatchingParen(s, 0) === s.length - 1) {
+    return evalBoolCondition(s.slice(1, -1), t => evalIfTerm(t, env));
+  }
+  if (startsWithBoolKeyword(s, 'not')) {
+    const inner = evalIfTerm(s.slice(3), env);
+    return inner === null ? null : !inner;
+  }
+  if (lower.startsWith('media(') && findMatchingParen(s, 5) === s.length - 1) {
+    return matchMedia(s.slice(6, -1).trim(), env.media);
+  }
+  if (lower.startsWith('style(') && findMatchingParen(s, 5) === s.length - 1) {
+    return evalStyleQuery(s.slice(6, -1), env.customProperties);
+  }
+  if (lower.startsWith('supports(') && findMatchingParen(s, 8) === s.length - 1) {
+    const inner = s.slice(9, -1).trim();
+    if (inner.length === 0) return false;
+    const needsParens =
+      inner.charCodeAt(0) !== $.OPEN_PAREN &&
+      !startsWithBoolKeyword(inner, 'not') &&
+      indexOfTopLevelChar(inner, 0x3a /* : */) !== -1;
+    const supportsMatcher = getSupportsMatcher();
+    return supportsMatcher !== undefined
+      ? supportsMatcher(needsParens ? `(${inner})` : inner)
+      : false;
+  }
+  return false;
+}
+
+function evalIfCondition(cond: string, env: ResolveEnv): boolean {
+  return evalBoolCondition(cond, t => evalIfTerm(t, env)) === true;
+}
+
+function ifResolver(value: string, prop?: string): Resolver | null {
+  if (value.charCodeAt(value.length - 1) !== $.CLOSE_PAREN) return null;
+  const inner = value.slice('if('.length, -1).trim();
+  if (inner.length === 0) return null;
+  const rawBranches = splitTopLevelByChar(inner, 0x3b /* ; */);
+  const branches: Array<{ cond: string; val: string }> = [];
+  for (let i = 0; i < rawBranches.length; i++) {
+    const part = rawBranches[i].trim();
+    if (part.length === 0) continue;
+    const colonIdx = indexOfTopLevelChar(part, 0x3a /* : */);
+    if (colonIdx === -1) return null;
+    const cond = part.slice(0, colonIdx).trim();
+    const val = part.slice(colonIdx + 1).trim();
+    if (cond.length === 0) return null;
+    branches.push({ cond, val });
+  }
+  if (branches.length === 0) return null;
+  return env => {
+    for (let i = 0; i < branches.length; i++) {
+      if (evalIfCondition(branches[i].cond, env)) {
+        return resolveBranchValue(branches[i].val, prop, env);
+      }
+    }
+    return null;
+  };
+}
+
+function inheritResolver(value: string, prop?: string): Resolver | null {
+  if (value.charCodeAt(value.length - 1) !== $.CLOSE_PAREN) return null;
+  const inner = value.slice('inherit('.length, -1).trim();
+  if (inner.length === 0) return null;
+  const commaIdx = topLevelCommaIdx(inner);
+  const name = (commaIdx === -1 ? inner : inner.slice(0, commaIdx)).trim();
+  const hasFallback = commaIdx !== -1;
+  const fallbackRaw = hasFallback ? inner.slice(commaIdx + 1).trim() : null;
+  if (name.length < 3 || name.charCodeAt(0) !== 0x2d || name.charCodeAt(1) !== 0x2d) {
+    return null;
+  }
+  return env => {
+    const source =
+      env.parentCustomProperties !== undefined ? env.parentCustomProperties : env.customProperties;
+    const direct = source !== null ? source.get(name) : undefined;
+    if (direct !== undefined) {
+      return resolveBranchValue(direct, prop, env);
+    }
+    if (fallbackRaw !== null && fallbackRaw.length > 0) {
+      return resolveBranchValue(fallbackRaw, prop, env);
+    }
+    return null;
+  };
+}
+
+const CSS_WIDE_KEYWORDS = new Set(['inherit', 'initial', 'revert', 'revert-layer', 'unset']);
+
+function isColorPropName(prop: string): boolean {
+  return prop === 'color' || prop.endsWith('Color');
+}
+
+const BASIC_COLOR_FN_NAMES = new Set(['rgb', 'rgba', 'hsl', 'hsla', 'hwb']);
+
+function isBasicHexColor(name: string): boolean {
+  const len = name.length;
+  return len === 3 || len === 4 || len === 6 || len === 8;
+}
+
+function isValidCandidateValue(
+  raw: string,
+  prop: string | undefined,
+  env: ResolveEnv
+): { valid: true; value: number | string } | { valid: false } {
+  let text = raw.trim();
+  if (text.length === 0) return { valid: false };
+  if (CSS_WIDE_KEYWORDS.has(text.toLowerCase())) return { valid: false };
+  if (indexOfUnquotedSubstring(text, 'var(', 0) !== -1) {
+    const sub = substituteVars(text, env.customProperties);
+    if (sub === null) return { valid: false };
+    text = sub.trim();
+    if (text.length === 0) return { valid: false };
+  }
+
+  const dyn = buildResolver(text, prop);
+  if (dyn !== null) {
+    const resolved = dyn(env);
+    if (resolved !== null) return { valid: true, value: resolved };
+    return { valid: false };
+  }
+
+  const toks = tokenize(text);
+  if (toks.length === 0) return { valid: false };
+
+  if (toks.length === 1 && toks[0].kind === TokenKind.Function) {
+    const num = resolveStaticMathFunction(toks[0]);
+    if (num !== null) {
+      if (prop !== undefined && isColorPropName(prop)) return { valid: false };
+      const range = prop === undefined ? undefined : mathRangeOf(prop);
+      return {
+        valid: true,
+        value: numericResultToRn(range === undefined ? num : clampNumericResult(num, range)),
+      };
+    }
+    const colorMath = getColorMathPack();
+    const hex = colorMath?.staticColorFunctionToHex(toks[0]) ?? null;
+    if (hex !== null) {
+      if (prop !== undefined && mathRangeOf(prop) !== undefined) return { valid: false };
+      return { valid: true, value: hex };
+    }
+    if (
+      colorMath === undefined &&
+      prop !== undefined &&
+      isColorPropName(prop) &&
+      BASIC_COLOR_FN_NAMES.has(toks[0].name)
+    ) {
+      return { valid: true, value: text };
+    }
+    return { valid: false };
+  }
+
+  if (prop !== undefined && isColorPropName(prop)) {
+    if (toks.length === 1) {
+      const colorMath = getColorMathPack();
+      if (colorMath !== undefined) {
+        if (colorMath.isStaticColorToken(toks[0])) return { valid: true, value: text };
+      } else if (
+        (toks[0].kind === TokenKind.Hash && isBasicHexColor(toks[0].name)) ||
+        (toks[0].kind === TokenKind.Ident && isSingleTokenColorArg(text))
+      ) {
+        return { valid: true, value: text };
+      }
+    }
+    return { valid: false };
+  }
+
+  const range = prop === undefined ? undefined : mathRangeOf(prop);
+  if (range !== undefined) {
+    if (toks.length === 1) {
+      const t = toks[0];
+      if (t.kind === TokenKind.Number) {
+        return { valid: true, value: clampToRange(t.value, range) };
+      }
+      if (t.kind === TokenKind.Length && (t.unit === 'px' || t.unit === '')) {
+        return { valid: true, value: clampToRange(t.value, range) };
+      }
+      if (t.kind === TokenKind.Percent) {
+        return { valid: true, value: `${t.value}%` };
+      }
+      if (
+        t.kind === TokenKind.Ident &&
+        t.name === 'auto' &&
+        prop !== 'opacity' &&
+        prop !== 'zIndex'
+      ) {
+        return { valid: true, value: 'auto' };
+      }
+    }
+    return { valid: false };
+  }
+
+  if (prop !== undefined) {
+    const kebab = prop.replace(/[A-Z]/g, m => `-${m.toLowerCase()}`);
+    const supportsMatcher = getSupportsMatcher();
+    if (supportsMatcher !== undefined && !supportsMatcher(`(${kebab}: ${text})`)) {
+      return { valid: false };
+    }
+  }
+
+  const parsed = parseLengthLiteral(text);
+  return parsed === null ? { valid: false } : { valid: true, value: parsed };
+}
+
+function firstValidResolver(value: string, prop?: string): Resolver | null {
+  if (value.charCodeAt(value.length - 1) !== $.CLOSE_PAREN) return null;
+  const inner = value.slice('first-valid('.length, -1).trim();
+  if (inner.length === 0) return null;
+  const candidates = splitTopLevelByChar(inner, 0x3b /* ; */);
+  return env => {
+    for (let i = 0; i < candidates.length; i++) {
+      const check = isValidCandidateValue(candidates[i], prop, env);
+      if (check.valid) return check.value;
+    }
+    return null;
+  };
+}
+
+interface ParsedRandomKey {
+  elementScoped: boolean;
+  fixed: number | null;
+  name: string | null;
+  propertyScoped: boolean;
+}
+
+const FIXED_KEY_RE = /^fixed\s+([+-]?(?:\d+(?:\.\d+)?|\.\d+))$/i;
+
+function parseRandomKey(raw: string): ParsedRandomKey | null {
+  const s = raw.trim();
+  if (s.length === 0) return null;
+  const fixedMatch = FIXED_KEY_RE.exec(s);
+  if (fixedMatch !== null) {
+    const n = parseFloat(fixedMatch[1]);
+    if (!Number.isFinite(n) || n < 0 || n > 1) return null;
+    return { elementScoped: false, fixed: n, name: null, propertyScoped: false };
+  }
+  const lower = s.toLowerCase();
+  if (lower === 'auto') {
+    return { elementScoped: true, fixed: null, name: null, propertyScoped: true };
+  }
+  const parts = s.split(/\s+/);
+  let name: string | null = null;
+  let elementScoped = false;
+  let propertyScoped = false;
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    const pl = p.toLowerCase();
+    if (pl === 'element-scoped' || pl === 'match-element') {
+      elementScoped = true;
+    } else if (pl === 'property-scoped' || pl === 'property-index-scoped') {
+      propertyScoped = true;
+    } else if (p.length >= 3 && p.startsWith('--') && name === null) {
+      name = p;
+    } else {
+      return null;
+    }
+  }
+  if (name === null && !elementScoped && !propertyScoped) return null;
+  return { elementScoped, fixed: null, name, propertyScoped };
+}
+
+function hashSeedToUnit(seed: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  // Unsigned 32-bit integer divided by 2^32 yields a deterministic value in [0, 1).
+  return (h >>> 0) / 4294967296;
+}
+
+function computeRandomBase(
+  key: ParsedRandomKey,
+  prop: string | undefined,
+  rawExpr: string,
+  env: ResolveEnv
+): number {
+  if (key.fixed !== null) return key.fixed;
+  let seed = key.name ?? '';
+  if (key.propertyScoped) seed += `|p:${prop ?? rawExpr}`;
+  if (key.elementScoped) seed += `|e:${env.siblingIndex ?? 1}`;
+  if (seed.length === 0) seed = rawExpr;
+  return hashSeedToUnit(seed);
+}
+
+function randomResolver(value: string, prop?: string): Resolver | null {
+  if (value.charCodeAt(value.length - 1) !== $.CLOSE_PAREN) return null;
+  const inner = value.slice('random('.length, -1).trim();
+  if (inner.length === 0) return null;
+  const rawArgs = splitTopLevelByChar(inner, $.COMMA).map(a => a.trim());
+  if (rawArgs.length < 2 || rawArgs.length > 4) return null;
+
+  let key: ParsedRandomKey;
+  let minStr: string;
+  let maxStr: string;
+  let stepStr: string | null = null;
+
+  if (rawArgs.length === 4) {
+    const parsedKey = parseRandomKey(rawArgs[0]);
+    if (parsedKey === null) return null;
+    key = parsedKey;
+    minStr = rawArgs[1];
+    maxStr = rawArgs[2];
+    stepStr = rawArgs[3];
+  } else if (rawArgs.length === 3) {
+    const maybeKey = parseRandomKey(rawArgs[0]);
+    if (maybeKey !== null) {
+      key = maybeKey;
+      minStr = rawArgs[1];
+      maxStr = rawArgs[2];
+    } else {
+      key = { elementScoped: true, fixed: null, name: null, propertyScoped: true };
+      minStr = rawArgs[0];
+      maxStr = rawArgs[1];
+      stepStr = rawArgs[2];
+    }
+  } else {
+    key = { elementScoped: true, fixed: null, name: null, propertyScoped: true };
+    minStr = rawArgs[0];
+    maxStr = rawArgs[1];
+  }
+
+  const opts = prop !== undefined ? { ...NATIVE_MATH_OPTS, prop } : NATIVE_MATH_OPTS;
+  const minEval = buildExpression(tokenize(expandBareParens(minStr)), opts);
+  const maxEval = buildExpression(tokenize(expandBareParens(maxStr)), opts);
+  const stepEval =
+    stepStr === null ? null : buildExpression(tokenize(expandBareParens(stepStr)), opts);
+  if (minEval === null || maxEval === null || (stepStr !== null && stepEval === null)) {
+    return null;
+  }
+
+  const range = prop === undefined ? undefined : mathRangeOf(prop);
+
+  return env => {
+    const minR = minEval(env);
+    const maxR = maxEval(env);
+    const stepR = stepEval === null ? null : stepEval(env);
+    if (minR === null || maxR === null || (stepEval !== null && stepR === null)) return null;
+    const operands = stepR === null ? [minR, maxR] : [minR, maxR, stepR];
+    const unit = unifyUnits(operands);
+    if (unit === null) return null;
+
+    const min = minR.value;
+    const max = maxR.value < min ? min : maxR.value;
+    const R = computeRandomBase(key, prop, value, env);
+
+    let out: number;
+    if (stepR === null) {
+      out = min + R * (max - min);
+    } else {
+      const step = stepR.value;
+      if (step <= 0 || !Number.isFinite(step)) return null;
+      const epsilon = step / 1000 || Number.MIN_VALUE;
+      let n = Math.floor((max - min) / step);
+      if (
+        Math.abs(max - (min + n * step)) > epsilon &&
+        Math.abs(max - (min + (n + 1) * step)) <= epsilon
+      ) {
+        n += 1;
+      }
+      const stepIndex = R >= 1 ? n : Math.floor(R * (n + 1));
+      const candidate = min + stepIndex * step;
+      out = stepIndex === n && Math.abs(candidate - max) <= epsilon ? max : candidate;
+    }
+
+    const result = numericToCss({ unit, value: out });
+    return range === undefined ? result : clampMathResult(result, range);
+  };
+}
+
+function randomItemResolver(value: string, prop?: string): Resolver | null {
+  if (value.charCodeAt(value.length - 1) !== $.CLOSE_PAREN) return null;
+  const inner = value.slice('random-item('.length, -1).trim();
+  if (inner.length === 0) return null;
+
+  let keyRaw: string;
+  let items: string[];
+
+  const semiParts = splitTopLevelByChar(inner, 0x3b /* ; */);
+  if (semiParts.length > 1) {
+    const commaInFirst = topLevelCommaIdx(semiParts[0]);
+    if (commaInFirst !== -1) {
+      keyRaw = semiParts[0].slice(0, commaInFirst).trim();
+      items = [
+        semiParts[0].slice(commaInFirst + 1).trim(),
+        ...semiParts.slice(1).map(s => s.trim()),
+      ];
+    } else {
+      keyRaw = semiParts[0].trim();
+      items = semiParts.slice(1).map(s => s.trim());
+    }
+  } else {
+    const commaParts = splitTopLevelByChar(inner, $.COMMA);
+    if (commaParts.length < 2) return null;
+    keyRaw = commaParts[0].trim();
+    items = commaParts.slice(1).map(s => s.trim());
+  }
+
+  const key = parseRandomKey(keyRaw);
+  if (key === null || items.length === 0) return null;
+
+  return env => {
+    const R = computeRandomBase(key, prop, value, env);
+    const idx = R >= 1 ? items.length - 1 : Math.floor(R * items.length);
+    return resolveBranchValue(items[idx], prop, env);
   };
 }
 

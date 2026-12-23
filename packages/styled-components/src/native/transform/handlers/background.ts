@@ -415,3 +415,141 @@ export function backgroundClipLonghand(tokens: Token[]): Dict<unknown> | null {
   }
   return {};
 }
+
+/** Sentinel key for `background-position-x` / `-inline` folded in compileNative. */
+export const BG_POS_X_SENTINEL = '__sc_bgPosX';
+/** Sentinel key for `background-position-y` / `-block` folded in compileNative. */
+export const BG_POS_Y_SENTINEL = '__sc_bgPosY';
+/** Sentinel key for `background-repeat-x` / `-inline` folded in compileNative. */
+export const BG_REPEAT_X_SENTINEL = '__sc_bgRepeatX';
+/** Sentinel key for `background-repeat-y` / `-block` folded in compileNative. */
+export const BG_REPEAT_Y_SENTINEL = '__sc_bgRepeatY';
+
+const POS_X_KEYWORDS: Record<string, string> = {
+  left: 'left',
+  right: 'right',
+  'x-end': 'right',
+  'x-start': 'left',
+};
+
+const POS_Y_KEYWORDS: Record<string, string> = {
+  bottom: 'bottom',
+  top: 'top',
+  'y-end': 'bottom',
+  'y-start': 'top',
+};
+
+const POS_INLINE_KEYWORDS: Record<string, string> = {
+  end: 'right',
+  start: 'left',
+};
+
+const POS_BLOCK_KEYWORDS: Record<string, string> = {
+  end: 'bottom',
+  start: 'top',
+};
+
+function isBgPosLengthOrPercent(t: Token): boolean {
+  if (t.kind === TokenKind.Length || t.kind === TokenKind.Percent) return true;
+  if (t.kind === TokenKind.Number && t.value === 0) return true;
+  if (t.kind === TokenKind.Function) {
+    return t.name === 'calc' || t.name === 'min' || t.name === 'max' || t.name === 'clamp';
+  }
+  return false;
+}
+
+function parseBgPosAxis(
+  tokens: Token[],
+  edgeMap: Record<string, string>,
+  sentinelKey: string
+): Dict<unknown> | null {
+  const raw = rawBackgroundLonghand(tokens);
+  if (raw === null) return null;
+  const parts = splitTopLevelCommas(raw, true);
+  if (parts.length === 0) return null;
+  const layers: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const layerTokens = tokenize(parts[i]);
+    if (layerTokens.length === 1) {
+      const t = layerTokens[0];
+      if (t.kind === TokenKind.Ident && t.name === 'center') {
+        layers.push('center');
+        continue;
+      }
+      if (t.kind === TokenKind.Ident && edgeMap[t.name] !== undefined) {
+        layers.push(edgeMap[t.name]);
+        continue;
+      }
+      if (isBgPosLengthOrPercent(t)) {
+        layers.push(t.raw);
+        continue;
+      }
+      return null;
+    }
+    if (layerTokens.length === 2) {
+      const first = layerTokens[0];
+      const second = layerTokens[1];
+      if (
+        first.kind === TokenKind.Ident &&
+        edgeMap[first.name] !== undefined &&
+        isBgPosLengthOrPercent(second)
+      ) {
+        layers.push(edgeMap[first.name] + ' ' + second.raw);
+        continue;
+      }
+      return null;
+    }
+    return null;
+  }
+  return { [sentinelKey]: layers };
+}
+
+/** Longhand `background-position-x` handler emitting a sentinel folded in compileNative. */
+export function backgroundPositionXLonghand(tokens: Token[]): Dict<unknown> | null {
+  return parseBgPosAxis(tokens, POS_X_KEYWORDS, BG_POS_X_SENTINEL);
+}
+
+/** Longhand `background-position-y` handler emitting a sentinel folded in compileNative. */
+export function backgroundPositionYLonghand(tokens: Token[]): Dict<unknown> | null {
+  return parseBgPosAxis(tokens, POS_Y_KEYWORDS, BG_POS_Y_SENTINEL);
+}
+
+/** Longhand `background-position-inline` handler emitting a sentinel folded in compileNative. */
+export function backgroundPositionInlineLonghand(tokens: Token[]): Dict<unknown> | null {
+  return parseBgPosAxis(tokens, POS_INLINE_KEYWORDS, BG_POS_X_SENTINEL);
+}
+
+/** Longhand `background-position-block` handler emitting a sentinel folded in compileNative. */
+export function backgroundPositionBlockLonghand(tokens: Token[]): Dict<unknown> | null {
+  return parseBgPosAxis(tokens, POS_BLOCK_KEYWORDS, BG_POS_Y_SENTINEL);
+}
+
+function parseBgRepeatAxis(tokens: Token[], sentinelKey: string): Dict<unknown> | null {
+  if (!everyIdentInSet(tokens, TWO_VALUE_REPEAT_KEYWORDS)) return null;
+  const layers: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t.kind === TokenKind.Ident) layers.push(t.name);
+  }
+  return layers.length > 0 ? { [sentinelKey]: layers } : null;
+}
+
+/** Longhand `background-repeat-x` handler emitting a sentinel folded in compileNative. */
+export function backgroundRepeatXLonghand(tokens: Token[]): Dict<unknown> | null {
+  return parseBgRepeatAxis(tokens, BG_REPEAT_X_SENTINEL);
+}
+
+/** Longhand `background-repeat-y` handler emitting a sentinel folded in compileNative. */
+export function backgroundRepeatYLonghand(tokens: Token[]): Dict<unknown> | null {
+  return parseBgRepeatAxis(tokens, BG_REPEAT_Y_SENTINEL);
+}
+
+/** Longhand `background-repeat-inline` handler emitting a sentinel folded in compileNative. */
+export function backgroundRepeatInlineLonghand(tokens: Token[]): Dict<unknown> | null {
+  return parseBgRepeatAxis(tokens, BG_REPEAT_X_SENTINEL);
+}
+
+/** Longhand `background-repeat-block` handler emitting a sentinel folded in compileNative. */
+export function backgroundRepeatBlockLonghand(tokens: Token[]): Dict<unknown> | null {
+  return parseBgRepeatAxis(tokens, BG_REPEAT_Y_SENTINEL);
+}

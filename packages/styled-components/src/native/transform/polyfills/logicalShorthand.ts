@@ -1,8 +1,14 @@
 import { Dict } from '../../../types';
 import { register } from '../shorthands';
 import { consumeDimensionLike, tokenToValue, withoutSlashes } from '../shorthandHelpers';
-import { Token } from '../tokens';
+import { Token, TokenKind } from '../tokens';
 import { TokenStream } from '../tokenStream';
+import {
+  clampNumericResult,
+  mathRangeOf,
+  numericResultToRn,
+  resolveStaticMathFunction,
+} from './mathFns';
 
 function twoValue(tokens: Token[], startKey: string, endKey: string): Dict<unknown> | null {
   const stream = new TokenStream(withoutSlashes(tokens));
@@ -66,6 +72,42 @@ function insetShorthand(tokens: Token[]): Dict<unknown> | null {
   return { top, right, bottom, left };
 }
 
+function logicalSize(tokens: Token[], rnKey: string, allowNone: boolean): Dict<unknown> | null {
+  const stream = new TokenStream(withoutSlashes(tokens));
+  const first = stream.peek();
+  if (!first) return null;
+  if (allowNone && first.kind === TokenKind.Ident && first.name === 'none') {
+    stream.consume();
+    return stream.eof() ? { [rnKey]: 'none' } : null;
+  }
+  const dim = consumeDimensionLike(stream);
+  if (dim === null || !stream.eof()) return null;
+  if (dim.kind === TokenKind.Function) {
+    const numeric = resolveStaticMathFunction(dim);
+    if (
+      numeric !== null &&
+      (numeric.unit === '' || numeric.unit === 'px' || numeric.unit === '%')
+    ) {
+      const range = mathRangeOf(rnKey);
+      return {
+        [rnKey]: numericResultToRn(
+          range === undefined ? numeric : clampNumericResult(numeric, range)
+        ),
+      };
+    }
+    return { [rnKey]: dim.raw };
+  }
+  if (
+    (dim.kind === TokenKind.Length ||
+      dim.kind === TokenKind.Number ||
+      dim.kind === TokenKind.Percent) &&
+    dim.value < 0
+  ) {
+    return null;
+  }
+  return { [rnKey]: tokenToValue(dim) };
+}
+
 register('marginInline', marginInlineShorthand);
 register('marginBlock', marginBlockShorthand);
 register('paddingInline', paddingInlineShorthand);
@@ -73,3 +115,9 @@ register('paddingBlock', paddingBlockShorthand);
 register('insetInline', insetInlineShorthand);
 register('insetBlock', insetBlockShorthand);
 register('inset', insetShorthand);
+register('inlineSize', tokens => logicalSize(tokens, 'width', false));
+register('blockSize', tokens => logicalSize(tokens, 'height', false));
+register('minInlineSize', tokens => logicalSize(tokens, 'minWidth', false));
+register('maxInlineSize', tokens => logicalSize(tokens, 'maxWidth', true));
+register('minBlockSize', tokens => logicalSize(tokens, 'minHeight', false));
+register('maxBlockSize', tokens => logicalSize(tokens, 'maxHeight', true));

@@ -12,6 +12,13 @@ import { TokenStream } from '../tokenStream';
  * cascade-last-wins; not merged here.
  */
 
+/** Sentinel key for standalone `translate` folded in compileNative. */
+export const TRANSLATE_SENTINEL_KEY = '__sc_translate';
+/** Sentinel key for standalone `rotate` folded in compileNative. */
+export const ROTATE_SENTINEL_KEY = '__sc_rotate';
+/** Sentinel key for standalone `scale` folded in compileNative. */
+export const SCALE_SENTINEL_KEY = '__sc_scale';
+
 function dimToCss(t: Token): string {
   const v = tokenToValue(t);
   if (typeof v === 'number') return v === 0 ? '0' : v + 'px';
@@ -31,20 +38,27 @@ function warn3DDrop(code: string, prop: string): void {
 
 function translateShorthand(tokens: Token[]): Dict<unknown> | null {
   const stream = new TokenStream(withoutSlashes(tokens));
+  const first = stream.peek();
+  if (!first) return null;
+  if (first.kind === TokenKind.Ident && first.name === 'none') {
+    stream.consume();
+    return stream.eof() ? { [TRANSLATE_SENTINEL_KEY]: 'none' } : null;
+  }
   const x = consumeDimensionLike(stream);
   if (x === null) return null;
-  if (stream.eof()) return { transform: 'translateX(' + dimToCss(x) + ')' };
+  if (stream.eof()) return { [TRANSLATE_SENTINEL_KEY]: 'translateX(' + dimToCss(x) + ')' };
 
   const y = consumeDimensionLike(stream);
   if (y === null) return null;
-  if (stream.eof()) return { transform: 'translate(' + dimToCss(x) + ', ' + dimToCss(y) + ')' };
+  if (stream.eof()) {
+    return { [TRANSLATE_SENTINEL_KEY]: 'translate(' + dimToCss(x) + ', ' + dimToCss(y) + ')' };
+  }
 
   const z = consumeDimensionLike(stream);
   if (z === null || !stream.eof()) return null;
-  // RN's processTransform supports the 3-arg `translate(x, y, z)` form
-  // (parses to `{ translate: [x, y, z] }`), so Z survives.
   return {
-    transform: 'translate(' + dimToCss(x) + ', ' + dimToCss(y) + ', ' + dimToCss(z) + ')',
+    [TRANSLATE_SENTINEL_KEY]:
+      'translate(' + dimToCss(x) + ', ' + dimToCss(y) + ', ' + dimToCss(z) + ')',
   };
 }
 
@@ -54,18 +68,22 @@ function rotateShorthand(tokens: Token[]): Dict<unknown> | null {
   const stream = new TokenStream(withoutSlashes(tokens));
   const first = stream.peek();
   if (!first) return null;
+  if (first.kind === TokenKind.Ident && first.name === 'none') {
+    stream.consume();
+    return stream.eof() ? { [ROTATE_SENTINEL_KEY]: 'none' } : null;
+  }
 
   if (first.kind === TokenKind.Ident && ROTATE_AXIS.has(first.name)) {
     const axis = first.name;
     stream.consume();
     const angle = stream.consume();
     if (!angle || angle.kind !== TokenKind.Angle || !stream.eof()) return null;
-    return { transform: 'rotate' + axis.toUpperCase() + '(' + angle.raw + ')' };
+    return { [ROTATE_SENTINEL_KEY]: 'rotate' + axis.toUpperCase() + '(' + angle.raw + ')' };
   }
 
   const angle = stream.consume();
   if (!angle || angle.kind !== TokenKind.Angle || !stream.eof()) return null;
-  return { transform: 'rotate(' + angle.raw + ')' };
+  return { [ROTATE_SENTINEL_KEY]: 'rotate(' + angle.raw + ')' };
 }
 
 function consumeNumericFactor(stream: TokenStream): number | null {
@@ -78,22 +96,24 @@ function consumeNumericFactor(stream: TokenStream): number | null {
 
 function scaleShorthand(tokens: Token[]): Dict<unknown> | null {
   const stream = new TokenStream(withoutSlashes(tokens));
+  const first = stream.peek();
+  if (!first) return null;
+  if (first.kind === TokenKind.Ident && first.name === 'none') {
+    stream.consume();
+    return stream.eof() ? { [SCALE_SENTINEL_KEY]: 'none' } : null;
+  }
   const xv = consumeNumericFactor(stream);
   if (xv === null) return null;
-  if (stream.eof()) return { transform: 'scale(' + xv + ')' };
+  if (stream.eof()) return { [SCALE_SENTINEL_KEY]: 'scale(' + xv + ')' };
 
   const yv = consumeNumericFactor(stream);
   if (yv === null) return null;
-  // RN's processTransform string parser routes `scale(x, y)` through its
-  // default case where the comma-string fails the typeof === 'number'
-  // invariant. Emit scaleX + scaleY individually so RN's array form
-  // accepts the values.
-  if (stream.eof()) return { transform: 'scaleX(' + xv + ') scaleY(' + yv + ')' };
+  if (stream.eof()) return { [SCALE_SENTINEL_KEY]: 'scaleX(' + xv + ') scaleY(' + yv + ')' };
 
   const zv = consumeNumericFactor(stream);
   if (zv === null || !stream.eof()) return null;
   warn3DDrop('native-scale-3d', 'scale');
-  return { transform: 'scaleX(' + xv + ') scaleY(' + yv + ')' };
+  return { [SCALE_SENTINEL_KEY]: 'scaleX(' + xv + ') scaleY(' + yv + ')' };
 }
 
 register('translate', translateShorthand);

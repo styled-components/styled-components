@@ -1,8 +1,10 @@
 import { Dict } from '../../types';
+import { getColorMathPack } from '../features/registry';
 import { getSystemColorPlatformColor, isCssSystemColorKeyword } from './polyfills/systemColors';
 import { Token, TokenKind } from './tokens';
 import { tokenize } from './tokenize';
 import { TokenStream } from './tokenStream';
+import { ABSOLUTE_LENGTH_PX_PER_UNIT } from './units';
 
 /**
  * Strip a {@link TokenKind.Slash} interlopers from a token array so
@@ -52,7 +54,7 @@ export function consumeColor(stream: TokenStream): Token | null {
   }
   if (t.kind === TokenKind.Function) {
     const name = t.name || '';
-    // rgb / rgba / hsl / hsla / hwb / lab / lch / oklab / oklch / color / color-mix
+    // rgb / rgba / hsl / hsla / hwb / lab / lch / oklab / oklch / color / color-mix / contrast-color
     if (
       name === 'rgb' ||
       name === 'rgba' ||
@@ -65,6 +67,7 @@ export function consumeColor(stream: TokenStream): Token | null {
       name === 'oklch' ||
       name === 'color' ||
       name === 'color-mix' ||
+      name === 'contrast-color' ||
       name === 'light-dark'
     ) {
       stream.consume();
@@ -101,8 +104,22 @@ export function isSingleTokenColorArg(arg: string): boolean {
   return stream.eof();
 }
 
+const MODERN_COLOR_FN_NAMES = new Set([
+  'oklch',
+  'oklab',
+  'lch',
+  'lab',
+  'color',
+  'color-mix',
+  'contrast-color',
+]);
+
 /** Map a color token's authored substring to an RN color value. */
 export function colorTokenToRnStyleValue(t: Token): unknown {
+  if (t.kind === TokenKind.Function && MODERN_COLOR_FN_NAMES.has(t.name)) {
+    const folded = getColorMathPack()?.staticColorFunctionToHex(t);
+    if (folded !== null && folded !== undefined) return folded;
+  }
   return cssColorRawToRnStyleValue(t.raw);
 }
 
@@ -121,6 +138,8 @@ export function tokenToValue(t: Token): number | string {
   if (t.kind === TokenKind.Length) {
     if (t.unit === 'px' || t.unit === '') return t.value;
     if (t.value === 0) return 0;
+    const absRatio = ABSOLUTE_LENGTH_PX_PER_UNIT[t.unit];
+    if (absRatio !== undefined) return t.value * absRatio;
     return t.raw;
   }
   if (t.kind === TokenKind.Number) return t.value;
