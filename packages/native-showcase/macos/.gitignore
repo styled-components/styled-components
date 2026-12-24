@@ -1,3 +1,4 @@
 # CocoaPods
 Pods/
 build/
+.xcode.env.local
