@@ -4230,68 +4230,68 @@ describe('system color spec compliance (CSS Color Module Level 4 §6.2)', () => 
 
       // CSS Color 4, 6.2: "To maintain legibility, the <system-color>
       // keywords also respond to the element color scheme." Windows maps
-      // every keyword to WinUI brush resources that switch across light,
-      // dark, and contrast themes, with UIColorType fallbacks.
-      it('maps CSS system colors to WinUI theme tokens with UIColorType fallbacks', () => {
+      // every keyword to UIColorType / UIElementType tokens resolved by
+      // both RNW Theme.cpp and PlatformColorUtils.cpp.
+      it('maps CSS system colors to RNW UIColorType and UIElementType tokens', () => {
         expect(transformDecl('background-color', 'AccentColor').backgroundColor).toEqual({
-          semantic: ['AccentFillColorDefault', 'Accent'],
+          semantic: ['Accent'],
         });
         expect(transformDecl('color', 'AccentColorText').color).toEqual({
-          semantic: ['TextOnAccentFillColorPrimary'],
+          semantic: ['TextContrastWithHigh', 'HighlightText'],
         });
         expect(transformDecl('color', 'ActiveText').color).toEqual({
-          semantic: ['HyperlinkButtonForegroundPointerOver', 'AccentDark1', 'Hotlight'],
+          semantic: ['AccentDark1', 'Hotlight'],
         });
         expect(transformDecl('border-color', 'ButtonBorder').borderColor).toEqual({
-          semantic: ['ControlStrongStrokeColorDefault', 'ButtonBorderBrush'],
+          semantic: ['NonTextMedium', 'Foreground'],
         });
         expect(transformDecl('background-color', 'ButtonFace').backgroundColor).toEqual({
-          semantic: ['ButtonBackground', 'ButtonFace'],
+          semantic: ['Background', 'ButtonFace'],
         });
         expect(transformDecl('color', 'ButtonText').color).toEqual({
-          semantic: ['ButtonForeground', 'ButtonText'],
+          semantic: ['Foreground', 'ButtonText'],
         });
         expect(transformDecl('background-color', 'Canvas').backgroundColor).toEqual({
-          semantic: ['SolidBackgroundFillColorBase', 'Background'],
+          semantic: ['Background', 'Window'],
         });
         expect(transformDecl('color', 'CanvasText').color).toEqual({
-          semantic: ['TextFillColorPrimary', 'Foreground'],
+          semantic: ['Foreground', 'WindowText'],
         });
         expect(transformDecl('background-color', 'Field').backgroundColor).toEqual({
-          semantic: ['ControlFillColorDefault', 'Background'],
+          semantic: ['Background', 'PageBackground'],
         });
         expect(transformDecl('color', 'FieldText').color).toEqual({
-          semantic: ['TextFillColorPrimary', 'Foreground'],
+          semantic: ['Foreground', 'WindowText'],
         });
         expect(transformDecl('color', 'GrayText').color).toEqual({
-          semantic: ['TextFillColorDisabled', 'GrayText'],
+          semantic: ['GrayText', 'TextMedium'],
         });
         expect(transformDecl('background-color', 'Highlight').backgroundColor).toEqual({
           semantic: ['Highlight', 'Accent'],
         });
         expect(transformDecl('color', 'HighlightText').color).toEqual({
-          semantic: ['HighlightText', 'TextOnAccentFillColorPrimary'],
+          semantic: ['HighlightText', 'TextContrastWithHigh'],
         });
         expect(transformDecl('color', 'LinkText').color).toEqual({
-          semantic: ['HyperlinkButtonForeground', 'Hotlight', 'Accent'],
+          semantic: ['Hotlight', 'Accent'],
         });
         expect(transformDecl('background-color', 'Mark').backgroundColor).toEqual({
           semantic: ['AccentLight2', 'Highlight'],
         });
         expect(transformDecl('color', 'MarkText').color).toEqual({
-          semantic: ['TextOnAccentFillColorPrimary', 'HighlightText'],
+          semantic: ['TextHigh', 'Foreground'],
         });
         expect(transformDecl('background-color', 'SelectedItem').backgroundColor).toEqual({
           semantic: ['Highlight', 'Accent'],
         });
         expect(transformDecl('color', 'SelectedItemText').color).toEqual({
-          semantic: ['HighlightText', 'TextOnAccentFillColorPrimary'],
+          semantic: ['HighlightText', 'TextContrastWithHigh'],
         });
         expect(transformDecl('color', 'VisitedText').color).toEqual({
           semantic: ['AccentDark2', 'Hotlight'],
         });
         expect(transformDecl('background-color', 'Window').backgroundColor).toEqual({
-          semantic: ['SolidBackgroundFillColorBase', 'Background'],
+          semantic: ['Background', 'Window'],
         });
       });
     });

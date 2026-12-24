@@ -109,10 +109,10 @@ function transformWithPlaceholders(prop: string, rawValue: string): Dict<unknown
 function transformValue(prop: string, rawValue: string): Dict<unknown> {
   const camel = camelize(prop);
 
-  if (__DEV__) {
-    if (camel === 'textDecorationColor' && rawValue.indexOf('var(') === -1) {
+  if (__DEV__ && asCssWideKeyword(rawValue) === null && rawValue.indexOf('var(') === -1) {
+    if (camel === 'textDecorationColor') {
       warnIfUnsupportedTextDecorationColor(rawValue);
-    } else if (camel === 'textDecorationStyle' && rawValue.indexOf('var(') === -1) {
+    } else if (camel === 'textDecorationStyle') {
       warnIfUnsupportedTextDecorationStyle(rawValue);
     }
   }
