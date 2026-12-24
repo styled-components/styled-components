@@ -1,0 +1,13 @@
+{
+  "name": "NativeShowcase",
+  "displayName": "styled-components Native Showcase",
+  "gtk": {
+    "applicationId": "dev.styledcomponents.NativeShowcase",
+    "window": {
+      "width": 1024,
+      "height": 768
+    },
+    "schemes": ["native-showcase"],
+    "flatpak": false
+  }
+}

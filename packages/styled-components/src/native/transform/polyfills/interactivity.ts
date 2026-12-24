@@ -38,10 +38,13 @@ function interactivityHandler(tokens: Token[]): Dict<unknown> | null {
   // inert: lift six top-level props via SPECIAL_CASE_PROPS.
   if (__DEV__) {
     const platform = getReactNativePlatformOS();
-    if (platform === 'android') {
+    if (platform === 'android' || platform === 'gtk') {
+      const label = platform === 'gtk' ? 'Linux (GTK)' : 'Android';
       warnOnce(
-        'native-interactivity-inert-focusable-leak',
-        '`interactivity: inert` cannot stop focus on every descendant on Android. A focusable child inside the inert subtree may still receive D-pad or keyboard focus; touch and screen-reader blocking still apply to the subtree. Keep focusable children out of the inert subtree.',
+        platform === 'gtk'
+          ? 'native-interactivity-inert-focusable-leak-gtk'
+          : 'native-interactivity-inert-focusable-leak',
+        `\`interactivity: inert\` cannot stop focus on every descendant on ${label}. A focusable child inside the inert subtree may still receive D-pad or keyboard focus; touch and screen-reader blocking still apply to the subtree. Keep focusable children out of the inert subtree.`,
         'inert'
       );
     }

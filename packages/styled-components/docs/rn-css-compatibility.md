@@ -4,7 +4,7 @@ This is a living index of modern CSS capabilities and their current state on the
 
 The goal is transparency: if you rely on something in this document, you can see whether it runs today, how we handle it under the hood, and what would need to change upstream to move a "not supported" row into the "polyfilled" or "native" column.
 
-The tables describe iOS and Android. On the web (react-native-web) the browser renders your CSS, so support follows the browser; [On the web](#on-the-web-react-native-web) lists the few mappings styled-components adds there. For desktop platforms, see [On macOS](#on-macos-react-native-macos) and [On Windows](#on-windows-react-native-windows) for current upstream gaps.
+The tables describe iOS and Android. On the web (react-native-web) the browser renders your CSS, so support follows the browser; [On the web](#on-the-web-react-native-web) lists the few mappings styled-components adds there. For desktop platforms, see [On Linux](#on-linux-react-native-gtk), [On macOS](#on-macos-react-native-macos), and [On Windows](#on-windows-react-native-windows) for current upstream gaps.
 
 If a feature you need isn't listed, or the workaround section needs updating, open a comment or pull request to extend this file.
 
@@ -270,6 +270,27 @@ The table below tracks the current upstream `react-native-macos` 0.83.2 gaps and
 | `text-wrap: balance` / `pretty` | Ignored on macOS with a development warning (line-breaking strategies are Android-only in React Native). `text-wrap: nowrap` still clips to one line. | Android-only in RN |
 | `vertical-align` on `Text` / `TextInput` | Ignored on macOS with a development warning (vertical text alignment is Android-only in React Native). | Android-only in RN |
 | `hyphens: auto` | Ignored on macOS with a development warning (automatic hyphenation is Android-only in React Native; soft hyphens `U+00AD` still break). | Android-only in RN |
+
+## On Linux (react-native-gtk)
+
+`styled-components/native` runs on `@react-native-gtk/gtk` 0.89+ (GTK 4.24+, libadwaita 1.10+, Fabric + Hermes) with the same native CSS engine used on iOS and Android. Gradients (`linear-gradient()`, `radial-gradient()`, layered backgrounds), all 10 `filter` functions (`blur()`, `brightness()`, `contrast()`, `drop-shadow()`, `grayscale()`, `hue-rotate()`, `invert()`, `opacity()`, `saturate()`, `sepia()`), full `box-shadow` (`inset`, `spread`, and multi-shadow lists), `transform` including `skew`, CSS border triangles, `display: grid`, `object-fit`, `box-sizing`, `accent-color` on `<Switch>`, `text-decoration-color` and `solid` / `double` underlines, `font-variant-numeric: tabular-nums`, `line-clamp`, `TextInput` element states, scroll-driven timelines, Fontconfig/Pango generic font families, desktop fine-pointer/hover media queries, and all 19 CSS system colors mapped to libadwaita theme tokens all work.
+
+For emerging `Platform.OS === 'linux'` out-of-tree platforms, `styled-components/native` also enables desktop fine-pointer/hover defaults (`hover: hover`, `pointer: fine`), Fontconfig/Pango generic font-family resolution, and the Apple-only `corner-shape: squircle` development warning.
+
+The table below tracks the current upstream `@react-native-gtk/gtk` 0.89.0-alpha.3 gaps observed on GTK 4.24 / libadwaita 1.10:
+
+| Feature | Behavior on Linux (`@react-native-gtk/gtk` 0.89.0-alpha.3) | Upstream status |
+| --- | --- | --- |
+| `mix-blend-mode` / `background-blend-mode` | Not drawn; blended elements render opaque without compositing against the backdrop. | Known limitation in [react-native-gtk status](https://react-native-gtk.dev/getting-started/status/) |
+| `caret-color` on `<TextInput>` | Focused `<TextInput>` renders the default theme caret rather than the authored color. | Upstream GTK host gap |
+| `text-decoration-style: dotted` / `dashed` | Pango renders `solid` and `double` underlines; `dotted` and `dashed` degrade to solid with a development warning. | Upstream Pango mapping gap |
+| `corner-shape: squircle` | Renders as an ordinary circular corner on Linux with a development warning. `round` and `square` render normally. | Apple-only curve in RN |
+| `interactivity: inert` keyboard focus | Touch and screen-reader blocking apply to the subtree, but focusable descendants can still receive Tab focus; emits a development warning. | Upstream GTK focus traversal |
+| `vertical-align` on `Text` / `TextInput` | Ignored on GTK with a development warning (vertical text alignment is Android-only in React Native). | Android-only in RN |
+| `text-wrap: balance` / `pretty` | Ignored on GTK with a development warning (line-breaking strategies are Android-only in React Native). `text-wrap: nowrap` still clips to one line. | Android-only in RN |
+| `hyphens: auto` | Ignored on GTK with a development warning (automatic hyphenation controls are Android-only in React Native; Pango still breaks overflowing words at wrap boundaries and honors soft hyphens `U+00AD`). | Android-only in RN |
+| `ScrollView` snapping & momentum events | `scroll-snap-type` snapping and drag/momentum events are not implemented yet in `@react-native-gtk/gtk`. | Tracked in [react-native-gtk status](https://react-native-gtk.dev/getting-started/status/) |
+| Deprecated RN `<Button>` | Mounting React Native's deprecated `<Button>` throws on `@react-native-gtk/gtk`. Use `styled.Pressable` or `@react-native-gtk/widgets` `Button`. | Intentional upstream exclusion |
 
 ## Not yet supported (compatibility tracker)
 

@@ -3,7 +3,7 @@ This file is the repo's only agent instructions file; there is no CLAUDE.md. It 
 ## CSS surface
 
 - Support only standards-compliant CSS in authored styles; never invent non-CSS kebab-case aliases for React Native-only props (platform-specific RN keys belong in `style={{}}` or upstream RN).
-- Aim for 100% CSS spec parity across web, iOS, Android, macOS, and Windows: polyfill every CSS feature faithfully achievable on the RN substrate (and add rn-web bridge transforms where it diverges); track genuinely blocked features in `packages/styled-components/docs/rn-css-compatibility.md`.
+- Aim for 100% CSS spec parity across web, iOS, Android, macOS, Windows, and Linux: polyfill every CSS feature faithfully achievable on the RN substrate (and add rn-web bridge transforms where it diverges); track genuinely blocked features in `packages/styled-components/docs/rn-css-compatibility.md`.
 
 ## Basics
 
