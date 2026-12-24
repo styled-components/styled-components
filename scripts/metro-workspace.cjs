@@ -32,7 +32,14 @@ function storeWatchFolders(projectRoot) {
  * react-native and its dependency react-native/virtualized-lists import each
  * other, and the store can hold more than one link set for that pair.
  */
-const SINGLETONS = new Set(['react', 'react-dom', 'react-native', 'react-native-web']);
+const SINGLETONS = new Set([
+  '@babel/runtime',
+  'react',
+  'react-dom',
+  'react-native',
+  'react-native-web',
+  'react-native-windows',
+]);
 
 /**
  * Wraps a Metro `resolveRequest` so each singleton resolves from the app for

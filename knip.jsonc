@@ -35,11 +35,13 @@
       "ignoreDependencies": ["@babel/runtime"]
     },
     "packages/native-showcase": {
-      // Expo config plugins are referenced from app.json.
-      "entry": ["plugins/**/*.js"],
+      // Expo config plugins are referenced from app.json; Windows entry & shims are resolved by metro.config.js.
+      "entry": ["plugins/**/*.js", "index.windows.js", "src/windows/shims/**/*.{ts,tsx}"],
       "ignoreDependencies": [
         // Babel engine, resolved by Metro/expo tooling rather than imported.
         "@babel/core",
+        // Resolved from react-native-windows's store slot by metro.config.js.
+        "@react-native/assets-registry",
         // Not referenced anywhere in the app; knip infers it from expo config.
         "expo-updates"
       ]
