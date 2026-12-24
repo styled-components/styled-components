@@ -100,8 +100,8 @@ const LAZY_SHORTHANDS: ReadonlyArray<readonly [string, () => void]> = [
 ];
 
 for (let i = 0; i < LAZY_SHORTHANDS.length; i++) {
-  const [prop, loader] = LAZY_SHORTHANDS[i];
-  registerLazy(prop, loader);
+  const entry = LAZY_SHORTHANDS[i];
+  registerLazy(entry[0], entry[1]);
 }
 
 /**

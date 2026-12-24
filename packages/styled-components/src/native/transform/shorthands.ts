@@ -12,6 +12,12 @@ import { Token } from './tokens';
  */
 export type ShorthandHandler = (tokens: Token[], rawValue: string) => Dict<unknown> | null;
 
+/**
+ * Sentinel key emitted by `corner-shape` for square corners so `compileNative`
+ * can zero matching border radii without eagerly importing `cornerShape.ts`.
+ */
+export const CORNER_SQUARE_SENTINEL_KEY = '__sc_cornerSquare';
+
 interface ShorthandRegistryState {
   lazyLoaders: Record<string, () => void>;
   registry: Record<string, ShorthandHandler>;

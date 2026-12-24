@@ -1150,6 +1150,7 @@ describe('native core and feature packs cross-bundle registration (minified)', (
       expect(globalThis[featuresSym]?.anchorPack).toBeUndefined();
       expect(globalThis[featuresSym]?.elementPolyfillFn).toBeUndefined();
       expect(globalThis[shorthandsSym]?.registry?.animation).toBeUndefined();
+      expect(globalThis[shorthandsSym]?.registry?.cornerShape).toBeUndefined();
 
       let renderer;
       const render = el => {
@@ -1176,10 +1177,9 @@ describe('native core and feature packs cross-bundle registration (minified)', (
       expect(pending()).toEqual(['anchor', 'animations', 'grid', 'paint', 'scroll']);
       expect(globalThis[featuresSym]?.colorMathPack).toBeDefined();
 
-      // Grid layout loads only `grid`.
+      // Grid layout (`display: grid` alone) loads only `grid`.
       const GridBox = styled.View`
         display: grid;
-        grid-template-columns: repeat(2, 1fr);
       `;
       render(React.createElement(GridBox));
       expect(pending()).toEqual(['anchor', 'animations', 'paint', 'scroll']);

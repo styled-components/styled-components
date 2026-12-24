@@ -16,6 +16,7 @@ import {
   type Tri,
 } from '../../boolCondition';
 import { getAnchorPack, getColorMathPack, getSupportsMatcher } from '../../features/registry';
+import { hasRelativeFromPrefix } from './relativeColorPrefix';
 import { isSingleTokenColorArg } from '../shorthandHelpers';
 import { INHERIT_SENTINEL_PREFIX } from './cssWideKeywords';
 import {
@@ -254,24 +255,18 @@ export function buildResolver(value: unknown, prop?: string): Resolver | null {
     if (lower.startsWith('round(') || lower.startsWith('rem(')) return resolveMathFn(value, prop);
     if (lower.startsWith('random-item(')) return randomItemResolver(value, prop);
     if (lower.startsWith('random(')) return randomResolver(value, prop);
-    if (lower.startsWith('rgb(') && hasRelativeFromPrefixInline(value, 3))
-      return colorFnResolver(value);
-    if (lower.startsWith('rgba(') && hasRelativeFromPrefixInline(value, 4))
-      return colorFnResolver(value);
+    if (lower.startsWith('rgb(') && hasRelativeFromPrefix(value, 3)) return colorFnResolver(value);
+    if (lower.startsWith('rgba(') && hasRelativeFromPrefix(value, 4)) return colorFnResolver(value);
   }
 
   // Relative from-forms of hsl()/hsla()/hwb() route to colorFnResolver
   // for the same reason; absolute forms stay un-resolved for RN.
   if (lc0 === 0x68 /* h */) {
     if (lower.startsWith('hypot(')) return resolveMathFn(value, prop);
-    if (
-      (lower.startsWith('hsl(') || lower.startsWith('hwb(')) &&
-      hasRelativeFromPrefixInline(value, 3)
-    ) {
+    if ((lower.startsWith('hsl(') || lower.startsWith('hwb(')) && hasRelativeFromPrefix(value, 3)) {
       return colorFnResolver(value);
     }
-    if (lower.startsWith('hsla(') && hasRelativeFromPrefixInline(value, 4))
-      return colorFnResolver(value);
+    if (lower.startsWith('hsla(') && hasRelativeFromPrefix(value, 4)) return colorFnResolver(value);
   }
 
   // Tree-counting functions take no arguments; exact match only so a
@@ -3106,23 +3101,4 @@ export function indexOfUnquotedSubstring(value: string, needle: string, from: nu
     i++;
   }
   return -1;
-}
-
-function hasRelativeFromPrefixInline(value: string, openParenIdx: number): boolean {
-  let i = openParenIdx + 1;
-  const n = value.length;
-  while (i < n) {
-    const c = value.charCodeAt(i);
-    if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d || c === 0x0c) i++;
-    else break;
-  }
-  if (i + 4 >= n) return false;
-  const f = value.charCodeAt(i);
-  const r = value.charCodeAt(i + 1);
-  const o = value.charCodeAt(i + 2);
-  const m = value.charCodeAt(i + 3);
-  if ((f !== 0x66 && f !== 0x46) || (r !== 0x72 && r !== 0x52)) return false;
-  if ((o !== 0x6f && o !== 0x4f) || (m !== 0x6d && m !== 0x4d)) return false;
-  const after = value.charCodeAt(i + 4);
-  return after === 0x20 || after === 0x09 || after === 0x0a || after === 0x0d || after === 0x0c;
 }

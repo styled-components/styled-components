@@ -198,6 +198,20 @@ describe('Workstream H: self-registering feature packs', () => {
     expect(getAnimationAdapter()).toBe(adapter);
   });
 
+  it('animations pack preserves an already-registered custom or reanimated adapter', () => {
+    const customAdapter = {
+      id: 'reanimated',
+      useAnimatedStyle: (input: { resolved: unknown; target: unknown }) => ({
+        elementType: input.target,
+        style: input.resolved,
+      }),
+    };
+    setAnimationAdapter(customAdapter as never);
+
+    registerAnimations();
+    expect(getAnimationAdapter()).toBe(customAdapter);
+  });
+
   it('color-math pack registers colorMath hooks idempotently', () => {
     registerColorMath();
     const pack = getColorMathPack();
