@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { Pressable } from 'react-native';
 import styled, { FixedPortalHost } from 'styled-components/native';
 import { theme as t } from '@/theme/tokens';
 import { InlineMarkdown, Markdown } from '../components/Markdown';
@@ -63,74 +62,6 @@ const LightText = styled.Text`
   color: #ffffff;
 `;
 
-const AutoFillGrid = styled.View`
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
-  gap: 6px;
-  padding: 6px;
-  border: 1px solid ${t.colors.border};
-  border-radius: 8px;
-`;
-
-const MixedGrid = styled.View`
-  display: grid;
-  grid-template-columns: 1fr 2fr;
-  gap: 6px;
-  padding: 6px;
-  border: 1px solid ${t.colors.border};
-  border-radius: 8px;
-`;
-
-const GridCell = styled.View`
-  height: 36px;
-  border-radius: 6px;
-  background-color: light-dark(#3b82f6, #2563eb);
-  align-items: center;
-  justify-content: center;
-`;
-
-const AnchorField = styled.View`
-  container-type: size;
-  height: 150px;
-  border: 1px solid ${t.colors.border};
-  border-radius: 8px;
-  background-color: light-dark(#f8fafc, #0f172a);
-`;
-
-const AnchorSource = styled.View<{ $shifted: boolean }>`
-  anchor-name: --demo;
-  position: absolute;
-  top: ${p => (p.$shifted ? 20 : 60)}px;
-  left: ${p => (p.$shifted ? 160 : 20)}px;
-  padding: 8px 12px;
-  border-radius: 6px;
-  background-color: light-dark(#0f172a, #f8fafc);
-`;
-
-const AnchorSourceText = styled.Text`
-  font-family: ${t.fontFamily.monoStrong};
-  font-size: ${t.fontSize.monoSm}px;
-  color: light-dark(#ffffff, #0f172a);
-`;
-
-const AnchorTipBottom = styled.View`
-  position: absolute;
-  bottom: anchor(--demo top);
-  right: anchor(--demo right);
-  padding: 4px 8px;
-  border-radius: 4px;
-  background-color: light-dark(#e11d48, #fb7185);
-`;
-
-const AnchorAreaTip = styled.View`
-  position: absolute;
-  position-anchor: --demo;
-  position-area: bottom center;
-  padding: 4px 8px;
-  border-radius: 4px;
-  background-color: light-dark(#0d9488, #2dd4bf);
-`;
-
 const VisBox = styled.View<{ $hidden: boolean }>`
   flex: 1;
   height: 38px;
@@ -162,24 +93,6 @@ const StickySpacer = styled.View`
   justify-content: center;
 `;
 
-const SnapRow = styled.ScrollView`
-  height: 64px;
-  border: 1px solid ${t.colors.border};
-  border-radius: 8px;
-  scroll-snap-type: x mandatory;
-  scroll-padding: 0px 16px;
-`;
-
-const SnapCard = styled.View<{ $bg: string }>`
-  width: 140px;
-  height: 62px;
-  scroll-snap-align: start;
-  scroll-margin: 0px 8px;
-  background-color: ${p => p.$bg};
-  align-items: center;
-  justify-content: center;
-`;
-
 const ToggleBtn = styled.Pressable`
   padding: 6px 12px;
   border-radius: 6px;
@@ -190,27 +103,6 @@ const ToggleBtnText = styled.Text`
   font-family: ${t.fontFamily.monoStrong};
   font-size: ${t.fontSize.monoSm}px;
   color: ${t.colors.bg};
-`;
-
-const OverflowClipBox = styled.View`
-  flex: 1;
-  height: 44px;
-  border-radius: 6px;
-  border: 1px solid ${t.colors.border};
-  background-color: light-dark(#e2e8f0, #1e293b);
-  overflow-x: hidden;
-  overflow-y: hidden;
-  justify-content: center;
-  padding: 0 8px;
-`;
-
-const OverflowPill = styled.View`
-  width: 240px;
-  height: 24px;
-  border-radius: 4px;
-  background-color: light-dark(#0284c7, #38bdf8);
-  justify-content: center;
-  padding: 0 8px;
 `;
 
 const FixedDemoFrame = styled.View`
@@ -231,48 +123,6 @@ const FixedBadge = styled.View`
   background-color: light-dark(#15803d, #22c55e);
 `;
 
-const ViewTimelineScroller = styled.ScrollView`
-  height: 96px;
-  border-radius: 8px;
-  border: 1px solid ${t.colors.border};
-  background-color: light-dark(#f8fafc, #0f172a);
-`;
-
-const ViewTimelineSubject = styled.View`
-  @keyframes revealBar {
-    from {
-      opacity: 0.25;
-      transform: scaleX(0.4);
-    }
-    to {
-      opacity: 1;
-      transform: scaleX(1);
-    }
-  }
-  margin: 16px 12px;
-  height: 36px;
-  border-radius: 6px;
-  background-color: light-dark(#7c3aed, #a78bfa);
-  align-items: center;
-  justify-content: center;
-  view-timeline: --vt-demo block 12px;
-  animation-name: revealBar;
-  animation-timeline: --vt-demo;
-  animation-range: entry 0% cover 100%;
-`;
-
-const CaretInput = styled.TextInput`
-  flex: 1;
-  border-radius: 6px;
-  border: 1px solid ${t.colors.border};
-  padding: 6px 10px;
-  font-family: ${t.fontFamily.mono};
-  font-size: ${t.fontSize.monoSm}px;
-  color: ${t.colors.ink};
-  background-color: light-dark(#ffffff, #111827);
-  caret-color: light-dark(#e11d48, #fb7185);
-`;
-
 const BadgeText = styled.Text`
   font-family: ${t.fontFamily.mono};
   font-size: ${t.fontSize.monoSm}px;
@@ -280,18 +130,16 @@ const BadgeText = styled.Text`
 `;
 
 /**
- * Verifies standalone background-image url()/image-set(), responsive grid
- * tracks, anchor() bottom/right + position-area, visibility, sticky top inset
- * with push-off, and scroll-padding/scroll-margin snap carousel.
+ * Verifies standalone background-image url()/image-set(), visibility,
+ * sticky top inset with push-off, and FixedPortalHost + position: fixed.
  */
 export function LayoutPaintScrollWidget() {
-  const [shifted, setShifted] = useState(false);
   const [hidden, setHidden] = useState(false);
 
   return (
     <Stack>
       <InlineMarkdown variant="brief">
-        {`Standalone \`url()\`/\`image-set()\`, \`auto-fill\` and \`1fr 2fr\` grids, \`anchor()\` \`bottom\`/\`right\` + \`position-area\`, \`visibility\`, sticky inset/push-off, and \`scroll-padding\`.`}
+        {`Standalone \`url()\`/\`image-set()\`, \`visibility\`, \`position: sticky\` inset/push-off, and \`FixedPortalHost\` + \`position: fixed\`.`}
       </InlineMarkdown>
 
       <Section>
@@ -304,46 +152,6 @@ export function LayoutPaintScrollWidget() {
             <LightText>image-set()</LightText>
           </BgImageSetBox>
         </Row>
-      </Section>
-
-      <Section>
-        <SectionLabel>grid repeat(auto-fill, minmax(100px, 1fr)) &amp; 1fr 2fr</SectionLabel>
-        <AutoFillGrid>
-          <GridCell>
-            <LightText>1</LightText>
-          </GridCell>
-          <GridCell>
-            <LightText>2</LightText>
-          </GridCell>
-          <GridCell>
-            <LightText>3</LightText>
-          </GridCell>
-        </AutoFillGrid>
-        <MixedGrid>
-          <GridCell>
-            <LightText>1fr</LightText>
-          </GridCell>
-          <GridCell>
-            <LightText>2fr</LightText>
-          </GridCell>
-        </MixedGrid>
-      </Section>
-
-      <Section>
-        <SectionLabel>anchor() bottom/right + position-area: bottom center</SectionLabel>
-        <AnchorField>
-          <Pressable onPress={() => setShifted(v => !v)}>
-            <AnchorSource $shifted={shifted}>
-              <AnchorSourceText>Anchor (tap)</AnchorSourceText>
-            </AnchorSource>
-          </Pressable>
-          <AnchorTipBottom>
-            <LightText>bottom/right</LightText>
-          </AnchorTipBottom>
-          <AnchorAreaTip>
-            <LightText>position-area</LightText>
-          </AnchorAreaTip>
-        </AnchorField>
       </Section>
 
       <Section>
@@ -380,48 +188,6 @@ export function LayoutPaintScrollWidget() {
       </Section>
 
       <Section>
-        <SectionLabel>scroll-padding / scroll-margin snap carousel</SectionLabel>
-        <SnapRow horizontal showsHorizontalScrollIndicator={false}>
-          <SnapCard $bg="#ef4444">
-            <LightText>Slide 1</LightText>
-          </SnapCard>
-          <SnapCard $bg="#3b82f6">
-            <LightText>Slide 2</LightText>
-          </SnapCard>
-          <SnapCard $bg="#10b981">
-            <LightText>Slide 3</LightText>
-          </SnapCard>
-          <SnapCard $bg="#a855f7">
-            <LightText>Slide 4</LightText>
-          </SnapCard>
-          <SnapCard $bg="#f59e0b">
-            <LightText>Slide 5</LightText>
-          </SnapCard>
-          <SnapCard $bg="#ec4899">
-            <LightText>Slide 6</LightText>
-          </SnapCard>
-          <SnapCard $bg="#06b6d4">
-            <LightText>Slide 7</LightText>
-          </SnapCard>
-          <SnapCard $bg="#6366f1">
-            <LightText>Slide 8</LightText>
-          </SnapCard>
-        </SnapRow>
-      </Section>
-
-      <Section>
-        <SectionLabel>overflow-x / overflow-y + caret-color</SectionLabel>
-        <Row>
-          <OverflowClipBox>
-            <OverflowPill>
-              <LightText>Clipped horizontal pill</LightText>
-            </OverflowPill>
-          </OverflowClipBox>
-          <CaretInput defaultValue="Edit caret" placeholder="Type..." />
-        </Row>
-      </Section>
-
-      <Section>
         <SectionLabel>FixedPortalHost + position: fixed</SectionLabel>
         <FixedPortalHost>
           <FixedDemoFrame>
@@ -431,21 +197,6 @@ export function LayoutPaintScrollWidget() {
             </FixedBadge>
           </FixedDemoFrame>
         </FixedPortalHost>
-      </Section>
-
-      <Section>
-        <SectionLabel>view-timeline + view-timeline-inset: 12px</SectionLabel>
-        <ViewTimelineScroller>
-          <StickySpacer>
-            <BadgeText>Scroll to reveal subject</BadgeText>
-          </StickySpacer>
-          <ViewTimelineSubject>
-            <LightText>view-timeline: --vt-demo</LightText>
-          </ViewTimelineSubject>
-          <StickySpacer>
-            <BadgeText>Past subject</BadgeText>
-          </StickySpacer>
-        </ViewTimelineScroller>
       </Section>
 
       <Markdown variant="hint">

@@ -63,67 +63,6 @@ const LightOnAccent = styled.Text`
   text-align: center;
 `;
 
-const ShadowLonghandCard = styled.View`
-  padding: ${t.space.sm}px;
-  background-color: light-dark(#ffffff, #1e293b);
-  border-radius: 10px;
-  box-shadow-offset: 6px 8px;
-  box-shadow-blur: 14px;
-  box-shadow-spread: 2px;
-  box-shadow-color: light-dark(rgba(15, 23, 42, 0.35), rgba(56, 189, 248, 0.45));
-`;
-
-const BgPositionBox = styled.View`
-  inline-size: 100%;
-  block-size: 64px;
-  border: 1px solid ${t.colors.border};
-  border-radius: 8px;
-  background-color: light-dark(#f1f5f9, #0f172a);
-  background-image: radial-gradient(circle, #ef4444 0%, #ef4444 42%, transparent 46%);
-  background-size: 56px 56px;
-  background-position-x: 82%;
-  background-position-y: 50%;
-  background-repeat: no-repeat;
-  justify-content: center;
-  padding: ${t.space.sm}px;
-`;
-
-const NoWrapText = styled.Text`
-  font-family: ${t.fontFamily.mono};
-  font-size: ${t.fontSize.mono}px;
-  color: ${t.colors.ink};
-  white-space: nowrap;
-`;
-
-const ClampedText = styled.Text`
-  font-family: ${t.fontFamily.body};
-  font-size: ${t.fontSize.brief}px;
-  color: ${t.colors.ink};
-  -webkit-line-clamp: 2;
-`;
-
-const TabularNum = styled.Text`
-  font-family: ${t.fontFamily.monoStrong};
-  font-size: 20px;
-  font-variant-numeric: tabular-nums;
-  color: light-dark(#0f172a, #f8fafc);
-  background-color: light-dark(#e2e8f0, #1e293b);
-  padding: 4px 10px;
-  border-radius: 6px;
-`;
-
-const ToggleBtn = styled.Pressable`
-  padding: 6px 12px;
-  border-radius: 6px;
-  background-color: ${t.colors.ink};
-`;
-
-const ToggleBtnText = styled.Text`
-  font-family: ${t.fontFamily.monoStrong};
-  font-size: ${t.fontSize.monoSm}px;
-  color: ${t.colors.bg};
-`;
-
 const SecureInput = styled.TextInput<{ $masked: boolean }>`
   flex: 1;
   min-width: 140px;
@@ -165,52 +104,17 @@ const UnitText = styled.Text`
   color: light-dark(#0f172a, #0b1120);
 `;
 
-const TransformStage = styled.View`
-  height: 88px;
-  border: 1px solid ${t.colors.border};
-  border-radius: 8px;
-  background-color: light-dark(#f8fafc, #0f172a);
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-around;
-`;
-
-const ComposedTile = styled.View`
-  width: 48px;
-  height: 48px;
-  border-radius: 8px;
-  background-color: light-dark(#f97316, #fb923c);
-  align-items: center;
-  justify-content: center;
-  translate: 12px 0px;
-  rotate: 12deg;
-  scale: 1.1;
-  transform: skewX(-6deg);
-`;
-
-const Matrix3dTile = styled.View`
-  width: 56px;
-  height: 48px;
-  border-radius: 8px;
-  background-color: light-dark(#14b8a6, #2dd4bf);
-  align-items: center;
-  justify-content: center;
-  transform: matrix3d(1, 0, 0, 0, 0, 0.92, 0.39, 0, 0, -0.39, 0.92, 0, 0, 0, 0, 1);
-`;
-
 /**
- * Verifies per-side borders, logical sizing, 2-corner radii, box-shadow
- * longhands, background-position-x/y, white-space, -webkit-line-clamp,
- * tabular-nums, input-security, absolute length units, and transform parity.
+ * Verifies per-side borders, logical sizing, 2-corner radii, input-security,
+ * and absolute length units (pt, in, cm).
  */
 export function ShorthandsUnitsWidget() {
   const [masked, setMasked] = useState(true);
-  const [wideNum, setWideNum] = useState(false);
 
   return (
     <Stack>
       <InlineMarkdown variant="brief">
-        {`Per-side borders, logical \`inline-size\`/\`block-size\`, 2-corner radii, \`box-shadow-*\` longhands, absolute units, and spec-order transforms.`}
+        {`Per-side borders, logical \`inline-size\`/\`block-size\`, 2-corner radii, \`input-security\`, and absolute length units.`}
       </InlineMarkdown>
 
       <Section>
@@ -226,35 +130,7 @@ export function ShorthandsUnitsWidget() {
       </Section>
 
       <Section>
-        <SectionLabel>box-shadow-* longhands + background-position-x/y</SectionLabel>
-        <ShadowLonghandCard>
-          <BoxLabel>offset 6px 8px, blur 14px, spread 2px</BoxLabel>
-        </ShadowLonghandCard>
-        <BgPositionBox>
-          <BoxLabel>background-position-x: 82%; y: 50%</BoxLabel>
-        </BgPositionBox>
-      </Section>
-
-      <Section>
-        <SectionLabel>white-space: nowrap + -webkit-line-clamp: 2</SectionLabel>
-        <NoWrapText>
-          This long single line declares white-space: nowrap and clips instead of wrapping across
-          lines.
-        </NoWrapText>
-        <ClampedText>
-          Line one of a clamped paragraph. Line two stays visible with an ellipsis at the end. Line
-          three and line four are truncated by -webkit-line-clamp: 2 without needing a JS prop.
-        </ClampedText>
-      </Section>
-
-      <Section>
-        <SectionLabel>font-variant-numeric: tabular-nums + input-security</SectionLabel>
-        <Row>
-          <TabularNum>{wideNum ? '888,888.88' : '111,111.11'}</TabularNum>
-          <ToggleBtn onPress={() => setWideNum(v => !v)}>
-            <ToggleBtnText>Swap digits</ToggleBtnText>
-          </ToggleBtn>
-        </Row>
+        <SectionLabel>input-security</SectionLabel>
         <Row>
           <SecureInput
             $masked={masked}
@@ -277,18 +153,6 @@ export function ShorthandsUnitsWidget() {
         <CmBar>
           <UnitText>3cm</UnitText>
         </CmBar>
-      </Section>
-
-      <Section>
-        <SectionLabel>translate + rotate + scale + transform &amp; matrix3d()</SectionLabel>
-        <TransformStage>
-          <ComposedTile>
-            <LightOnAccent>TRS</LightOnAccent>
-          </ComposedTile>
-          <Matrix3dTile>
-            <LightOnAccent>M3D</LightOnAccent>
-          </Matrix3dTile>
-        </TransformStage>
       </Section>
 
       <Markdown variant="hint">

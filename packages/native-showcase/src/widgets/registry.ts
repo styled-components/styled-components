@@ -21,7 +21,6 @@ import { EmLhCascadeBoard } from './EmLhCascadeBoard';
 import { FieldSizingBoard } from './FieldSizingBoard';
 import { FilterStack } from './FilterStack';
 import { GradientPalette } from './GradientPalette';
-import { GridLayoutBoard } from './GridLayoutBoard';
 import { GridTiles } from './GridTiles';
 import { InteractivityBoard } from './InteractivityBoard';
 import { KeyframeOrchestra } from './KeyframeOrchestra';
@@ -260,15 +259,6 @@ export const fidgets: ReadonlyArray<FidgetEntry> = [
     feature: 'background-blend-mode',
     category: 'Visual effects',
     Widget: BackgroundBlendStudio,
-  },
-  {
-    slug: 'grid-layout-board',
-    title: 'Flex columns',
-    summary:
-      '`flex-direction: row` + `flex-wrap` + per-cell `width` %. RN 0.85 has no `display: grid`; this is the closest reliable substitute.',
-    feature: 'flex-wrap + width %',
-    category: 'Layout',
-    Widget: GridLayoutBoard,
   },
   {
     slug: 'grid-tiles',
@@ -588,10 +578,10 @@ export const fidgets: ReadonlyArray<FidgetEntry> = [
   },
   {
     slug: 'shorthands-units-parity',
-    title: 'Shorthands & units parity',
+    title: 'Borders, logical sizing & absolute units',
     summary:
-      'Physical per-side borders, logical sizing (`inline-size` / `block-size`), 2-corner radii, `box-shadow-*` longhands, `background-position-x/y`, `white-space: nowrap`, `-webkit-line-clamp`, `tabular-nums`, `input-security`, absolute units (`pt` / `cm` / `in`), spec-order transforms, and `matrix3d()`.',
-    feature: 'shorthands / units / transforms',
+      'Physical per-side borders, logical sizing (`inline-size` / `block-size`), 2-corner radii, `input-security`, and absolute length units (`pt` / `cm` / `in`).',
+    feature: 'inline-size / input-security / pt·in·cm',
     category: 'Layout',
     Widget: ShorthandsUnitsWidget,
   },
@@ -599,7 +589,7 @@ export const fidgets: ReadonlyArray<FidgetEntry> = [
     slug: 'cascade-inheritance',
     title: 'Cascade & inheritance',
     summary:
-      'Scoped `color-scheme`, `currentColor` cascade into `border-color` and `color-mix()`, `View` to `Text` typography inheritance, `font-weight: bolder | lighter`, CSS-wide keywords (`initial`, `inherit`, `unset`), `@layer` ordering, and conditional `line-clamp`.',
+      'Scoped `color-scheme`, `currentColor` cascade into `border-color` and `color-mix()`, `View` to `Text` typography inheritance, `font-weight: bolder | lighter`, CSS-wide keywords (`initial`, `inherit`, `unset`, `all: initial`), and `@layer` ordering.',
     feature: 'color-scheme / @layer / cascade',
     category: 'Theming',
     Widget: CascadeInheritanceWidget,
@@ -626,17 +616,17 @@ export const fidgets: ReadonlyArray<FidgetEntry> = [
     slug: 'selectors-pseudo-elements',
     title: 'Selectors & pseudo-elements',
     summary:
-      '`:empty`, `:dir()`, `:checked` / `:unchecked` / `:indeterminate`, `:placeholder-shown`, `::placeholder`, `::selection`, `:focus-within`, `:root`, compound `:has()`, multi-hop combinators, and `::before` / `::after`.',
+      '`:empty`, `:checked` / `:unchecked` / `:indeterminate`, `:placeholder-shown`, `::placeholder`, `::selection`, `:focus-within`, `:root`, compound `:has()`, multi-hop combinators, and `::before` / `::after`.',
     feature: ':empty / :has / ::before',
     category: 'Selectors & state',
     Widget: SelectorsPseudoElementsWidget,
   },
   {
     slug: 'layout-paint-scroll',
-    title: 'Layout, paint & scroll',
+    title: 'Visibility, sticky & fixed positioning',
     summary:
-      'Standalone `background-image: url()` / `image-set()`, responsive `display: grid` (`auto-fill`, `1fr 2fr`), `anchor()` `bottom`/`right` + `position-area`, `visibility`, `position: sticky` inset and push-off, and `scroll-padding` / `scroll-margin`.',
-    feature: 'url() / grid / anchor / sticky',
+      'Standalone `background-image: url()` / `image-set()`, `visibility: hidden`, `position: sticky` with top inset and push-off, and `FixedPortalHost` with `position: fixed`.',
+    feature: 'url() / visibility / sticky / fixed',
     category: 'Layout',
     Widget: LayoutPaintScrollWidget,
   },

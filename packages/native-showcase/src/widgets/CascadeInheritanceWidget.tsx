@@ -140,20 +140,6 @@ const LayerLabel = styled.Text`
   text-align: center;
 `;
 
-const ConditionalClamp = styled.Text`
-  font-family: ${t.fontFamily.body};
-  font-size: ${t.fontSize.brief}px;
-  color: ${t.colors.ink};
-
-  &[data-compact='true'] {
-    line-clamp: 1;
-  }
-
-  @media (min-width: 1px) {
-    color: light-dark(#1e293b, #e2e8f0);
-  }
-`;
-
 const ToggleBtn = styled.Pressable`
   align-self: flex-start;
   padding: 6px 12px;
@@ -170,16 +156,15 @@ const ToggleBtnText = styled.Text`
 /**
  * Verifies scoped color-scheme overrides, currentColor cascade with color-mix,
  * View-to-Text inheritable typography, bolder/lighter, CSS-wide keywords,
- * @layer precedence, and conditional line-clamp lifting.
+ * and @layer precedence.
  */
 export function CascadeInheritanceWidget() {
   const [altColor, setAltColor] = useState(false);
-  const [compact, setCompact] = useState(true);
 
   return (
     <Stack>
       <InlineMarkdown variant="brief">
-        {`Scoped \`color-scheme\`, \`currentColor\` + \`color-mix()\`, \`View\` to \`Text\` inheritance, CSS-wide keywords, \`@layer\`, and conditional \`line-clamp\`.`}
+        {`Scoped \`color-scheme\`, \`currentColor\` + \`color-mix()\`, \`View\` to \`Text\` inheritance, CSS-wide keywords, and \`@layer\`.`}
       </InlineMarkdown>
 
       <Section>
@@ -237,17 +222,6 @@ export function CascadeInheritanceWidget() {
         <LayerDemo>
           <LayerLabel>Green means @layer override beat @layer base</LayerLabel>
         </LayerDemo>
-      </Section>
-
-      <Section>
-        <SectionLabel>conditional line-clamp inside &amp;[data-compact]</SectionLabel>
-        <ConditionalClamp data-compact={String(compact)}>
-          When compact is enabled this sentence clamps to one line. Toggle the button below to
-          expand it back to multiple wrapped lines.
-        </ConditionalClamp>
-        <ToggleBtn onPress={() => setCompact(v => !v)}>
-          <ToggleBtnText>{compact ? 'Expand text' : 'Clamp to 1 line'}</ToggleBtnText>
-        </ToggleBtn>
       </Section>
 
       <Markdown variant="hint">
