@@ -27,6 +27,7 @@
  */
 import * as React from 'react';
 import type { NativeTarget } from '../../types';
+import { registerAnimationShorthands } from '../animation/parse-shorthand';
 import {
   AnimatedStyleInput,
   AnimatedStyleOutput,
@@ -83,7 +84,7 @@ const reanimatedAdapter: AnimationAdapter = {
     // biome-ignore lint/plugin/no-effects: carve-out. Drives the @starting-style two-pass flip, so scheduling a state update one frame later is the entire point, which rules out useInsertionEffect. A ref callback may set state, but an adapter returns a style object rather than props, so there is no element to attach one to, and hanging the flip on a composed target's ref would freeze an element that drops the ref on its starting overlay for good. Retire this only if the flip stops needing a frame boundary.
     React.useLayoutEffect(() => {
       if (!hasStartingTransition) {
-        setStartingPass(0);
+        setStartingPass(prev => (prev === 0 ? prev : 0));
         return;
       }
       setStartingPass(0);
@@ -93,35 +94,52 @@ const reanimatedAdapter: AnimationAdapter = {
       return () => cancelAnimationFrame(id);
     }, [hasStartingTransition]);
 
+    const hasMotion = compiled.transitions !== undefined || compiled.animations !== undefined;
     const mergeStartingOverlay = hasStartingTransition && startingPass === 0;
+    const resolvedIsFn = typeof resolved === 'function';
 
     const flatResolved = React.useMemo(
-      () => mergeReanimatedResolvedStyle(resolved, compiled, env, mergeStartingOverlay),
-      [resolved, compiled, env, mergeStartingOverlay]
+      () =>
+        !hasMotion || resolvedIsFn
+          ? null
+          : mergeReanimatedResolvedStyle(resolved, compiled, env, mergeStartingOverlay),
+      [hasMotion, resolvedIsFn, resolved, compiled, env, mergeStartingOverlay]
     );
 
-    // Hooks always run unconditionally;`compiled` can change shape
-    // between renders (dynamic CSS), so the early-bail must come AFTER
-    // any hook call to keep call order stable.
     const cssLayerProps = React.useMemo(
       () =>
-        mapDescriptorsToCSSLayer(reanimated, compiled.animations, compiled.transitions, {
-          keyframes: compiled.keyframes,
-          env,
-          reduceMotion: env.media.reduceMotion,
-        }),
-      [compiled.animations, compiled.transitions, compiled.keyframes, env]
-    );
-    const merged = React.useMemo(
-      () => ({ ...flatResolved, ...cssLayerProps }),
-      [flatResolved, cssLayerProps]
+        hasMotion
+          ? mapDescriptorsToCSSLayer(reanimated, compiled.animations, compiled.transitions, {
+              keyframes: compiled.keyframes,
+              env,
+              reduceMotion: env.media.reduceMotion,
+            })
+          : null,
+      [hasMotion, compiled.animations, compiled.transitions, compiled.keyframes, env]
     );
 
-    if (
-      compiled.transitions === undefined &&
-      compiled.animations === undefined &&
-      compiled.startingStyle === undefined
-    ) {
+    const merged = React.useMemo(() => {
+      if (!hasMotion || cssLayerProps === null) return null;
+      if (resolvedIsFn) {
+        const resolvedFn = resolved as (state: unknown) => unknown;
+        return (state: unknown) => ({
+          ...mergeReanimatedResolvedStyle(resolvedFn(state), compiled, env, mergeStartingOverlay),
+          ...cssLayerProps,
+        });
+      }
+      return { ...flatResolved, ...cssLayerProps };
+    }, [
+      hasMotion,
+      resolvedIsFn,
+      resolved,
+      compiled,
+      env,
+      mergeStartingOverlay,
+      flatResolved,
+      cssLayerProps,
+    ]);
+
+    if (!hasMotion) {
       return passthroughOutput(input);
     }
 
@@ -132,6 +150,7 @@ const reanimatedAdapter: AnimationAdapter = {
   },
 };
 
+registerAnimationShorthands();
 setAnimationAdapter(reanimatedAdapter);
 
 export {};

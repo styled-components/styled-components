@@ -325,10 +325,36 @@ describe('native build isolation', () => {
     // NOT references to the global `window`/`document`).
     const unguardedDocument = /(^|[^.\w])document\./g;
     const unguardedWindow = /(^|[^.\w])window\./g;
-    expect(nativeCJS.match(unguardedDocument) || []).toHaveLength(0);
-    expect(nativeESM.match(unguardedDocument) || []).toHaveLength(0);
-    expect(nativeCJS.match(unguardedWindow) || []).toHaveLength(0);
-    expect(nativeESM.match(unguardedWindow) || []).toHaveLength(0);
+    const files: Array<[string, string]> = [
+      ['styled-components.native.js', nativeCJS],
+      ['styled-components.native.esm.js', nativeESM],
+      ['core.native.js', readNative('core.native.js')],
+      ['core.native.esm.js', readNative('core.native.esm.js')],
+    ];
+    const featuresDir = path.join(nativeDistDir, 'features');
+    for (const entry of fs.readdirSync(featuresDir)) {
+      if (entry.endsWith('.native.js') || entry.endsWith('.native.esm.js')) {
+        files.push([`features/${entry}`, readNative(path.join('features', entry))]);
+      }
+    }
+    const chunksDir = path.join(nativeDistDir, 'chunks');
+    if (fs.existsSync(chunksDir)) {
+      for (const entry of fs.readdirSync(chunksDir)) {
+        if (entry.endsWith('.native.js') || entry.endsWith('.native.esm.js')) {
+          files.push([`chunks/${entry}`, readNative(path.join('chunks', entry))]);
+        }
+      }
+    }
+    for (const [name, content] of files) {
+      expect({ file: name, matches: content.match(unguardedDocument) || [] }).toEqual({
+        file: name,
+        matches: [],
+      });
+      expect({ file: name, matches: content.match(unguardedWindow) || [] }).toEqual({
+        file: name,
+        matches: [],
+      });
+    }
   });
 
   it('exports createTheme via the native-only path (no DOM/GlobalStyle import)', () => {
@@ -481,16 +507,30 @@ describe('Hermes native build keeps the Animated-bridge adapter', () => {
   });
 
   it('keeps the animation and reanimated adapters in their standalone bundles', () => {
-    expect(readNative('features/animations.native.js')).toContain('createAnimatedComponent');
-    expect(readNative('features/animations.native.esm.js')).toContain('createAnimatedComponent');
-    expect(readNative('styled-components.native.reanimated.cjs.js')).toContain(
+    const readWithChunks = (entry: string) => {
+      const code = readNative(entry);
+      const chunks = [...code.matchAll(/\.\.\/chunks\/[^"']+/g)].map(m =>
+        readNative(m[0].slice(3))
+      );
+      return [code, ...chunks].join('\n');
+    };
+    expect(readWithChunks('features/animations.native.js')).toContain('createAnimatedComponent');
+    expect(readWithChunks('features/animations.native.esm.js')).toContain(
       'createAnimatedComponent'
     );
-    expect(readNative('styled-components.native.reanimated.esm.js')).toContain(
-      'createAnimatedComponent'
-    );
-    expect(readNative('styled-components.native.reanimated.cjs.js')).toContain('reanimated');
-    expect(readNative('styled-components.native.reanimated.esm.js')).toContain('reanimated');
+    expect(readNative('core.native.js')).not.toContain('createAnimatedComponent');
+    expect(readNative('core.native.esm.js')).not.toContain('createAnimatedComponent');
+    expect(readNative('reanimated.native.js')).toContain('createAnimatedComponent');
+    expect(readNative('reanimated.native.esm.js')).toContain('createAnimatedComponent');
+    expect(readNative('reanimated.native.js')).toContain('reanimated');
+    expect(readNative('reanimated.native.esm.js')).toContain('reanimated');
+    for (const ext of ['.js', '.web.js', '.web.esm.js']) {
+      const stub = readNative(`reanimated${ext}`);
+      expect(stub.length).toBeGreaterThan(0);
+      expect(stub.length).toBeLessThan(64);
+      expect(stub).not.toContain('reanimated');
+      expect(stub).not.toContain('createAnimatedComponent');
+    }
   });
 });
 
@@ -564,7 +604,11 @@ describe('native subpath platform-extension entries', () => {
       const pkgPath = path.join(nativeRoot, rel);
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
       const pkgDir = path.dirname(pkgPath);
-      if (rel.startsWith('features/') || rel === 'core/package.json') {
+      if (
+        rel.startsWith('features/') ||
+        rel === 'core/package.json' ||
+        rel === 'reanimated/package.json'
+      ) {
         expect(pkg.browser).toBeUndefined();
         expect(path.extname(pkg.main)).toBe('');
         expect(pkg.module.endsWith('.web.esm.js')).toBe(true);
@@ -893,8 +937,8 @@ describe('built bundles reach only declared packages', () => {
     'native/features/anchor.web.esm.js': [],
     'native/features/anchor.web.js': [],
     'native/features/animations.js': [],
-    'native/features/animations.native.esm.js': ['react', 'react-native'],
-    'native/features/animations.native.js': ['react', 'react-native'],
+    'native/features/animations.native.esm.js': ['react'],
+    'native/features/animations.native.js': ['react'],
     'native/features/animations.web.esm.js': [],
     'native/features/animations.web.js': [],
     'native/features/color-math.js': [],
@@ -908,13 +952,13 @@ describe('built bundles reach only declared packages', () => {
     'native/features/grid.web.esm.js': [],
     'native/features/grid.web.js': [],
     'native/features/index.js': [],
-    'native/features/index.native.esm.js': ['react', 'react-native'],
-    'native/features/index.native.js': ['react', 'react-native'],
+    'native/features/index.native.esm.js': ['react'],
+    'native/features/index.native.js': ['react'],
     'native/features/index.web.esm.js': [],
     'native/features/index.web.js': [],
     'native/features/paint.js': [],
-    'native/features/paint.native.esm.js': ['react', 'react-native'],
-    'native/features/paint.native.js': ['react', 'react-native'],
+    'native/features/paint.native.esm.js': ['react'],
+    'native/features/paint.native.js': ['react'],
     'native/features/paint.web.esm.js': [],
     'native/features/paint.web.js': [],
     'native/features/scroll.js': [],
@@ -922,11 +966,14 @@ describe('built bundles reach only declared packages', () => {
     'native/features/scroll.native.js': [],
     'native/features/scroll.web.esm.js': [],
     'native/features/scroll.web.js': [],
+    'native/reanimated.js': [],
+    'native/reanimated.native.esm.js': ['react', 'react-native-reanimated'],
+    'native/reanimated.native.js': ['react', 'react-native-reanimated'],
+    'native/reanimated.web.esm.js': [],
+    'native/reanimated.web.js': [],
     'native/styled-components.js': [],
     'native/styled-components.native.esm.js': [],
     'native/styled-components.native.js': [],
-    'native/styled-components.native.reanimated.cjs.js': ['react', 'react-native-reanimated'],
-    'native/styled-components.native.reanimated.esm.js': ['react', 'react-native-reanimated'],
     'native/styled-components.web.esm.js': ['react', 'react-native', 'react-native-web'],
     'native/styled-components.web.js': ['react', 'react-native', 'react-native-web'],
   };
@@ -944,8 +991,9 @@ describe('built bundles reach only declared packages', () => {
       name => !allowed.has(name) && !(name === ownName && mayReachOwnName.has(file))
     );
 
+    const expected = file.startsWith('native/chunks/') ? [] : (mustReach[file] ?? ['react']);
     expect(undeclared).toEqual([]);
-    expect([...used]).toEqual(expect.arrayContaining(mustReach[file] ?? ['react']));
+    expect([...used]).toEqual(expect.arrayContaining(expected));
   });
 });
 

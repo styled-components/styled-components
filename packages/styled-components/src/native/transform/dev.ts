@@ -30,23 +30,31 @@ export function getUserCallSite(stack?: string | null): string | null {
   return null;
 }
 
-let warnSuppressed = false;
+const WARN_SUPPRESSED_SYMBOL = Symbol.for('styled-components.native.warnSuppressed');
+
+function getWarnSuppressed(): boolean {
+  return (globalThis as Record<symbol, boolean | undefined>)[WARN_SUPPRESSED_SYMBOL] === true;
+}
+
+function setWarnSuppressed(value: boolean): void {
+  (globalThis as Record<symbol, boolean | undefined>)[WARN_SUPPRESSED_SYMBOL] = value;
+}
 
 /** Suppresses native transform limitation warnings while running an internal probe such as `@supports`. */
 export function runWithWarningsSuppressed<T>(fn: () => T): T {
-  const prev = warnSuppressed;
-  warnSuppressed = true;
+  const prev = getWarnSuppressed();
+  setWarnSuppressed(true);
   try {
     return fn();
   } finally {
-    warnSuppressed = prev;
+    setWarnSuppressed(prev);
   }
 }
 
 /** Emits a deduplicated development warning annotated with the first user-code stack frame. */
 export function warnOnce(code: string, message: string, dedupeSuffix?: string): void {
   if (!__DEV__) return;
-  if (warnSuppressed) return;
+  if (getWarnSuppressed()) return;
   if (hasWarned(warnKey(code, dedupeSuffix))) return;
   const callSite = getUserCallSite();
   const suffix = callSite === null ? '' : `\n    Called from: ${callSite}`;
@@ -118,11 +126,13 @@ export function warnIfIosGatedFilter(value: string): void {
     );
     return;
   }
-  if (os !== 'ios') return;
+  if (os !== 'ios' && os !== 'macos') return;
   if (!IOS_GATED_FILTER_RE.test(value)) return;
+  const platform = os === 'macos' ? 'macOS' : 'iOS';
+  const release = os === 'ios' ? ' in React Native 0.85' : '';
   warnOnce(
-    'native-filter-ios-gated',
-    `\`filter: ${value}\` includes effects iOS does not render in React Native 0.85 unless the app opts into the experimental release level; only \`brightness()\` and \`opacity()\` render by default. While the filter is present, iOS also stops blending descendants' \`mix-blend-mode\` against the backdrop. Bake the effect into the source colors, or keep blended descendants outside the filtered element.`,
+    os === 'macos' ? 'native-filter-macos-gated' : 'native-filter-ios-gated',
+    `\`filter: ${value}\` includes effects ${platform} does not render${release} unless the app opts into the experimental release level; only \`brightness()\` and \`opacity()\` render by default. While the filter is present, ${platform} also stops blending descendants' \`mix-blend-mode\` against the backdrop. Bake the effect into the source colors, or keep blended descendants outside the filtered element.`,
     value
   );
 }
@@ -132,8 +142,8 @@ export function warnIfUnsupportedVerticalAlign(value: string): void {
   if (!__DEV__) return;
   if (value === 'auto') return;
   const os = getReactNativePlatformOS();
-  if (os !== 'ios' && os !== 'windows') return;
-  const platform = os === 'windows' ? 'Windows' : 'iOS';
+  if (os !== 'ios' && os !== 'windows' && os !== 'macos') return;
+  const platform = os === 'windows' ? 'Windows' : os === 'macos' ? 'macOS' : 'iOS';
   warnOnce(
     `native-vertical-align-${os}`,
     `\`vertical-align: ${value}\` has no effect on ${platform} \`<Text>\` or \`<TextInput>\` in React Native (no platform API; the prop only renders on Android and rn-web). For \`<Text>\`, wrap it in a View with \`justify-content: <flex-start | center | flex-end>\` to align glyphs within a fixed-height container. \`<TextInput>\` has no Text-level workaround; ${platform} positions the caret and content at the platform default.`,

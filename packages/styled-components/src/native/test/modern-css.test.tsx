@@ -3,7 +3,7 @@ import { Appearance, Pressable, Text, View } from 'react-native';
 import TestRenderer from 'react-test-renderer';
 import { watchWindowChange } from '../../test/nativeHarness';
 import styled, { NativeStyleContext } from '../';
-import { DEFAULT_CASCADE } from '../NativeStyleContext';
+import { DEFAULT_NATIVE_STYLE } from '../NativeStyleContext';
 import { resetResponsiveCache } from '../responsive';
 import { resetWarningsForTest } from '../transform/dev';
 
@@ -385,9 +385,7 @@ describe('modern CSS on React Native', () => {
       };
 
       const tree = TestRenderer.create(
-        <NativeStyleContext.Provider
-          value={{ container: containerValue, cascade: DEFAULT_CASCADE }}
-        >
+        <NativeStyleContext.Provider value={{ ...DEFAULT_NATIVE_STYLE, container: containerValue }}>
           <Comp />
         </NativeStyleContext.Provider>
       );
@@ -427,9 +425,7 @@ describe('modern CSS on React Native', () => {
       };
 
       const tree = TestRenderer.create(
-        <NativeStyleContext.Provider
-          value={{ container: containerValue, cascade: DEFAULT_CASCADE }}
-        >
+        <NativeStyleContext.Provider value={{ ...DEFAULT_NATIVE_STYLE, container: containerValue }}>
           <Comp />
         </NativeStyleContext.Provider>
       );
@@ -461,9 +457,7 @@ describe('modern CSS on React Native', () => {
         named: { card: { name: 'card', width: 200, height: 200 } },
       };
       const tree = TestRenderer.create(
-        <NativeStyleContext.Provider
-          value={{ container: containerValue, cascade: DEFAULT_CASCADE }}
-        >
+        <NativeStyleContext.Provider value={{ ...DEFAULT_NATIVE_STYLE, container: containerValue }}>
           <Comp />
         </NativeStyleContext.Provider>
       );
@@ -481,9 +475,7 @@ describe('modern CSS on React Native', () => {
         named: { panel: { name: 'panel', width: 400, height: 300 } },
       };
       const tree = TestRenderer.create(
-        <NativeStyleContext.Provider
-          value={{ container: containerValue, cascade: DEFAULT_CASCADE }}
-        >
+        <NativeStyleContext.Provider value={{ ...DEFAULT_NATIVE_STYLE, container: containerValue }}>
           <Comp />
         </NativeStyleContext.Provider>
       );
@@ -517,9 +509,7 @@ describe('modern CSS on React Native', () => {
         },
       };
       const tree = TestRenderer.create(
-        <NativeStyleContext.Provider
-          value={{ container: containerValue, cascade: DEFAULT_CASCADE }}
-        >
+        <NativeStyleContext.Provider value={{ ...DEFAULT_NATIVE_STYLE, container: containerValue }}>
           <Comp />
         </NativeStyleContext.Provider>
       );
@@ -657,9 +647,7 @@ describe('modern CSS on React Native', () => {
         named: { card: { name: 'card', width: 400, height: 200 } },
       };
       const tree = TestRenderer.create(
-        <NativeStyleContext.Provider
-          value={{ container: containerValue, cascade: DEFAULT_CASCADE }}
-        >
+        <NativeStyleContext.Provider value={{ ...DEFAULT_NATIVE_STYLE, container: containerValue }}>
           <Comp />
         </NativeStyleContext.Provider>
       );
@@ -1716,9 +1704,7 @@ s] { color: white; }`,
         named: { card: { name: 'card', width: 400, height: 200 } },
       };
       const tree = TestRenderer.create(
-        <NativeStyleContext.Provider
-          value={{ container: containerValue, cascade: DEFAULT_CASCADE }}
-        >
+        <NativeStyleContext.Provider value={{ ...DEFAULT_NATIVE_STYLE, container: containerValue }}>
           <Comp />
         </NativeStyleContext.Provider>
       );

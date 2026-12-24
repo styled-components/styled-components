@@ -72,8 +72,8 @@ export const INITIAL_VALUES: Readonly<Record<string, unknown>> = {
   marginRight: 0,
   marginTop: 0,
   marginVertical: 0,
-  maxHeight: 'none',
-  maxWidth: 'none',
+  maxHeight: undefined,
+  maxWidth: undefined,
   minHeight: 0,
   minWidth: 0,
   mixBlendMode: 'normal',
@@ -99,10 +99,9 @@ export const INITIAL_VALUES: Readonly<Record<string, unknown>> = {
 
 const ALL_EXCLUDED_KEYS: ReadonlySet<string> = new Set(['direction', 'unicodeBidi']);
 
-/** Keys expanded by `all: initial | unset | inherit`, derived from `INITIAL_VALUES`. */
-const ALL_SHORTHAND_KEYS: ReadonlyArray<string> = Object.keys(INITIAL_VALUES).filter(
-  k => !ALL_EXCLUDED_KEYS.has(k)
-);
+const ALL_SHORTHAND_KEYS: ReadonlyArray<string> = Array.from(
+  new Set([...Object.keys(INITIAL_VALUES), ...INHERITED_CASCADE_KEYS])
+).filter(k => !ALL_EXCLUDED_KEYS.has(k));
 
 const hasOwn = Object.prototype.hasOwnProperty;
 
@@ -120,7 +119,6 @@ export function resolveCssWideKeyword(prop: string, camel: string, keyword: stri
     const out: Dict<unknown> = {};
     for (let i = 0; i < ALL_SHORTHAND_KEYS.length; i++) {
       const k = ALL_SHORTHAND_KEYS[i];
-      if (ALL_EXCLUDED_KEYS.has(k)) continue;
       if (keyword === 'initial') {
         const init = INITIAL_VALUES[k];
         if (init !== undefined) out[k] = init;

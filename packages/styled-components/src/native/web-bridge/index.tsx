@@ -76,7 +76,6 @@ import {
   spliceSentinels,
   staysOneField,
 } from '../../parser/scan';
-import { camelize } from '../camelize';
 import { useEndEventRef } from './endEvents';
 import type { Styled } from '../../constructors/constructWithOptions';
 import type { DefaultTheme, RuleSet, WebTarget } from '../../types';
@@ -115,21 +114,23 @@ type BridgedProps = {
 function rewrite3dMatrices(style: unknown): unknown {
   if (style == null || typeof style !== 'object') return style;
   if (Array.isArray(style)) {
-    let changed = false;
-    const out = new Array<unknown>(style.length);
+    let out: unknown[] | undefined;
     for (let i = 0; i < style.length; i++) {
       const before = style[i];
       const after = rewrite3dMatrices(before);
-      if (after !== before) changed = true;
-      out[i] = after;
+      if (after !== before) {
+        if (out === undefined) out = style.slice(0, i);
+        out.push(after);
+      } else if (out !== undefined) {
+        out.push(before);
+      }
     }
-    return changed ? out : style;
+    return out ?? style;
   }
   const obj = style as Record<string, unknown>;
   const t = obj.transform;
   if (!Array.isArray(t)) return style;
-  let changed = false;
-  const rewritten = new Array<unknown>(t.length);
+  let rewritten: unknown[] | undefined;
   for (let i = 0; i < t.length; i++) {
     const entry = t[i];
     if (
@@ -138,13 +139,13 @@ function rewrite3dMatrices(style: unknown): unknown {
       Array.isArray((entry as { matrix?: unknown[] }).matrix) &&
       (entry as { matrix: unknown[] }).matrix.length === 16
     ) {
-      changed = true;
-      rewritten[i] = { matrix3d: (entry as { matrix: unknown[] }).matrix };
-    } else {
-      rewritten[i] = entry;
+      if (rewritten === undefined) rewritten = t.slice(0, i);
+      rewritten.push({ matrix3d: (entry as { matrix: unknown[] }).matrix });
+    } else if (rewritten !== undefined) {
+      rewritten.push(entry);
     }
   }
-  return changed ? { ...obj, transform: rewritten } : style;
+  return rewritten !== undefined ? { ...obj, transform: rewritten } : style;
 }
 
 /** Per-alias prop fix `bridgePrimitive` applies after the props are built; one value per alias. */
@@ -208,7 +209,7 @@ function bridgePrimitive(
       }
       if (key.charCodeAt(0) === 100 /* 'd' */ && key.startsWith('data-')) {
         if (dataSet === undefined) dataSet = {};
-        dataSet[camelize(key.slice(5))] = props[key];
+        dataSet[key.slice(5).replace(/-([a-z])/g, (_, c: string) => c.toUpperCase())] = props[key];
         continue;
       }
       // rn-web makes an input read-only for any non-null `aria-readonly`, `false` included.
@@ -399,11 +400,6 @@ const baselineCss: Partial<Record<KnownAlias, string>> = {
  *   `object-fit: ${p => p.$fit}`) aren't lifted; consumers needing
  *   dynamic values should pass `resizeMode={...}` / `trackColor={...}`
  *   directly as props on the rendered element.
- * - Modern color functions (`oklch()`, `color-mix()`, etc.) that
- *   reach rn-web's `normalizeColor` are normalized to `transparent`.
- *   The bridge ships the value verbatim; consumers wanting modern
- *   color support on a lifted prop need to author with hex / rgb /
- *   hsl until rn-web's color subset catches up to CSS Color 4.
  */
 type CssLiftEntry = { prop: string; transform?: (v: string) => unknown };
 type CssLiftMap = Record<string, CssLiftEntry>;
@@ -485,33 +481,36 @@ function canonicalizeColor(input: string): string {
   return 'rgba(' + r + ', ' + g + ', ' + b + ', ' + a + ')';
 }
 
+const lineClampLift: CssLiftEntry = {
+  prop: 'numberOfLines',
+  transform: v => {
+    const n = parseInt(v, 10);
+    return Number.isFinite(n) && n > 0 ? n : 1;
+  },
+};
+
 const textLifts: CssLiftMap = {
-  // rn-web's Text only enables `text-wrap: nowrap` behavior when
-  // `numberOfLines={1}` is set; lift forces the prop on. Non-lifting
-  // `text-wrap` values (`wrap`, `balance`, `pretty`) leave any earlier
-  // `line-clamp` intact, while explicit `text-wrap: nowrap` and `line-clamp`
-  // resolve by CSS cascade order (`!important`, then last declaration wins).
+  '-webkit-line-clamp': lineClampLift,
+  'line-clamp': lineClampLift,
   'text-wrap': {
     prop: 'numberOfLines',
     transform: v => (v.toLowerCase() === 'nowrap' ? 1 : undefined),
   },
-  'line-clamp': {
-    prop: 'numberOfLines',
-    transform: v => {
-      const n = parseInt(v, 10);
-      return Number.isFinite(n) && n > 0 ? n : 1;
-    },
-  },
 };
 
 const textInputLifts: CssLiftMap = {
-  // rn-web TextInput only renders as `<textarea>` (the only element
-  // the browser honors `field-sizing: content` on) when
-  // `multiline={true}`. The lift flips it so the authored CSS has a
-  // target. `fixed` / `auto` are no-ops.
   'field-sizing': {
     prop: 'multiline',
     transform: v => (v.toLowerCase() === 'content' ? true : undefined),
+  },
+  'input-security': {
+    prop: 'secureTextEntry',
+    transform: v => {
+      const lower = v.toLowerCase();
+      if (lower === 'auto') return true;
+      if (lower === 'none') return false;
+      return undefined;
+    },
   },
 };
 
@@ -615,6 +614,50 @@ type Factoryish = ((
   withConfig: (c: unknown) => Factoryish;
 };
 
+const BRIDGE_LIFTED_KEY = '$__scBridgeLifted';
+
+function wrapUserAttrs(a: unknown): unknown {
+  if (typeof a === 'function') {
+    if (a.length >= 2) return a;
+    return (p: Record<string, unknown>) => {
+      const res = (a as (props: Record<string, unknown>) => Record<string, unknown>)(p);
+      const prev = p[BRIDGE_LIFTED_KEY] as Set<string> | undefined;
+      if (prev !== undefined && res !== null && typeof res === 'object') {
+        let next: Set<string> | undefined;
+        for (const k in res) {
+          if (prev.has(k)) {
+            if (next === undefined) next = new Set(prev);
+            next.delete(k);
+          }
+        }
+        if (next !== undefined) return { ...res, [BRIDGE_LIFTED_KEY]: next };
+      }
+      return res;
+    };
+  }
+  if (a !== null && typeof a === 'object') {
+    const keys = Object.keys(a);
+    if (keys.length === 0) return a;
+    return (p: Record<string, unknown>) => {
+      const prev = p[BRIDGE_LIFTED_KEY] as Set<string> | undefined;
+      if (prev !== undefined) {
+        let next: Set<string> | undefined;
+        for (let i = 0; i < keys.length; i++) {
+          if (prev.has(keys[i])) {
+            if (next === undefined) next = new Set(prev);
+            next.delete(keys[i]);
+          }
+        }
+        if (next !== undefined) {
+          return { ...(a as Record<string, unknown>), [BRIDGE_LIFTED_KEY]: next };
+        }
+      }
+      return a;
+    };
+  }
+  return a;
+}
+
 /**
  * Re-wraps `.attrs()` / `.withConfig()` so the lift extraction survives
  * the `.withConfig({componentId, displayName})` chain that
@@ -624,10 +667,28 @@ function wrapBridgeFactory(target: Factoryish, lifts?: CssLiftMap): Factoryish {
   if (lifts === undefined) return target;
   const wrapped = ((strings: TemplateStringsArray, ...args: unknown[]) => {
     const liftedAttrs = extractCssLifts(strings, lifts);
-    const withLifts = Object.keys(liftedAttrs).length > 0 ? target.attrs(liftedAttrs) : target;
+    const withLifts =
+      Object.keys(liftedAttrs).length > 0
+        ? target.attrs((p: Record<string, unknown>) => {
+            const prev = p[BRIDGE_LIFTED_KEY] as Set<string> | undefined;
+            let out: Record<string, unknown> | undefined;
+            let next: Set<string> | undefined;
+            for (const k in liftedAttrs) {
+              if (!(k in p) || prev?.has(k)) {
+                if (out === undefined) out = {};
+                out[k] = liftedAttrs[k];
+                if (next === undefined) next = prev !== undefined ? new Set(prev) : new Set();
+                next.add(k);
+              }
+            }
+            if (out === undefined) return {};
+            if (next !== undefined) out[BRIDGE_LIFTED_KEY] = next;
+            return out;
+          })
+        : target;
     return withLifts(strings, ...args);
   }) as Factoryish;
-  wrapped.attrs = (a: unknown) => wrapBridgeFactory(target.attrs(a), lifts);
+  wrapped.attrs = (a: unknown) => wrapBridgeFactory(target.attrs(wrapUserAttrs(a)), lifts);
   wrapped.withConfig = (c: unknown) => wrapBridgeFactory(target.withConfig(c), lifts);
   return wrapped;
 }

@@ -1,6 +1,9 @@
 import { SPECIAL_CASE_PROPS } from '../models/compileNative';
 import { classifyRuleNow } from '../parser/nativePlan';
+import { fifoSet } from '../utils/fifoMap';
+import { ANIMATION_LONGHAND_KEYS, TRANSITION_LONGHAND_KEYS } from './animation/types';
 import {
+  evalBoolCondition,
   findMatchingParen,
   splitTopLevelKeyword,
   startsWithBoolKeyword,
@@ -9,6 +12,7 @@ import {
 import { registerSupportsMatcher } from './features/registry';
 import { transformDecl } from './transform';
 import { runWithWarningsSuppressed } from './transform/dev';
+import { buildResolver, indexOfUnquotedSubstring } from './transform/polyfills/resolvers';
 
 /**
  * Runtime evaluator for `@supports` preludes.
@@ -185,13 +189,14 @@ const RN_STYLE_ATTRIBUTES = new Set([
   'zIndex',
 ]);
 
+const SUPPORTS_CACHE_LIMIT = 200;
 const cache = new Map<string, boolean>();
 
 export function matchSupports(condition: string): boolean {
-  let hit = cache.get(condition);
+  const hit = cache.get(condition);
   if (hit !== undefined) return hit;
   const result = evalCondition(condition) === true;
-  cache.set(condition, result);
+  fifoSet(cache, condition, result, SUPPORTS_CACHE_LIMIT);
   return result;
 }
 
@@ -209,24 +214,37 @@ function evalCondition(input: string): Tri {
   const s = input.trim();
   if (s.length === 0) return null;
 
-  // `not <supports-in-parens>`. The keyword needs trailing whitespace:
-  // `not(...)` tokenizes as a function token, which is <general-enclosed>.
   if (startsWithBoolKeyword(s, 'not')) {
     const inner = evalInParens(s.slice(3).trim());
     return inner === null ? null : !inner;
   }
 
-  const split = splitTopLevelKeyword(s);
-  if (split === null) return null;
-  if (split.op === null) return evalInParens(s);
+  return evalBoolCondition(s, evalInParens);
+}
 
-  let acc = split.op === 'and';
-  for (let i = 0; i < split.terms.length; i++) {
-    const r = evalInParens(split.terms[i]);
-    if (r === null) return null;
-    acc = split.op === 'and' ? acc && r : acc || r;
+function hasTopLevelSemicolon(value: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i);
+    if (c === 0x22 || c === 0x27) {
+      const quote = c;
+      i++;
+      while (i < value.length) {
+        const d = value.charCodeAt(i);
+        if (d === 0x5c) {
+          i += 2;
+          continue;
+        }
+        if (d === quote) break;
+        i++;
+      }
+      continue;
+    }
+    if (c === 0x28 || c === 0x5b || c === 0x7b) depth++;
+    else if ((c === 0x29 || c === 0x5d || c === 0x7d) && depth > 0) depth--;
+    else if (c === 0x3b && depth === 0) return true;
   }
-  return acc;
+  return false;
 }
 
 function evalInParens(input: string): Tri {
@@ -234,29 +252,24 @@ function evalInParens(input: string): Tri {
   if (s.length === 0) return null;
 
   if (s.charCodeAt(0) === 0x28 /* ( */) {
-    // The group must span the whole term.
     if (findMatchingParen(s, 0) !== s.length - 1) return null;
     const inner = s.slice(1, -1).trim();
     const innerSplit = splitTopLevelKeyword(inner);
-    // Nested condition forms recurse; everything else is a declaration
-    // or <general-enclosed>.
     if (
       startsWithBoolKeyword(inner, 'not') ||
       inner.charCodeAt(0) === 0x28 ||
       innerSplit === null ||
       innerSplit.op !== null
     ) {
-      return evalCondition(inner);
+      const r = evalCondition(inner);
+      return r === null ? false : r;
     }
     const colon = inner.indexOf(':');
     if (colon !== -1) {
       const prop = inner.slice(0, colon).trim();
-      // Anything that is not a plain property name (e.g. a nested
-      // function before the colon) is <general-enclosed>: false.
       if (!PROP_NAME_RE.test(prop)) return false;
       let value = inner.slice(colon + 1).trim();
-      // "Declaration cannot include semicolon" (grammar-invalid).
-      if (value.indexOf(';') !== -1) return null;
+      if (hasTopLevelSemicolon(value)) return null;
       // `!important` is part of <declaration> and does not affect
       // support; any other `!` token invalidates the declaration leaf.
       value = value.replace(IMPORTANT_TAIL_RE, '').trim();
@@ -296,10 +309,11 @@ function selectorSupported(sel: string): boolean {
   return cls.kind !== 'unsupported';
 }
 
-/** Dual-emitted and engine-lifted keys handled by the native compiler rather than raw RN style props. */
 const ENGINE_SUPPORTED_KEYS = new Set([
+  ...ANIMATION_LONGHAND_KEYS,
+  ...TRANSITION_LONGHAND_KEYS,
+  'accentColor',
   'anchorName',
-  'animationName',
   'backgroundBlendMode',
   'backgroundImage',
   'backgroundPosition',
@@ -310,15 +324,61 @@ const ENGINE_SUPPORTED_KEYS = new Set([
   'containerType',
   'fieldSizing',
   'positionAnchor',
+  'scrollTimelineAxis',
   'scrollTimelineName',
   'transition',
-  'transitionBehavior',
-  'transitionDelay',
-  'transitionDuration',
-  'transitionProperty',
-  'transitionTimingFunction',
+  'viewTimelineAxis',
+  'viewTimelineInset',
   'viewTimelineName',
 ]);
+
+const RN_ENUM_KEYWORDS: Readonly<Record<string, ReadonlySet<string>>> = {
+  alignContent: new Set([
+    'center',
+    'flex-end',
+    'flex-start',
+    'space-around',
+    'space-between',
+    'space-evenly',
+    'stretch',
+  ]),
+  alignItems: new Set(['baseline', 'center', 'flex-end', 'flex-start', 'stretch']),
+  alignSelf: new Set(['auto', 'baseline', 'center', 'flex-end', 'flex-start', 'stretch']),
+  boxSizing: new Set(['border-box', 'content-box']),
+  display: new Set(['contents', 'flex', 'none']),
+  flexDirection: new Set(['column', 'column-reverse', 'row', 'row-reverse']),
+  flexWrap: new Set(['nowrap', 'wrap', 'wrap-reverse']),
+  justifyContent: new Set([
+    'center',
+    'flex-end',
+    'flex-start',
+    'space-around',
+    'space-between',
+    'space-evenly',
+  ]),
+  overflow: new Set(['hidden', 'scroll', 'visible']),
+  pointerEvents: new Set(['auto', 'box-none', 'box-only', 'none']),
+  position: new Set(['absolute', 'fixed', 'relative', 'static', 'sticky']),
+  userSelect: new Set(['all', 'auto', 'contain', 'none', 'text']),
+};
+
+const VALID_NOOP_VALUES: Readonly<Record<string, ReadonlySet<string>>> = {
+  caret: new Set(['auto']),
+  'caret-color': new Set(['auto']),
+  'max-height': new Set(['initial', 'unset']),
+  'max-width': new Set(['initial', 'unset']),
+  'text-wrap': new Set(['auto', 'auto wrap', 'wrap', 'wrap auto']),
+  'text-wrap-mode': new Set(['wrap']),
+  'text-wrap-style': new Set(['auto']),
+  'white-space': new Set(['normal']),
+  'z-index': new Set(['initial', 'unset']),
+};
+
+function isValidNoOpDeclaration(prop: string, value: string): boolean {
+  const allowed = VALID_NOOP_VALUES[prop.trim().toLowerCase()];
+  if (allowed === undefined) return false;
+  return allowed.has(value.trim().toLowerCase().replace(/\s+/g, ' '));
+}
 
 function declarationSupported(prop: string, value: string): boolean {
   const partial = runWithWarningsSuppressed(() => transformDecl(prop, value));
@@ -334,6 +394,18 @@ function declarationSupported(prop: string, value: string): boolean {
     ) {
       return false;
     }
+    const allowed = RN_ENUM_KEYWORDS[key];
+    if (allowed !== undefined) {
+      const v = partial[key];
+      if (
+        typeof v !== 'string' ||
+        (!allowed.has(v.toLowerCase()) &&
+          indexOfUnquotedSubstring(v, 'var(', 0) === -1 &&
+          buildResolver(v, key) === null)
+      ) {
+        return false;
+      }
+    }
   }
-  return emitted;
+  return emitted || isValidNoOpDeclaration(prop, value);
 }

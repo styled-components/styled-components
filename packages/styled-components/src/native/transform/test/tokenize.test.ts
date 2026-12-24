@@ -438,4 +438,9 @@ describe('sanitization', () => {
     const tokens = tokenize('10px​20px‌30px‍40px﻿50px');
     expect(tokens.map(t => t.value)).toEqual([10, 20, 30, 40, 50]);
   });
+
+  it('preserves \\x01 escape bytes inside createTheme sentinels', () => {
+    const sentinel = '\0sc:colors.overlay:rgba(0\x01c\x01s0\x01c\x01s0\x01c\x01s0.4)';
+    expect(sanitizeValue(sentinel)).toBe(sentinel);
+  });
 });

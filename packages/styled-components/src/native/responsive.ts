@@ -561,7 +561,7 @@ function expandCustomMedia(name: string, visited: Set<string>): Feature {
   return { kind: 'or', terms: branches };
 }
 
-const RESOLUTION_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(dppx|x|dpi|dpcm)$/i;
+const RESOLUTION_RE = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(dppx|x|dpi|dpcm)$/i;
 
 function parseResolution(raw: string): number | null {
   const m = RESOLUTION_RE.exec(raw.trim());
@@ -574,7 +574,7 @@ function parseResolution(raw: string): number | null {
   return (num * 2.54) / 96;
 }
 
-const RATIO_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(?:\s*\/\s*([+-]?(?:\d+\.?\d*|\.\d+)))?$/;
+const RATIO_RE = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(?:\s*\/\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+)))?$/;
 
 function parseRatio(r: string): number | null {
   const m = RATIO_RE.exec(r.trim());
@@ -665,7 +665,7 @@ function findDimension(tokens: string[]): { dim: Dimension; tokenIndex: number }
   return null;
 }
 
-const LENGTH_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|em|rem)?$/i;
+const LENGTH_RE = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(px|em|rem)?$/i;
 
 function parseLength(v: string): number {
   const m = LENGTH_RE.exec(v.trim());

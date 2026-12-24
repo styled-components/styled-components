@@ -1,5 +1,6 @@
 import type { Dict } from '../../../types';
 import { getAnchorRect } from '../../anchorRegistry';
+import { skipQuotedString } from '../../boolCondition';
 import { warnOnce } from '../dev';
 import { tokenize } from '../tokenize';
 import { Token, TokenKind } from '../tokens';
@@ -48,6 +49,10 @@ function splitArgs(argsRaw: string): { head: Token[]; fallbackRaw: string | null
   let depth = 0;
   for (let i = 0; i < argsRaw.length; i++) {
     const c = argsRaw.charCodeAt(i);
+    if (c === 0x22 || c === 0x27) {
+      i = skipQuotedString(argsRaw, i, c);
+      continue;
+    }
     if (c === 0x28) depth++;
     else if (c === 0x29) depth--;
     else if (c === 0x2c && depth === 0) {

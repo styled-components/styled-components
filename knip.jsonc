@@ -35,12 +35,17 @@
       "ignoreDependencies": ["@babel/runtime"]
     },
     "packages/native-showcase": {
-      // Expo config plugins are referenced from app.json; Windows entry & shims are resolved by metro.config.js.
-      "entry": ["plugins/**/*.js", "index.windows.js", "src/windows/shims/**/*.{ts,tsx}"],
+      // Expo config plugins are referenced from app.json; desktop entries & shims are resolved by metro.config.js.
+      "entry": [
+        "plugins/**/*.js",
+        "index.macos.js",
+        "index.windows.js",
+        "src/desktop/shims/**/*.{ts,tsx}"
+      ],
       "ignoreDependencies": [
         // Babel engine, resolved by Metro/expo tooling rather than imported.
         "@babel/core",
-        // Resolved from react-native-windows's store slot by metro.config.js.
+        // Resolved from react-native-windows / react-native-macos store slots by metro.config.js.
         "@react-native/assets-registry",
         // Not referenced anywhere in the app; knip infers it from expo config.
         "expo-updates"
@@ -64,7 +69,7 @@
         "test-types/intrinsic-elements-index-signature.tsx",
         // Consumer fixture compiled against the built dist by scripts/typeCheckDist.mjs.
         "test-types/published-types-consumer.tsx",
-        // Bun CPU-profiling harnesses, run directly (see AGENTS.md "Profiling").
+        // Bun CPU-profiling harnesses, run directly (see docs/profiling.md).
         "src/parser/profile-harness.ts",
         "src/native/profile*.ts",
         "src/native/bunProfileGlobals.ts"

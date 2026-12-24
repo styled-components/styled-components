@@ -88,14 +88,21 @@ function getScrollerBase(alias: string): NativeTarget {
   return base;
 }
 
+const cachedFactories = new Map<KnownComponents, unknown>();
+
 aliases.forEach(alias =>
   Object.defineProperty(styled, alias, {
     enumerable: true,
     configurable: false,
     get() {
+      const cached = cachedFactories.get(alias);
+      if (cached !== undefined) return cached;
       if (alias in reactNative && reactNative[alias]) {
-        if (SCROLLER_ALIASES.has(alias)) return styled(getScrollerBase(alias));
-        return styled(reactNative[alias] as NativeTarget);
+        const factory = SCROLLER_ALIASES.has(alias)
+          ? styled(getScrollerBase(alias))
+          : styled(reactNative[alias] as NativeTarget);
+        cachedFactories.set(alias, factory);
+        return factory;
       }
 
       throw new Error(

@@ -2,6 +2,7 @@ import { Dict } from '../../types';
 import * as $ from '../../utils/charCodes';
 import { camelize } from '../camelize';
 import {
+  getReactNativePlatformOS,
   runWithWarningsSuppressed,
   warnIfAndroidSkew,
   warnIfIosGatedFilter,
@@ -50,10 +51,12 @@ const SINGLE_PASSTHROUGH_HANDLERS: Record<string, SinglePassthroughHandler> = {
   boxShadow: value => ({ boxShadow: maybeExpandBoxShadowSystemColors(value) }),
   direction: value => ({ direction: value, writingDirection: value }),
   filter: value => ({ filter: maybeExpandFilterDropShadowSystemColors(value) }),
-  isolation: value =>
-    value === 'isolate'
-      ? { isolation: value, renderToHardwareTextureAndroid: true }
-      : { isolation: value },
+  isolation: value => {
+    if (value !== 'isolate') return { isolation: value };
+    return getReactNativePlatformOS() === 'macos'
+      ? { isolation: value, renderToHardwareTextureAndroid: true, shouldRasterizeIOS: true }
+      : { isolation: value, renderToHardwareTextureAndroid: true };
+  },
 };
 
 /**
@@ -120,6 +123,7 @@ function transformValue(prop: string, rawValue: string): Dict<unknown> {
   if (
     isColorKey(camel) &&
     camel !== 'accentColor' &&
+    camel !== 'caretColor' &&
     rawValue.length > 0 &&
     rawValue.indexOf(' ') === -1 &&
     rawValue.indexOf('(') === -1 &&
@@ -280,16 +284,20 @@ function transformValue(prop: string, rawValue: string): Dict<unknown> {
     if (colorMath !== undefined) {
       tokens = tokens ?? tokenize(rawValue);
       if (tokens.length === 1 && tokens[0].kind === TokenKind.Function) {
-        const hex = colorMath.staticColorFunctionToHex(tokens[0]);
+        const tok = tokens[0];
+        const hex = runWithWarningsSuppressed(() => colorMath.staticColorFunctionToHex(tok));
         if (hex !== null) return { [camel]: hex };
       }
-      if (__DEV__ && buildResolver(rawValue, camel) === null) {
-        warnOnce(
-          'native-modern-color-cant-fold',
-          `the value "${rawValue}" for "${camel}" uses a modern color form React Native cannot render directly. ` +
-            `Use a literal \`#hex\`, \`rgb()\`, or \`hsl()\` value, or make sure any color math can be resolved before render.`,
-          camel + ':' + rawValue
-        );
+      if (buildResolver(rawValue, camel) === null) {
+        if (__DEV__) {
+          warnOnce(
+            'native-modern-color-cant-fold',
+            `the value "${rawValue}" for "${camel}" uses a modern color form React Native cannot render directly. ` +
+              `Use a literal \`#hex\`, \`rgb()\`, or \`hsl()\` value, or make sure any color math can be resolved before render.`,
+            camel + ':' + rawValue
+          );
+        }
+        return {};
       }
     }
   }

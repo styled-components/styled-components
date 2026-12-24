@@ -12,6 +12,10 @@ const steps = [
   { label: 'test:changeset-changelog', args: ['run', 'test:changeset-changelog'] },
   { label: 'test:effect-gate', args: ['run', 'test:effect-gate'] },
   {
+    label: 'typecheck (native-showcase)',
+    args: ['--filter', 'native-showcase', 'run', 'typecheck'],
+  },
+  {
     label: 'native profile harness smoke',
     args: ['--filter', 'styled-components', 'exec', 'bun', 'src/native/profile-pipeline.ts'],
     env: { SC_PROFILE_SMOKE: '1' },

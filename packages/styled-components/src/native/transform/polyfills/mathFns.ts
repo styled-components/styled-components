@@ -1,6 +1,8 @@
+import { skipQuotedString } from '../../boolCondition';
 import { warnOnce } from '../dev';
 import { opToken, Token, TokenKind } from '../tokens';
 import { tokenizeFunctionArgs } from '../tokenize';
+import { ABSOLUTE_LENGTH_PX_PER_UNIT } from '../units';
 
 /**
  * Compile-time resolution for `min()` / `max()` / `clamp()` / `calc()`
@@ -47,6 +49,10 @@ export function expandBareParens(value: string): string {
   let rewrote = false;
   for (let i = 0; i < value.length; i++) {
     const c = value.charCodeAt(i);
+    if (c === 0x22 || c === 0x27) {
+      i = skipQuotedString(value, i, c);
+      continue;
+    }
     if (c === 0x28 /* ( */) {
       const prev = i > 0 ? value.charCodeAt(i - 1) : -1;
       const isFunctionCall = prev !== -1 && isIdentEndChar(prev);
@@ -602,7 +608,9 @@ function toNumeric(
   if (t.kind === TokenKind.Length) {
     if (t.unit === 'px' || t.unit === '') return { value: t.value, unit: t.unit || '' };
     if (t.value === 0) return { value: 0, unit: 'px' };
-    return null; // em/rem/vh/etc.; dynamic, caller defers
+    const absRatio = ABSOLUTE_LENGTH_PX_PER_UNIT[t.unit];
+    if (absRatio !== undefined) return { value: t.value * absRatio, unit: 'px' };
+    return null;
   }
   if (t.kind === TokenKind.Percent) return { value: t.value, unit: '%' };
   if (t.kind === TokenKind.Angle) {

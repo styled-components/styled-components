@@ -83,12 +83,12 @@ function isGenericFamilyKeyword(name: string): name is GenericFamilyKeyword {
   return GENERIC_KEYWORDS.has(name);
 }
 
-let osCache: 'android' | 'ios' | 'unknown' | 'windows' | null = null;
+let osCache: 'android' | 'ios' | 'macos' | 'unknown' | 'windows' | null = null;
 
-function getPlatformOS(): 'android' | 'ios' | 'unknown' | 'windows' {
+function getPlatformOS(): 'android' | 'ios' | 'macos' | 'unknown' | 'windows' {
   if (osCache !== null) return osCache;
   const os = getReactNativePlatformOS();
-  osCache = os === 'ios' || os === 'android' || os === 'windows' ? os : 'unknown';
+  osCache = os === 'ios' || os === 'android' || os === 'macos' || os === 'windows' ? os : 'unknown';
   return osCache;
 }
 
@@ -113,7 +113,11 @@ export function resolveGenericFamily(keyword: string): string {
   if (!isGenericFamilyKeyword(lower)) return keyword;
   const os = getPlatformOS();
   const table =
-    os === 'ios' ? IOS_GENERICS : os === 'windows' ? WINDOWS_GENERICS : ANDROID_GENERICS;
+    os === 'ios' || os === 'macos'
+      ? IOS_GENERICS
+      : os === 'windows'
+        ? WINDOWS_GENERICS
+        : ANDROID_GENERICS;
   return table[lower];
 }
 

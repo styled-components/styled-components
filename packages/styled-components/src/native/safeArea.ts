@@ -15,8 +15,13 @@
  */
 
 import React from 'react';
-import type { SafeAreaInsets } from './transform/polyfills/resolvers';
 import { warnOnce } from '../utils/warnOnce';
+import {
+  NativeStyleContext,
+  type NativeStyleContextValue,
+  useNativeStyleContext,
+} from './NativeStyleContext';
+import type { SafeAreaInsets } from './transform/polyfills/resolvers';
 
 export type { SafeAreaInsets };
 
@@ -28,17 +33,6 @@ export const EMPTY_SAFE_AREA_INSETS: SafeAreaInsets = Object.freeze({
 });
 
 type InsetsContext = React.Context<SafeAreaInsets | null>;
-
-/**
- * Explicit inset source, overriding the peer read. Fed by
- * {@link SafeAreaInsetsProvider}; `null` means "no explicit value", so
- * resolution falls through to the peer and then to zeros.
- */
-const EXPLICIT_INSETS_CONTEXT: InsetsContext = React.createContext<SafeAreaInsets | null>(null);
-EXPLICIT_INSETS_CONTEXT.displayName = 'StyledComponentsSafeAreaInsets';
-
-/** Used when the optional peer is absent so `useContext` stays unconditional. */
-const FALLBACK_INSETS_CONTEXT: InsetsContext = React.createContext<SafeAreaInsets | null>(null);
 
 let peerPresent: boolean | undefined;
 let SafeAreaInsetsContext: InsetsContext | undefined;
@@ -71,9 +65,13 @@ function loadPeer(): void {
  * installed and no explicit provider supplies insets.
  */
 export function useSafeAreaInsets(warnIfNoSource = false): SafeAreaInsets {
-  const explicit = React.useContext(EXPLICIT_INSETS_CONTEXT);
+  const explicit = useNativeStyleContext().safeAreaInsets;
   loadPeer();
-  const fromPeer = React.useContext(SafeAreaInsetsContext ?? FALLBACK_INSETS_CONTEXT);
+  const peerValue = React.useContext(
+    (SafeAreaInsetsContext ?? NativeStyleContext) as React.Context<unknown>
+  );
+  const fromPeer =
+    SafeAreaInsetsContext !== undefined ? (peerValue as SafeAreaInsets | null) : null;
   if (__DEV__ && warnIfNoSource && explicit === null && !peerPresent) {
     warnOnce(
       'native-safe-area-no-source',
@@ -111,11 +109,13 @@ export function SafeAreaInsetsProvider({
   children,
   insets,
 }: SafeAreaInsetsProviderProps): React.ReactElement {
-  // Memoize by value so a caller passing an inline `insets={{...}}` object
-  // does not hand every safe-area descendant a fresh context reference each
-  // render, which would re-render them all.
+  const outer = useNativeStyleContext();
   const value = React.useMemo(() => insets, [insets.top, insets.right, insets.bottom, insets.left]);
-  return React.createElement(EXPLICIT_INSETS_CONTEXT.Provider, { value }, children);
+  const nextValue = React.useMemo<NativeStyleContextValue>(
+    () => ({ ...outer, safeAreaInsets: value }),
+    [outer, value]
+  );
+  return React.createElement(NativeStyleContext.Provider, { value: nextValue }, children);
 }
 
 /** Test-only: clear the cached require so mocks can be swapped mid-suite. */

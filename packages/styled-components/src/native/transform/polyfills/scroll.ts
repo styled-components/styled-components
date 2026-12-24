@@ -9,6 +9,7 @@ import { warnOnce } from '../dev';
 import { register } from '../shorthands';
 import { Token, TokenKind } from '../tokens';
 import { TokenStream } from '../tokenStream';
+import { ABSOLUTE_LENGTH_PX_PER_UNIT } from '../units';
 
 interface ScrollEdgeBox {
   bottom: number;
@@ -23,8 +24,13 @@ function parseEdgeLength(token: Token, allowAuto: boolean, allowNegative: boolea
   }
   let v: number;
   if (token.kind === TokenKind.Length) {
-    if (token.unit !== 'px' && token.unit !== 'dp' && token.unit !== 'pt') return null;
-    v = token.value;
+    if (token.value === 0) {
+      v = 0;
+    } else {
+      const ratio = ABSOLUTE_LENGTH_PX_PER_UNIT[token.unit];
+      if (ratio === undefined) return null;
+      v = token.value * ratio;
+    }
   } else if (token.kind === TokenKind.Number && token.value === 0) {
     v = 0;
   } else {

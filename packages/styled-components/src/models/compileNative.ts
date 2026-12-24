@@ -29,7 +29,6 @@ import {
 } from '../native/transform/passthrough';
 import {
   buildResolver,
-  indexOfUnquotedSubstring,
   ResolveEnv,
   Resolver,
   substituteVars,
@@ -66,13 +65,11 @@ import { tokenize } from '../native/transform/tokenize';
 import { TokenKind } from '../native/transform/tokens';
 import {
   ANIMATION_LONGHAND_KEYS,
+  type AnimationDescriptor,
+  type EasingDescriptor,
+  type TimelineAxis,
   TRANSITION_LONGHAND_KEYS,
-} from '../native/animation/parse-shorthand';
-import type {
-  AnimationDescriptor,
-  EasingDescriptor,
-  TimelineAxis,
-  TransitionDescriptor,
+  type TransitionDescriptor,
 } from '../native/animation/types';
 import { AUTO_TIMELINE } from '../native/animation/types';
 import { parse } from '../parser/parser';
@@ -536,11 +533,6 @@ export interface SpecialCaseMeta {
   priority?: number;
 }
 
-// `View` props inherit broadly via React Native's `ViewProps`: every
-// touchable / scrollable / Text-derived primitive accepts these. Spelling
-// out the realistic targets keeps the dev warning useful when a consumer
-// types `interactivity: inert` on a component that genuinely can't accept
-// the prop.
 const VIEW_LIKE_TARGETS: ReadonlyArray<string> = [
   'View',
   'Text',
@@ -555,112 +547,127 @@ const VIEW_LIKE_TARGETS: ReadonlyArray<string> = [
   'VirtualizedList',
 ];
 
+const SCROLL_TARGETS: ReadonlyArray<string> = [
+  'ScrollView',
+  'FlatList',
+  'SectionList',
+  'VirtualizedList',
+];
+const TEXT_TARGETS: ReadonlyArray<string> = ['Text', 'TextInput', 'VirtualText'];
+const TEXT_ONLY_TARGETS: ReadonlyArray<string> = ['Text', 'VirtualText'];
+const TEXT_INPUT_TARGETS: ReadonlyArray<string> = ['TextInput'];
+
 export const SPECIAL_CASE_PROPS: Record<string, SpecialCaseMeta> = {
-  numberOfLines: {
-    validOn: ['Text', 'TextInput', 'VirtualText'],
-    source: 'line-clamp / text-wrap: nowrap',
+  accessibilityElementsHidden: {
+    priority: 1,
+    source: __DEV__ ? 'interactivity' : '',
+    validOn: VIEW_LIKE_TARGETS,
   },
-  ellipsizeMode: {
-    validOn: ['Text', 'TextInput', 'VirtualText'],
-    source: 'text-overflow / text-wrap: nowrap',
+  android_hyphenationFrequency: {
+    source: __DEV__ ? 'hyphens' : '',
+    validOn: TEXT_ONLY_TARGETS,
   },
   bounces: {
-    validOn: ['ScrollView', 'FlatList', 'SectionList', 'VirtualizedList'],
-    source: 'overscroll-behavior',
+    source: __DEV__ ? 'overscroll-behavior' : '',
+    validOn: SCROLL_TARGETS,
   },
-  overScrollMode: {
-    validOn: ['ScrollView', 'FlatList', 'SectionList', 'VirtualizedList'],
-    source: 'overscroll-behavior',
-  },
-  showsVerticalScrollIndicator: {
-    validOn: ['ScrollView', 'FlatList', 'SectionList', 'VirtualizedList'],
-    source: 'scrollbar-width',
-  },
-  showsHorizontalScrollIndicator: {
-    validOn: ['ScrollView', 'FlatList', 'SectionList', 'VirtualizedList'],
-    source: 'scrollbar-width',
-  },
-  // scroll-snap-type lifts. RN derives snap behavior from the scroller's
-  // own props, so the polyfill approximates CSS scroll snap: `mandatory`
-  // lifts pagingEnabled + decelerationRate (plus the JS settle corrector,
-  // see native/snapSettle.ts); `proximity` lifts snapToAlignment +
-  // decelerationRate. User-supplied snapToInterval / snapToOffsets win
-  // over the paging approximation (RN treats them as overriding
-  // pagingEnabled).
-  snapToAlignment: {
-    validOn: ['ScrollView', 'FlatList', 'SectionList', 'VirtualizedList'],
-    source: 'scroll-snap-type',
+  cursorColor: {
+    source: __DEV__ ? 'caret-color' : '',
+    validOn: TEXT_INPUT_TARGETS,
   },
   decelerationRate: {
-    validOn: ['ScrollView', 'FlatList', 'SectionList', 'VirtualizedList'],
-    source: 'scroll-snap-type',
+    source: __DEV__ ? 'scroll-snap-type' : '',
+    validOn: SCROLL_TARGETS,
   },
-  pagingEnabled: {
-    validOn: ['ScrollView', 'FlatList', 'SectionList', 'VirtualizedList'],
-    source: 'scroll-snap-type',
-  },
-  trackColor: { validOn: ['Switch'], source: 'accent-color' },
-  // Android-only Text prop (API 23+); silently dropped on iOS by RN's own
-  // view-prop filter. Maps text-wrap balance / pretty into Android's line-
-  // breaking modes; iOS has no equivalent in 0.85.
-  textBreakStrategy: { validOn: ['Text', 'VirtualText'], source: 'text-wrap' },
-  // Android-only Text prop. The hyphens polyfill emits this so `hyphens:
-  // auto` reaches Android's system hyphenator instead of being dropped as
-  // an unknown style key.
-  android_hyphenationFrequency: { validOn: ['Text', 'VirtualText'], source: 'hyphens' },
-  // Android-only View prop. `isolation: isolate` lifts it so the element
-  // renders into its own compositing surface and blended descendants
-  // composite against the group instead of the page; iOS drops the prop
-  // via RN's own view-prop filter and honors the `isolation` style key.
-  renderToHardwareTextureAndroid: { validOn: [...VIEW_LIKE_TARGETS], source: 'isolation' },
-  // <Image> only. The polyfill lifts a `resizeMode` prop carrying the
-  // spec-mapped value.
-  resizeMode: { validOn: ['Image'], source: 'object-fit' },
-  // Android-only TextInput prop. iOS drops; rationale in
-  // `native/transform/polyfills/caretColor.ts`.
-  cursorColor: { validOn: ['TextInput'], source: 'caret-color' },
-  // iOS TextInput tint for the caret and the selection highlight. Also lifted
-  // from `&::selection` on TextInput / Text.
-  selectionColor: { validOn: ['TextInput', 'Text'], source: 'caret-color / ::selection' },
-  // TextInput placeholder text color, lifted from `&::placeholder` / `&::-webkit-input-placeholder`.
-  placeholderTextColor: { validOn: ['TextInput'], source: '::placeholder' },
-  // `interactivity: inert`: RN has no `inert` prop, so the polyfill lifts
-  // the six underlying surfaces individually. Priority over author props
-  // is required: hit-testing must act as if `pointer-events` were `none`
-  // regardless of its actual value, and equivalent for the a11y / focus /
-  // selection / editable surfaces.
-  pointerEvents: { validOn: VIEW_LIKE_TARGETS, source: 'interactivity', priority: 1 },
-  accessibilityElementsHidden: {
-    validOn: VIEW_LIKE_TARGETS,
-    source: 'interactivity',
+  editable: {
     priority: 1,
+    source: __DEV__ ? 'interactivity' : '',
+    validOn: TEXT_INPUT_TARGETS,
+  },
+  ellipsizeMode: {
+    source: __DEV__ ? 'text-overflow / text-wrap: nowrap' : '',
+    validOn: TEXT_TARGETS,
+  },
+  focusable: {
+    priority: 1,
+    source: __DEV__ ? 'interactivity' : '',
+    validOn: VIEW_LIKE_TARGETS,
   },
   importantForAccessibility: {
+    priority: 1,
+    source: __DEV__ ? 'interactivity' : '',
     validOn: VIEW_LIKE_TARGETS,
-    source: 'interactivity',
-    priority: 1,
   },
-  focusable: { validOn: VIEW_LIKE_TARGETS, source: 'interactivity', priority: 1 },
-  // Text-selection suppression for `interactivity: inert`: text
-  // selection must act as if `user-select` was `none`.
+  multiline: {
+    source: __DEV__ ? 'field-sizing' : '',
+    validOn: TEXT_INPUT_TARGETS,
+  },
+  numberOfLines: {
+    source: __DEV__ ? 'line-clamp / text-wrap: nowrap' : '',
+    validOn: TEXT_TARGETS,
+  },
+  overScrollMode: {
+    source: __DEV__ ? 'overscroll-behavior' : '',
+    validOn: SCROLL_TARGETS,
+  },
+  pagingEnabled: {
+    source: __DEV__ ? 'scroll-snap-type' : '',
+    validOn: SCROLL_TARGETS,
+  },
+  placeholderTextColor: {
+    source: __DEV__ ? '::placeholder' : '',
+    validOn: TEXT_INPUT_TARGETS,
+  },
+  pointerEvents: {
+    priority: 1,
+    source: __DEV__ ? 'interactivity' : '',
+    validOn: VIEW_LIKE_TARGETS,
+  },
+  renderToHardwareTextureAndroid: {
+    source: __DEV__ ? 'isolation' : '',
+    validOn: VIEW_LIKE_TARGETS,
+  },
+  resizeMode: {
+    source: __DEV__ ? 'object-fit' : '',
+    validOn: ['Image'],
+  },
+  secureTextEntry: {
+    source: __DEV__ ? 'input-security' : '',
+    validOn: TEXT_INPUT_TARGETS,
+  },
   selectable: {
-    validOn: ['Text', 'TextInput', 'VirtualText'],
-    source: 'interactivity',
     priority: 1,
+    source: __DEV__ ? 'interactivity' : '',
+    validOn: TEXT_TARGETS,
   },
-  // Editable suppression; same spec section: "If the element or text
-  // node is editable, it must behave as if it was non-editable." RN's
-  // TextInput exposes editability via `editable`.
-  editable: { validOn: ['TextInput'], source: 'interactivity', priority: 1 },
-  // `field-sizing: content` lifts `multiline: true` so the user can
-  // write a single CSS declaration on a single-line `styled.TextInput`
-  // and get an autosizing multiline field; RN's shadow-view measure
-  // callback then grows the view to its natural text size. Explicit
-  // `multiline={false}` from the user still wins (special cases spread
-  // with user props winning), and the render path dev-warns when that
-  // happens since the autosize behavior is voided.
-  multiline: { validOn: ['TextInput'], source: 'field-sizing' },
-  secureTextEntry: { source: 'input-security', validOn: ['TextInput'] },
+  selectionColor: {
+    source: __DEV__ ? 'caret-color / ::selection' : '',
+    validOn: ['TextInput', 'Text'],
+  },
+  shouldRasterizeIOS: {
+    source: __DEV__ ? 'isolation' : '',
+    validOn: VIEW_LIKE_TARGETS,
+  },
+  showsHorizontalScrollIndicator: {
+    source: __DEV__ ? 'scrollbar-width' : '',
+    validOn: SCROLL_TARGETS,
+  },
+  showsVerticalScrollIndicator: {
+    source: __DEV__ ? 'scrollbar-width' : '',
+    validOn: SCROLL_TARGETS,
+  },
+  snapToAlignment: {
+    source: __DEV__ ? 'scroll-snap-type' : '',
+    validOn: SCROLL_TARGETS,
+  },
+  textBreakStrategy: {
+    source: __DEV__ ? 'text-wrap' : '',
+    validOn: TEXT_ONLY_TARGETS,
+  },
+  trackColor: {
+    source: __DEV__ ? 'accent-color' : '',
+    validOn: ['Switch'],
+  },
 };
 
 /**
@@ -951,10 +958,24 @@ const KEY_CLASSES = new Map<string, number>([
 ]);
 
 /** The classes of the keys a style object declares (`in`, so an explicit `undefined` counts). */
+function hasBackgroundImageUrl(value: unknown): boolean {
+  if (typeof value !== 'string' || value.indexOf('(') === -1) return false;
+  const lower = value.toLowerCase();
+  return lower.includes('url(') || lower.includes('image-set(');
+}
+
 function objectKeyClasses(style: Dict<unknown> | undefined): number {
   let classes = 0;
   if (style === undefined) return classes;
-  for (const key in style) classes |= KEY_CLASSES.get(key) ?? 0;
+  for (const key in style) {
+    classes |= KEY_CLASSES.get(key) ?? 0;
+    if (
+      (key === 'backgroundImage' || key === 'experimental_backgroundImage') &&
+      hasBackgroundImageUrl(style[key])
+    ) {
+      classes |= KeyClass.Blend;
+    }
+  }
   return classes;
 }
 
@@ -971,7 +992,11 @@ function listKeyClasses(
   let classes = 0;
   if (list === undefined) return classes;
   for (let i = 0; i < list.length; i++) {
-    classes |= KEY_CLASSES.get(deferred ? camelize(list[i][0]) : list[i][0]) ?? 0;
+    const key = deferred ? camelize(list[i][0]) : list[i][0];
+    classes |= KEY_CLASSES.get(key) ?? 0;
+    if (deferred && (key === 'backgroundImage' || key === 'background')) {
+      classes |= KeyClass.Blend;
+    }
   }
   return classes;
 }
@@ -1106,6 +1131,7 @@ function extractSticky(base: Dict<unknown>): {
   delete base.position;
   const stickyTop =
     typeof base.top === 'number' && Number.isFinite(base.top) ? base.top : undefined;
+  if (stickyTop !== undefined) delete base.top;
   return { sticky: true, stickyTop };
 }
 
@@ -1278,10 +1304,8 @@ function extractGrid(base: Dict<unknown>): {
 
 /**
  * Pull `fieldSizing` out of the resolved base into a top-level
- * `NativeStyles.fieldSizing` flag. Only the `content` value triggers
- * runtime work;`fixed` is the platform default and is a no-op even
- * if it shows up here. The render path reads this flag to decide
- * whether to engage the `useState`-backed autosize hook.
+ * `NativeStyles.fieldSizing` flag. Only `content` triggers runtime work;
+ * `fixed` is the platform default and is a no-op.
  *
  * Mutates `base` to remove the key so RN's style validator doesn't
  * warn about an unknown property.
@@ -1520,6 +1544,215 @@ function attachBucketExtras(
   if (varDeferred !== null && varDeferred.length > 0) entry.varDeferred = varDeferred;
 }
 
+const FOLDABLE_SENTINEL_KEYS: ReadonlySet<string> = new Set([
+  'transform',
+  PERSPECTIVE_SENTINEL_KEY,
+  TRANSLATE_SENTINEL_KEY,
+  ROTATE_SENTINEL_KEY,
+  SCALE_SENTINEL_KEY,
+  BOX_SHADOW_OFFSET_SENTINEL,
+  BOX_SHADOW_BLUR_SENTINEL,
+  BOX_SHADOW_SPREAD_SENTINEL,
+  BOX_SHADOW_COLOR_SENTINEL,
+  BOX_SHADOW_POSITION_SENTINEL,
+  BG_POS_X_SENTINEL,
+  BG_POS_Y_SENTINEL,
+  BG_REPEAT_X_SENTINEL,
+  BG_REPEAT_Y_SENTINEL,
+  OVERFLOW_X_SENTINEL_KEY,
+  OVERFLOW_Y_SENTINEL_KEY,
+  CORNER_SQUARE_SENTINEL_KEY,
+]);
+
+const FOLDED_OUTPUT_KEYS = [
+  'transform',
+  'boxShadow',
+  'experimental_backgroundPosition',
+  'backgroundPosition',
+  'experimental_backgroundRepeat',
+  'backgroundRepeat',
+  'overflow',
+] as const;
+
+function finalizeLayerSentinels(raw: Dict<unknown>, layer: Dict<unknown>): void {
+  foldTransformSentinels(raw, layer);
+  foldBoxShadowLonghands(raw, layer);
+  foldBackgroundAxisLonghands(raw, layer);
+  foldOverflowAxes(raw, layer);
+  foldCornerShapeSquare(raw, layer);
+}
+
+function isCssIdentChar(c: number): boolean {
+  return (
+    (c >= 0x41 && c <= 0x5a) ||
+    (c >= 0x61 && c <= 0x7a) ||
+    (c >= 0x30 && c <= 0x39) ||
+    c === 0x5f ||
+    c === 0x2d ||
+    c >= 0x80
+  );
+}
+
+function skipUrlSpan(value: string, openParenIdx: number): number {
+  const len = value.length;
+  let depth = 1;
+  let i = openParenIdx + 1;
+  while (i < len && depth > 0) {
+    const c = value.charCodeAt(i);
+    if (c === 0x5c) {
+      i += 2;
+      continue;
+    }
+    if (c === 0x22 || c === 0x27) {
+      const quote = c;
+      i++;
+      while (i < len) {
+        const d = value.charCodeAt(i);
+        if (d === 0x5c) {
+          i += 2;
+          continue;
+        }
+        if (d === quote) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (c === 0x28) depth++;
+    else if (c === 0x29) depth--;
+    i++;
+  }
+  return i;
+}
+
+function normalizeUnquotedVarCase(value: string): string | null {
+  if (value.indexOf('(') === -1) return null;
+  const len = value.length;
+  let found = false;
+  let out = '';
+  let last = 0;
+  let i = 0;
+  while (i < len) {
+    const c = value.charCodeAt(i);
+    if (c === 0x22 || c === 0x27) {
+      const quote = c;
+      i++;
+      while (i < len) {
+        const d = value.charCodeAt(i);
+        if (d === 0x5c) {
+          i += 2;
+          continue;
+        }
+        if (d === quote) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (
+      i + 3 < len &&
+      (c | 0x20) === 0x75 /* u */ &&
+      (value.charCodeAt(i + 1) | 0x20) === 0x72 /* r */ &&
+      (value.charCodeAt(i + 2) | 0x20) === 0x6c /* l */ &&
+      value.charCodeAt(i + 3) === 0x28 /* ( */ &&
+      (i === 0 || !isCssIdentChar(value.charCodeAt(i - 1)))
+    ) {
+      i = skipUrlSpan(value, i + 3);
+      continue;
+    }
+    if (
+      i + 3 < len &&
+      (c | 0x20) === 0x76 /* v */ &&
+      (value.charCodeAt(i + 1) | 0x20) === 0x61 /* a */ &&
+      (value.charCodeAt(i + 2) | 0x20) === 0x72 /* r */ &&
+      value.charCodeAt(i + 3) === 0x28 /* ( */ &&
+      (i === 0 || !isCssIdentChar(value.charCodeAt(i - 1)))
+    ) {
+      found = true;
+      if (c !== 0x76 || value.charCodeAt(i + 1) !== 0x61 || value.charCodeAt(i + 2) !== 0x72) {
+        out += value.slice(last, i) + 'var';
+        last = i + 3;
+      }
+      i += 4;
+      continue;
+    }
+    i++;
+  }
+  if (!found) return null;
+  return last === 0 ? value : out + value.slice(last);
+}
+
+const FOLDABLE_GROUP_BY_PROP: Readonly<Record<string, number>> = {
+  'background-position-x': 3,
+  'background-position-y': 3,
+  'background-repeat-x': 4,
+  'background-repeat-y': 4,
+  'box-shadow-blur': 2,
+  'box-shadow-color': 2,
+  'box-shadow-offset': 2,
+  'box-shadow-position': 2,
+  'box-shadow-spread': 2,
+  'overflow-x': 5,
+  'overflow-y': 5,
+  perspective: 1,
+  rotate: 1,
+  scale: 1,
+  transform: 1,
+  translate: 1,
+};
+
+const FOLDABLE_GROUP_KEYS: Readonly<Record<number, readonly string[]>> = {
+  1: [
+    PERSPECTIVE_SENTINEL_KEY,
+    TRANSLATE_SENTINEL_KEY,
+    ROTATE_SENTINEL_KEY,
+    SCALE_SENTINEL_KEY,
+    'transform',
+  ],
+  2: [
+    BOX_SHADOW_OFFSET_SENTINEL,
+    BOX_SHADOW_BLUR_SENTINEL,
+    BOX_SHADOW_SPREAD_SENTINEL,
+    BOX_SHADOW_COLOR_SENTINEL,
+    BOX_SHADOW_POSITION_SENTINEL,
+  ],
+  3: [BG_POS_X_SENTINEL, BG_POS_Y_SENTINEL],
+  4: [BG_REPEAT_X_SENTINEL, BG_REPEAT_Y_SENTINEL],
+  5: [OVERFLOW_X_SENTINEL_KEY, OVERFLOW_Y_SENTINEL_KEY],
+};
+
+function clearFoldableGroup(
+  group: number,
+  raw: Dict<unknown>,
+  base: Dict<unknown>,
+  important: Dict<unknown> | null,
+  resolvers: Array<[string, Resolver]>,
+  importantResolvers: Array<[string, Resolver]> | null
+): void {
+  const keys = FOLDABLE_GROUP_KEYS[group];
+  if (keys === undefined) return;
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    delete raw[k];
+    delete base[k];
+    if (important !== null) delete important[k];
+  }
+  if (group === 1) {
+    for (let i = resolvers.length - 1; i >= 0; i--) {
+      if (resolvers[i][0] === 'transform') resolvers.splice(i, 1);
+    }
+    if (importantResolvers !== null) {
+      for (let i = importantResolvers.length - 1; i >= 0; i--) {
+        if (importantResolvers[i][0] === 'transform') importantResolvers.splice(i, 1);
+      }
+    }
+  }
+}
+
 function processDecls(decls: StaticDeclNode[]): {
   raw: Dict<unknown>;
   base: Dict<unknown>;
@@ -1537,44 +1770,34 @@ function processDecls(decls: StaticDeclNode[]): {
   let customProperties: Map<string, string> | null = null;
   let varDeferred: Array<[string, string, boolean]> | null = null;
   let hasFoldableKey = false;
+  let varFoldableMask = 0;
   for (let i = 0; i < decls.length; i++) {
     const decl = decls[i];
     let partial: Dict<unknown>;
     const { prop } = decl;
     let { value } = decl;
     if (prop.charCodeAt(0) === 0x2d && prop.charCodeAt(1) === 0x2d) {
-      // Bare `--` is reserved for future use and must not become a
-      // custom property; drop silently so it never lands on the host.
       if (prop.length === 2) continue;
-      // `initial` resets a custom property to the guaranteed-invalid
-      // value, so it should never populate the cascade map.
       const cleaned = stripImportant(value);
       if (cleaned === 'initial') continue;
       if (customProperties === null) customProperties = new Map();
       customProperties.set(prop, cleaned);
       continue;
     }
-    // Stripping `!important` early lets the cache keys (pairCache by
-    // (prop, strippedValue) / staticDeclCache by decl-node) reuse the
-    // partial across same-value normal + important decls.
     const bangPos = findImportantStart(value);
     const isImportant = bangPos !== -1;
     if (isImportant) {
       value = stripImportant(value);
     }
-    if (indexOfUnquotedSubstring(value, 'var(--', 0) !== -1) {
-      // Defer to render time so the cascade map can supply the
-      // substitution; the runtime re-runs transformDecl on the
-      // substituted text so shorthand expansion still fires. The
-      // quote-aware scan keeps a literal `var(--` inside a CSS string
-      // (e.g. `content: "var(--brand)"`) from being mistakenly deferred.
+    const normalizedVar = normalizeUnquotedVarCase(value);
+    if (normalizedVar !== null) {
+      const group = FOLDABLE_GROUP_BY_PROP[prop.toLowerCase()];
+      if (group !== undefined) varFoldableMask |= 1 << group;
       if (varDeferred === null) varDeferred = [];
-      varDeferred.push([prop, value, isImportant]);
+      varDeferred.push([prop, normalizedVar, isImportant]);
       continue;
     }
     if (decl.dyn === true) {
-      // Dynamic-decl path: pairCache (string-keyed, whole-flush eviction).
-      // Key on the stripped value so importance is metadata, not storage.
       let inner = pairCache.get(prop);
       const hit = inner !== undefined ? inner.get(value) : undefined;
       if (hit !== undefined) {
@@ -1594,10 +1817,6 @@ function processDecls(decls: StaticDeclNode[]): {
         pairCacheSize++;
       }
     } else {
-      // Static-decl path: per-node WeakMap, primed lazily. Cache the
-      // partial for the STRIPPED value so two decl nodes (one important,
-      // one normal) with the same authored value share the partial.
-      // Important is then layered separately via the routing below.
       const cached = staticDeclCache.get(decl);
       if (cached !== undefined) {
         partial = cached;
@@ -1608,27 +1827,16 @@ function processDecls(decls: StaticDeclNode[]): {
     }
     for (const k in partial) {
       let v = partial[k];
-      if (
-        !hasFoldableKey &&
-        (k === 'transform' ||
-          k === PERSPECTIVE_SENTINEL_KEY ||
-          k === TRANSLATE_SENTINEL_KEY ||
-          k === ROTATE_SENTINEL_KEY ||
-          k === SCALE_SENTINEL_KEY ||
-          k === BOX_SHADOW_OFFSET_SENTINEL ||
-          k === BOX_SHADOW_BLUR_SENTINEL ||
-          k === BOX_SHADOW_SPREAD_SENTINEL ||
-          k === BOX_SHADOW_COLOR_SENTINEL ||
-          k === BOX_SHADOW_POSITION_SENTINEL ||
-          k === BG_POS_X_SENTINEL ||
-          k === BG_POS_Y_SENTINEL ||
-          k === BG_REPEAT_X_SENTINEL ||
-          k === BG_REPEAT_Y_SENTINEL ||
-          k === OVERFLOW_X_SENTINEL_KEY ||
-          k === OVERFLOW_Y_SENTINEL_KEY ||
-          k === CORNER_SQUARE_SENTINEL_KEY)
-      ) {
+      if (FOLDABLE_SENTINEL_KEYS.has(k)) {
         hasFoldableKey = true;
+        raw[k] = v;
+        if (isImportant) {
+          if (important === null) important = {};
+          important[k] = v;
+        } else {
+          base[k] = v;
+        }
+        continue;
       }
       if (
         (k === '__scScrollPadding' || k === '__scScrollMargin') &&
@@ -1660,19 +1868,57 @@ function processDecls(decls: StaticDeclNode[]): {
       }
     }
   }
+  if (varFoldableMask !== 0) {
+    for (let g = 1; g <= 5; g++) {
+      if ((varFoldableMask & (1 << g)) !== 0) {
+        clearFoldableGroup(g, raw, base, important, resolvers, importantResolvers);
+      }
+    }
+    const orderedDeferred: Array<[string, string, boolean]> = [];
+    for (let i = 0; i < decls.length; i++) {
+      const { prop } = decls[i];
+      if (prop.charCodeAt(0) === 0x2d && prop.charCodeAt(1) === 0x2d) continue;
+      let { value } = decls[i];
+      const isImportant = findImportantStart(value) !== -1;
+      if (isImportant) value = stripImportant(value);
+      const normalizedVar = normalizeUnquotedVarCase(value);
+      if (normalizedVar !== null) {
+        orderedDeferred.push([prop, normalizedVar, isImportant]);
+        continue;
+      }
+      const group = FOLDABLE_GROUP_BY_PROP[prop.toLowerCase()];
+      if (group !== undefined && (varFoldableMask & (1 << group)) !== 0) {
+        orderedDeferred.push([prop, value, isImportant]);
+      }
+    }
+    varDeferred = orderedDeferred;
+  }
   if (hasFoldableKey) {
-    foldTransformSentinels(raw, base);
-    if (important !== null) foldTransformSentinels(raw, important);
-    foldBoxShadowLonghands(raw, base);
-    if (important !== null) foldBoxShadowLonghands(raw, important);
-    foldBackgroundAxisLonghands(raw, base);
-    if (important !== null) foldBackgroundAxisLonghands(raw, important);
-    foldOverflowAxes(raw, base);
-    if (important !== null) foldOverflowAxes(raw, important);
-    // Both layers, because `corner-shape: square !important` lands the
-    // sentinel in `important` and would otherwise never be folded.
-    foldCornerShapeSquare(raw, base);
-    if (important !== null) foldCornerShapeSquare(raw, important);
+    finalizeLayerSentinels(raw, base);
+    for (let i = 0; i < FOLDED_OUTPUT_KEYS.length; i++) {
+      const k = FOLDED_OUTPUT_KEYS[i];
+      if (k in base) {
+        const r = buildResolver(base[k], k);
+        if (r !== null) {
+          resolvers.push([k, r]);
+          delete base[k];
+        }
+      }
+    }
+    if (important !== null) {
+      finalizeLayerSentinels(raw, important);
+      for (let i = 0; i < FOLDED_OUTPUT_KEYS.length; i++) {
+        const k = FOLDED_OUTPUT_KEYS[i];
+        if (k in important) {
+          const r = buildResolver(important[k], k);
+          if (r !== null) {
+            if (importantResolvers === null) importantResolvers = [];
+            importantResolvers.push([k, r]);
+            delete important[k];
+          }
+        }
+      }
+    }
   }
   return { raw, base, resolvers, important, importantResolvers, customProperties, varDeferred };
 }
@@ -1694,33 +1940,49 @@ export function applyVarDeferred(
 ): { normal: Dict<unknown> | null; important: Dict<unknown> | null } {
   let normal: Dict<unknown> | null = null;
   let important: Dict<unknown> | null = null;
+  let hasFoldableKey = false;
   for (let i = 0; i < varDeferred.length; i++) {
     const entry = varDeferred[i];
     const prop = entry[0];
     const rawValue = entry[1];
     const isImportant = entry[2] === true;
-    const substituted = substituteVars(rawValue, customProperties, undefined, own);
+    const normalized = normalizeUnquotedVarCase(rawValue) ?? rawValue;
+    const substituted = substituteVars(normalized, customProperties, undefined, own);
     if (substituted === null) {
       if (__DEV__) warnIfNativeCssVar(prop, rawValue);
       continue;
     }
-    // An empty substituted value invalidates the consuming property;
-    // drop rather than landing a bare `''` on the host element.
     if (substituted === '' || substituted.trim() === '') continue;
     const partial = transformDecl(prop, substituted);
     const out = isImportant ? (important ??= {}) : (normal ??= {});
     for (const k in partial) {
-      const v = partial[k];
-      // var() substitutes as if the tokens had been authored literally,
-      // so dynamic values in the substituted text (light-dark(),
-      // viewport units, env()) get the same resolver pass the compiled
-      // path applies; here it runs against the live env immediately.
-      const r = env !== undefined ? buildResolver(v, k) : null;
-      if (env !== undefined && r !== null) {
-        const resolved = r(env);
-        if (resolved !== null) out[k] = resolved;
-      } else {
-        out[k] = v;
+      if (!hasFoldableKey && FOLDABLE_SENTINEL_KEYS.has(k)) hasFoldableKey = true;
+      out[k] = partial[k];
+    }
+  }
+  if (hasFoldableKey) {
+    if (normal !== null) finalizeLayerSentinels(normal, normal);
+    if (important !== null) finalizeLayerSentinels(important, important);
+  }
+  if (env !== undefined) {
+    if (normal !== null) {
+      for (const k in normal) {
+        const r = buildResolver(normal[k], k);
+        if (r !== null) {
+          const resolved = r(env);
+          if (resolved !== null) normal[k] = resolved;
+          else delete normal[k];
+        }
+      }
+    }
+    if (important !== null) {
+      for (const k in important) {
+        const r = buildResolver(important[k], k);
+        if (r !== null) {
+          const resolved = r(env);
+          if (resolved !== null) important[k] = resolved;
+          else delete important[k];
+        }
       }
     }
   }
@@ -2221,11 +2483,10 @@ function handleRootRule(
   applyRuleClass(node, cls, conditional, undefined);
 }
 
-/** Dev warning for a selector the native matcher cannot express; `selector` is the offending member's text. */
 function warnComplexSelector(selector: string): void {
   warnOnce(
     'native-complex-selector',
-    `complex selectors are not supported yet (received: ${selector}). Only pseudo-state selectors (\`&:hover\`, \`&:focus\`, \`&:focus-visible\`, \`&:active\`, \`&:disabled\`, \`&:enabled\`, \`&:read-only\`, \`&:read-write\`, and combinations such as \`&:hover:not(:disabled)\`), attribute selectors (\`&[aria-pressed]\`, \`&[aria-pressed='true']\`, and the same followed by pseudo-states such as \`&[aria-pressed='true']:hover:not(:disabled)\`), and \`&:is(...)\` / \`&:where(...)\` enumerations of pseudo states are supported on native. Each member of a selector list is judged on its own. The selector was ignored.`,
+    `Unsupported selector: complex selectors are not supported on native (received: ${selector}). Only pseudo-states (\`&:hover\`, \`&:focus\`, \`&:focus-visible\`, \`&:focus-within\`, \`&:active\`, \`&:disabled\`, \`&:enabled\`, \`&:checked\`, \`&:read-only\`, \`&:read-write\`, \`&:empty\`, \`&:snapped\`), attribute selectors (\`&[attr]\`, \`&[attr='value']\`), structural selectors (\`&:first-child\`, \`&:nth-child(...)\`, \`&:has(...)\`), component combinators (\`${'${Parent} &'}\`), pseudo-elements (\`::before\`, \`::after\`, \`::placeholder\`, \`::selection\`), and \`&:is(...)\` / \`&:where(...)\` / \`&:not(...)\` compounds are supported on native. Each member of a selector list is judged on its own. The selector was ignored.`,
     selector
   );
 }
@@ -2885,10 +3146,11 @@ function collectDecls(nodes: StaticNode[]): StaticDeclNode[] {
 }
 
 function pushDecl(out: StaticDeclNode[], node: StaticDeclNode): void {
-  // Inline check (was Array.indexOf on a 3-element list; hot enough to
-  // show up in cold profile despite being O(3)). Three string identity
-  // compares are faster than the indexOf machinery.
-  const v = node.value;
+  if (node.prop.charCodeAt(0) === 0x2d && node.prop.charCodeAt(1) === 0x2d) {
+    out.push(node);
+    return;
+  }
+  const v = stripImportant(node.value).toLowerCase();
   if (v === 'fit-content' || v === 'min-content' || v === 'max-content') {
     if (__DEV__) {
       warnOnce(
@@ -2899,11 +3161,6 @@ function pushDecl(out: StaticDeclNode[], node: StaticDeclNode): void {
     }
     return;
   }
-  // Push the DeclNode reference directly. One slot per decl (half of the
-  // legacy [prop, value] tuple form) AND lets `processDecls` reach the
-  // node's `dyn` flag and WeakMap-cached partial. Memory layout note: the
-  // 5-7% v7 cold-compile win held by the flat-tuple shape is preserved
-  // (no per-decl allocation).
   out.push(node);
 }
 

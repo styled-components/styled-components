@@ -37,7 +37,7 @@ As of 0.86, the iOS SwiftUI filter backend is still gated behind `ReactNativeRel
 
 ### Native-driver animation
 
-- RN 0.85: `Animated` native driver gained animatable support for `borderCurve`, `borderStyle`, `pointerEvents`, `isolation`, `cursor`, `boxShadow`, `mixBlendMode`, and `filter`. `useNativeDriver: true` also animates layout props (`flex` and position) for the first time; the prior "layout props cannot use the native driver" limitation is lifted.
+- RN 0.85: `Animated` native driver (`NativeAnimatedAllowlist.js`) supports `opacity`, `transform`, `filter`, and a subset of color/border/shadow style keys; `borderCurve`, `borderStyle`, `pointerEvents`, `isolation`, `cursor`, `boxShadow`, `mixBlendMode`, and layout props (`flex` and position) are not in `SUPPORTED_STYLES` and remain on the JS driver.
 - RN 0.86: fixed a 1-frame latency in the C++ `NativeAnimatedNodesManager` for scroll-driven animations by processing the graph synchronously per scroll event.
 
 ### 0.85 removals and migrations

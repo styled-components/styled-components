@@ -20,7 +20,6 @@ import {
 import {
   DEFAULT_PARENT_CONTEXT,
   PARENT_SLOT_PROP,
-  ParentContext,
   ParentContextValue,
 } from '../native/ParentContext';
 import {
@@ -49,6 +48,7 @@ import {
   publishCascade,
   REST_STATE,
   type StateStyle,
+  withColorScheme,
   withStateCascade,
 } from '../native/publishCascade';
 import {
@@ -56,10 +56,15 @@ import {
   combinatorMatches,
   conditionMatches,
   EMPTY_MATCHED,
+  getReactNativeExports,
   hasMatches,
+  hostName,
+  leafName,
+  type LeafTarget,
   type MatchedLayers,
   matchConditionals,
   nthChildMatches,
+  resolveLeafTarget,
 } from '../native/conditionMatching';
 import {
   ELEMENT_STATE_BITS,
@@ -77,14 +82,14 @@ import {
   warnInertPseudoStates,
 } from '../native/pseudoState';
 import type { Resolver } from '../native/transform/polyfills/resolvers';
-import { FixedPortal, useFixedPortalHost } from '../native/fixedPortal';
+import { FixedPortal } from '../native/fixedPortal';
 import type { GridTemplate } from '../native/transform/polyfills/grid';
 import { useSnapSettle } from '../native/snapSettle';
 import {
   getAnimatedComponentCached,
   isScrollableTargetName,
   registerViewTimeline,
-  ScrollTimelineContext,
+  type ScrollTimelineContextValue,
   type ScrollTimelineEntry,
   unregisterViewTimeline,
   useScrollTimelinePublisher,
@@ -150,12 +155,17 @@ const MISSING_STATIC_STYLES =
 
 const HOIST_EXCLUDE = {
   attrs: true,
-  nativeStyle: true,
   displayName: true,
+  nativeStyle: true,
   shouldForwardProp: true,
   styledComponentId: true,
   target: true,
+  toString: true,
 } as const;
+
+function styledToString(this: { styledComponentId: string }): string {
+  return '.' + this.styledComponentId;
+}
 
 function resolveContext<Props extends object>(
   theme: DefaultTheme = EMPTY_OBJECT,
@@ -224,16 +234,13 @@ function mergeAttrsResult(context: object, resolved: Dict<unknown>): void {
 }
 
 interface StyledComponentImplProps extends ExecutionProps {
-  /** Set by a styled parent on its styled children; removed before any user code sees the props. */
+  $$nativeStyle?: unknown;
   [PARENT_SLOT_PROP]?: ParentContextValue;
   style?: unknown;
 }
 
-/** The props without the parent's slot value, so neither user code nor the target receives it. */
 function withoutParentSlot<Props extends StyledComponentImplProps>(props: Props): Props {
-  const { [PARENT_SLOT_PROP]: _slot, ...rest } = props;
-
-  // The slot is optional in `Props`, so a bag without it is a `Props`; TS cannot prove that for a generic `Omit`.
+  const { [PARENT_SLOT_PROP]: _slot, $$nativeStyle: _ns, ...rest } = props;
   return rest as Props;
 }
 
@@ -246,99 +253,12 @@ function buildPropsForElement<Source extends object>(
   for (const key in context) {
     if (key[0] === '$' || key === 'as' || key === 'theme' || key === 'ref') continue;
     else if (key === 'forwardedAs') {
-      out.as = context[key];
+      if (context[key] !== undefined) out.as = context[key];
     } else if (!shouldForwardProp || shouldForwardProp(key, elementToBeCreated)) {
       out[key] = context[key];
     }
   }
   return out;
-}
-
-/**
- * The bottom of a `styled(styled(...))` chain;either a host string,
- * a component constructor, or nothing. Special-case dev warnings narrow
- * against this shape rather than `any`.
- */
-type LeafTarget = string | { displayName?: string; name?: string } | null | undefined;
-
-/**
- * Walk down through styled-component wrappers to the innermost native (or
- * unknown) leaf. Used to type-check special-case CSS like `line-clamp` ;
- * which only does something on `Text` / `TextInput`;even when the user
- * has wrapped Text once or twice with `styled(Text)\`...\``.
- */
-function resolveLeafTarget(target: unknown): LeafTarget {
-  let cur: unknown = target;
-  while (cur && isStyledComponent(cur)) {
-    cur = (cur as unknown as IStyledStatics<'native', BaseObject>).target;
-  }
-  return cur as LeafTarget;
-}
-
-/** `Animated.createAnimatedComponent` (and reanimated's equivalent) name
- *  their wrappers `Animated(Text)` / `AnimatedComponent(Text)`; the inner
- *  name is what validOn checks and scroller detection care about. */
-const ANIMATED_WRAPPER_NAME_RE = /^(?:Animated|AnimatedComponent|Reanimated)\((.+)\)$/;
-
-function leafName(leaf: LeafTarget): string | undefined {
-  if (typeof leaf === 'string') return leaf;
-  if (leaf == null) return undefined;
-  // RN core components are functions (typeof === 'function'), user wrappers
-  // can be classes (typeof === 'object' or 'function'). Both expose
-  // `displayName` / `name` as enumerable on the constructor.
-  const name = leaf.displayName || leaf.name;
-  if (name !== undefined && name.charCodeAt(name.length - 1) === 41 /* ) */) {
-    const m = ANIMATED_WRAPPER_NAME_RE.exec(name);
-    if (m !== null) return m[1];
-  }
-  return name;
-}
-
-let reactNativeExports: Dict<unknown> | null | undefined;
-
-/** `null` when `react-native` is absent, so identity then matches nothing. */
-function getReactNativeExports(): Dict<unknown> | null {
-  if (reactNativeExports !== undefined) return reactNativeExports;
-
-  let loaded: Dict<unknown> | null;
-  try {
-    loaded = require('react-native');
-  } catch {
-    loaded = null;
-  }
-  reactNativeExports = loaded;
-  return loaded;
-}
-
-/** `null` records a leaf that is no built-in, so the answer costs one lookup per render. */
-const hostNames = new WeakMap<object, string | null>();
-
-/**
- * The React Native built-in a leaf is, for the element-state and function-style rules that
- * belong to one component. A leaf matches only when it is that `react-native` export itself or an
- * `Animated` wrapper named after one, so a component that shares a built-in's name
- * keeps the rules of a custom component. `leafName` stays name-based for `validOn` and scrollers.
- */
-function hostName(leaf: LeafTarget): string | undefined {
-  if (typeof leaf === 'string') return leaf;
-  if (leaf == null) return undefined;
-
-  const cached = hostNames.get(leaf);
-  if (cached !== undefined) return cached === null ? undefined : cached;
-
-  const name = leaf.displayName || leaf.name;
-  let resolved: string | null = null;
-  if (name !== undefined) {
-    const wrapped = ANIMATED_WRAPPER_NAME_RE.exec(name);
-    if (wrapped !== null) {
-      resolved = wrapped[1];
-    } else if (name === PRESSABLE_TARGET || STATELESS_PSEUDO_MASKS.has(name)) {
-      // Only names the element-state rules know are read: other exports can be lazy getters that throw.
-      resolved = getReactNativeExports()?.[name] === leaf ? name : null;
-    }
-  }
-  hostNames.set(leaf, resolved);
-  return resolved === null ? undefined : resolved;
 }
 
 function targetMatchesValidOn(target: unknown, validOn: ReadonlyArray<string>): boolean {
@@ -348,47 +268,29 @@ function targetMatchesValidOn(target: unknown, validOn: ReadonlyArray<string>): 
   return false;
 }
 
-const specialCaseWarned = new WeakSet<object>();
-
-/** Inputs of `finalizeElementProps` besides the element; every call site passes both keys. */
 interface FinalizeElementPropsOptions {
   forwardedRef: Ref<unknown> | undefined;
   specialCases: Dict<unknown> | undefined;
 }
 
-/**
- * Single owner of the trailing prop-finalization sequence shared by
- * useStaticImpl / useDynamicImpl. Takes the forwarded prop bag (the one the
- * element states were read from), attaches the assembled style, lifts compiled
- * special-case keys onto the bag (e.g. `numberOfLines` from `line-clamp`),
- * translates a disabled TextInput's props, and forwards the ref.
- */
 function finalizeElementProps(
   elementProps: Dict<unknown>,
   elementToBeCreated: NativeTarget,
   host: string | undefined,
   style: unknown,
-  forwardedComponent: object,
   { forwardedRef, specialCases }: FinalizeElementPropsOptions
 ): Dict<unknown> {
   elementProps.style = style;
-  applySpecialCases(elementProps, specialCases, elementToBeCreated, forwardedComponent);
+  applySpecialCases(elementProps, specialCases, elementToBeCreated);
   normalizeDisabledProps(host, elementProps);
   if (forwardedRef) elementProps.ref = forwardedRef;
   return elementProps;
 }
 
-/**
- * Spread compiled special-case props (e.g. `numberOfLines` from `line-clamp`)
- * onto element props with USER PROPS WINNING;mirrors how user `style`
- * overrides compiled styles. Emits a one-time dev warning when the rendered
- * element type doesn't read the prop (e.g. `line-clamp` on a `View`).
- */
 function applySpecialCases(
   elementProps: Dict<unknown>,
   specialCases: Dict<unknown> | undefined,
-  effectiveTarget: unknown,
-  warningKey: object
+  effectiveTarget: unknown
 ): void {
   if (!specialCases) return;
   for (const k in specialCases) {
@@ -397,23 +299,18 @@ function applySpecialCases(
     if (targetValid) {
       const priority = meta !== undefined && meta.priority !== undefined ? meta.priority : 0;
       if (priority > 0) {
-        // Priority keys (e.g. `interactivity: inert`) overwrite the user value so
-        // hit-testing, a11y, focus, selection and editability all reflect the inert state.
         elementProps[k] = specialCases[k];
       } else if (!(k in elementProps)) {
         elementProps[k] = specialCases[k];
       }
     } else if (__DEV__ && meta) {
-      if (!specialCaseWarned.has(warningKey)) {
-        specialCaseWarned.add(warningKey);
-        const name = leafName(resolveLeafTarget(effectiveTarget)) ?? 'this component';
-        const validList = meta.validOn.map(n => `<${n}>`).join(' or ');
-        warnOnce(
-          'native-special-case-target',
-          `\`${meta.source}\` only works on ${validList} in React Native, but it's being applied to <${name}>. Apply it to ${validList} instead.`,
-          meta.source + ':' + name
-        );
-      }
+      const name = leafName(resolveLeafTarget(effectiveTarget)) ?? 'this component';
+      const validList = meta.validOn.map(n => `<${n}>`).join(' or ');
+      warnOnce(
+        'native-special-case-target',
+        `\`${meta.source}\` only works on ${validList} in React Native, but it's being applied to <${name}>. Apply it to ${validList} instead.`,
+        meta.source + ':' + name
+      );
     }
   }
 }
@@ -427,14 +324,6 @@ const TEXT_ONLY_KEYS: ReadonlyArray<string> = [
   'textAlign',
   'textTransform',
 ];
-
-interface ScannedNativeStyle {
-  usesAnimations?: boolean;
-  usesFixedPosition?: boolean;
-  usesFocusWithin?: boolean;
-  usesKeyboardInsets?: boolean;
-  usesSnapped?: boolean;
-}
 
 function findColorResolver(
   resolvers: ReadonlyArray<readonly [string, Resolver]> | undefined
@@ -525,6 +414,7 @@ function withPseudoElementChildren(
 
 const INTERACTION_HOVER = 1;
 const INTERACTION_FOCUS = 2;
+const INTERACTION_PRESS = 4;
 
 function wrapDescendantFocusHandlers(
   elementProps: Dict<unknown>,
@@ -546,11 +436,11 @@ function wrapDescendantFocusHandlers(
 
 function wrapInteractionHandlers(
   elementProps: Dict<unknown>,
-  needsHover: boolean,
-  needsFocus: boolean,
+  flags: { needsFocus: boolean; needsHover: boolean; needsPress: boolean },
   setMask: React.Dispatch<React.SetStateAction<number>>
 ): Dict<unknown> {
-  if (!needsHover && !needsFocus) return elementProps;
+  const { needsFocus, needsHover, needsPress } = flags;
+  if (!needsHover && !needsFocus && !needsPress) return elementProps;
   const next: Dict<unknown> = { ...elementProps };
   if (needsHover) {
     const userOnHoverIn = elementProps.onHoverIn;
@@ -576,6 +466,18 @@ function wrapInteractionHandlers(
       if (isFunction(userOnBlur)) userOnBlur(e);
     };
   }
+  if (needsPress) {
+    const userOnPressIn = elementProps.onPressIn;
+    const userOnPressOut = elementProps.onPressOut;
+    next.onPressIn = (e: unknown) => {
+      setMask(m => m | INTERACTION_PRESS);
+      if (isFunction(userOnPressIn)) userOnPressIn(e);
+    };
+    next.onPressOut = (e: unknown) => {
+      setMask(m => m & ~INTERACTION_PRESS);
+      if (isFunction(userOnPressOut)) userOnPressOut(e);
+    };
+  }
   return next;
 }
 
@@ -583,7 +485,7 @@ function useViewTimelineRegistration(
   decl: NativeStyles['viewTimeline'],
   elementProps: Dict<unknown>
 ): Dict<unknown> {
-  const timelines = React.useContext(ScrollTimelineContext);
+  const timelines = React.useContext(NativeStyleContext).scrollTimeline;
   const nearest = decl !== undefined ? timelines.nearest : null;
   const userRef = elementProps.ref as React.Ref<unknown> | undefined;
   const attachedRef = React.useRef(false);
@@ -730,12 +632,17 @@ function stripTextOnlyKeys(style: unknown): unknown {
   return stripTextOnlyKeysFromObject(obj);
 }
 
-function withColorScheme(
-  cascade: NativeCascadeValues,
-  colorScheme: 'light' | 'dark' | null | undefined
-): NativeCascadeValues {
-  if (colorScheme === undefined || cascade.colorScheme === colorScheme) return cascade;
-  return { ...cascade, colorScheme };
+function hasConditionalSpecialCases(
+  nonPseudoEntries: ConditionalStyle[],
+  pseudoEntries: NativeStyles['pseudoEntries']
+): boolean {
+  for (let i = 0; i < nonPseudoEntries.length; i++) {
+    if (nonPseudoEntries[i].specialCases !== undefined) return true;
+  }
+  for (let i = 0; i < pseudoEntries.length; i++) {
+    if (pseudoEntries[i].specialCases !== undefined) return true;
+  }
+  return false;
 }
 
 function collectConditionalSpecialCases(
@@ -743,6 +650,7 @@ function collectConditionalSpecialCases(
   nonPseudoEntries: ConditionalStyle[],
   pseudoEntries: NativeStyles['pseudoEntries'],
   states: number,
+  interactionMask: number,
   env: MediaQueryEnv,
   containerCtx: ContainerContextValue,
   props: Record<string, unknown>,
@@ -783,13 +691,19 @@ function collectConditionalSpecialCases(
       Object.assign(merged, entry.specialCases);
     }
   }
+  const interactionState: InteractionState =
+    interactionMask !== 0
+      ? {
+          focused: (interactionMask & INTERACTION_FOCUS) !== 0,
+          hovered: (interactionMask & INTERACTION_HOVER) !== 0,
+          pressed: (interactionMask & INTERACTION_PRESS) !== 0,
+        }
+      : EMPTY_OBJECT;
   for (let i = 0; i < pseudoEntries.length; i++) {
     const entry = pseudoEntries[i];
     if (entry.specialCases === undefined) continue;
     const pseudoKey = entry.type === 'pseudo' ? entry.condition : entry.pseudo;
-    const bit = PSEUDO_BIT[pseudoKey as keyof typeof PSEUDO_BIT];
-    if (bit === undefined || (bit & INTERACTION_BITS) !== 0) continue;
-    const active = pseudoActive(pseudoKey, EMPTY_OBJECT, states);
+    const active = pseudoActive(pseudoKey, interactionState, states);
     const pseudoMatched =
       entry.type === 'pseudo'
         ? entry.negate
@@ -801,12 +715,7 @@ function collectConditionalSpecialCases(
       let andOk = true;
       for (let j = 0; j < entry.and.length; j++) {
         const term = entry.and[j];
-        const termBit = PSEUDO_BIT[term.pseudo];
-        if ((termBit & INTERACTION_BITS) !== 0) {
-          andOk = false;
-          break;
-        }
-        const termActive = pseudoActive(term.pseudo, EMPTY_OBJECT, states);
+        const termActive = pseudoActive(term.pseudo, interactionState, states);
         if (term.negate ? termActive : !termActive) {
           andOk = false;
           break;
@@ -902,17 +811,6 @@ function hasOwnKeysLocal(obj: object): boolean {
     return true;
   }
   return false;
-}
-
-function prependStyle(under: object, over: unknown): unknown {
-  if (over === undefined || over === null) return under;
-  if (isFunction(over)) {
-    return (state: InteractionState | undefined) => {
-      const u = over(state);
-      return Array.isArray(u) ? [under].concat(u) : [under, u];
-    };
-  }
-  return Array.isArray(over) ? [under].concat(over) : [under, over];
 }
 
 function buildResolveEnv(
@@ -1138,7 +1036,10 @@ function useStaticImpl<Props extends StyledComponentImplProps>(
   forwardedRef: Ref<unknown> | undefined
 ): React.ReactElement {
   const slotValue = ownProps[PARENT_SLOT_PROP];
-  const props = slotValue === undefined ? ownProps : withoutParentSlot(ownProps);
+  const props =
+    slotValue === undefined && ownProps.$$nativeStyle === undefined
+      ? ownProps
+      : withoutParentSlot(ownProps);
   const { nativeStyle, target, styledComponentId } = forwardedComponent;
   const compiled = nativeStyle.staticCompiled as NativeStyles | null;
   if (compiled === null) throw new Error(MISSING_STATIC_STYLES);
@@ -1146,20 +1047,12 @@ function useStaticImpl<Props extends StyledComponentImplProps>(
   const containerName = resolveContainerName(compiled.containerInfo, styledComponentId);
   const leafTarget = resolveLeafTarget(elementToBeCreated);
   const host = hostName(leafTarget);
-  // A static-eligible component can still be a grid item: an empty or
-  // purely-static child placed inside a `display: grid` container. The
-  // parent decides this at runtime, so the static path reads the cascade
-  // and applies the computed width when this component is a direct child
-  // of the grid that published the entry.
   const nativeStyleCtx = React.useContext(NativeStyleContext);
-  const contextParent = React.useContext(ParentContext);
+  const contextParent = nativeStyleCtx.parent;
   const parentCtx = slotValue ?? contextParent;
   let composedStyle = composeBase(compiled.base, props.style);
   const grid = nativeStyleCtx.cascade.grid;
   if (grid !== undefined && parentCtx.parentId === grid.ownerId) {
-    // A `grid-column: span N` item is never static-eligible (the
-    // eligibility gate excludes `gridSpan`), so a static grid item always
-    // spans one column.
     const itemIndex = parentCtx.siblingIndex >= 0 ? parentCtx.siblingIndex : 0;
     composedStyle = appendStyle(composedStyle, { width: computeGridItemWidth(grid, 1, itemIndex) });
   }
@@ -1168,7 +1061,7 @@ function useStaticImpl<Props extends StyledComponentImplProps>(
   const inheritedTextLayer = isTextHost ? buildInheritedTextLayer(nativeStyleCtx.cascade) : null;
   const hostStyle = isTextHost
     ? inheritedTextLayer !== null
-      ? prependStyle(inheritedTextLayer, composedStyle)
+      ? composeBase(inheritedTextLayer, composedStyle)
       : composedStyle
     : publishGate
       ? stripTextOnlyKeys(composedStyle)
@@ -1178,24 +1071,18 @@ function useStaticImpl<Props extends StyledComponentImplProps>(
     elementToBeCreated,
     host,
     hostStyle,
-    forwardedComponent,
     { forwardedRef, specialCases: compiled.specialCases }
   );
   const publishCacheRef = React.useRef<ParentPublishCache | null>(null);
   if (publishCacheRef.current === null) publishCacheRef.current = createParentPublishCache();
-  // Index sibling positions BEFORE running the polyfills and wrapping the host,
-  // so each position lands on user JSX.
   const focusParentCallback = contextParent.onDescendantFocusChange;
-  const publishedValueBase = buildPublishedParentValue(
+  const publishedValue = buildPublishedParentValue(
     publishCacheRef.current,
     parentCtx,
     styledComponentId,
-    elementToBeCreated
+    elementToBeCreated,
+    focusParentCallback
   );
-  const publishedValue =
-    focusParentCallback !== undefined
-      ? { ...publishedValueBase, onDescendantFocusChange: focusParentCallback }
-      : publishedValueBase;
   let effectiveProps = withIndexedChildren(
     elementProps,
     indexStyledChildren(
@@ -1212,15 +1099,14 @@ function useStaticImpl<Props extends StyledComponentImplProps>(
     null
   );
   effectiveProps = wrapDescendantFocusHandlers(effectiveProps, focusParentCallback);
-  // Static-eligible scroll containers still publish their timeline so
-  // descendants' `animation-timeline: scroll()` resolves, and lift
-  // sticky children onto stickyHeaderIndices.
   const isScroller = isScrollableTargetName(leafName(leafTarget));
-  const [scrollProps, wrapScrollTimeline, timelineEntry] = useScrollTimelinePublisher(
-    isScroller || compiled.scrollTimeline !== undefined,
-    compiled.scrollTimeline,
-    effectiveProps
-  );
+  const [scrollProps, scrollTimelineValue, timelineEntry, stickyOverlay] =
+    useScrollTimelinePublisher(
+      isScroller || compiled.scrollTimeline !== undefined,
+      compiled.scrollTimeline,
+      effectiveProps
+    );
+  const publishedScrollTimeline = scrollTimelineValue ?? nativeStyleCtx.scrollTimeline;
   const fallbackSnapId = React.useId();
   effectiveProps = useScrollerSnapProps(
     isScroller,
@@ -1236,7 +1122,7 @@ function useStaticImpl<Props extends StyledComponentImplProps>(
     walkStyle === null
       ? nativeStyleCtx.cascade
       : publishCascade(publishCache, nativeStyleCtx.cascade, walkStyle);
-  const published = withColorScheme(publishedBase, compiled.colorScheme);
+  const published = withColorScheme(publishCache, publishedBase, compiled.colorScheme);
   const layeredProps = applyPolyfillsWithLayerSlot(publishCache, compiled, effectiveProps, host);
   const polyfilledProps =
     host === PRESSABLE_TARGET
@@ -1246,26 +1132,33 @@ function useStaticImpl<Props extends StyledComponentImplProps>(
           pressableStateStyle(publishGate, composedStyle)
         )
       : layeredProps;
-  const hostElement =
-    containerName === undefined
-      ? createElement(
-          NativeStyleContext.Provider,
-          { value: contextValueFor(publishCache, nativeStyleCtx, published) },
-          createElement(elementToBeCreated, polyfilledProps)
-        )
-      : createElement(ContainerPublisher, {
-          cascade: published,
-          elementProps: polyfilledProps,
-          elementType: elementToBeCreated,
-          name: containerName,
-          parent: nativeStyleCtx,
-        });
-
-  return createElement(
-    ParentContext.Provider,
-    { value: publishedValue },
-    wrapScrollTimeline(hostElement)
-  );
+  if (containerName === undefined) {
+    const ownValue = contextValueFor(
+      publishCache,
+      nativeStyleCtx,
+      published,
+      publishedValue,
+      publishedScrollTimeline
+    );
+    const hostElement = createElement(elementToBeCreated, polyfilledProps);
+    return createElement(
+      NativeStyleContext.Provider,
+      { value: ownValue },
+      stickyOverlay !== null
+        ? createElement(React.Fragment, null, hostElement, stickyOverlay)
+        : hostElement
+    );
+  }
+  return createElement(ContainerPublisher, {
+    cascade: published,
+    elementProps: polyfilledProps,
+    elementType: elementToBeCreated,
+    name: containerName,
+    parent: nativeStyleCtx,
+    parentCtx: publishedValue,
+    scrollTimeline: publishedScrollTimeline,
+    stickyOverlay,
+  });
 }
 
 /**
@@ -1359,78 +1252,57 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
   chainHasPostAttrs: boolean
 ) {
   const slotValue = ownProps[PARENT_SLOT_PROP];
-  const props = slotValue === undefined ? ownProps : withoutParentSlot(ownProps);
+  const props =
+    slotValue === undefined && ownProps.$$nativeStyle === undefined
+      ? ownProps
+      : withoutParentSlot(ownProps);
   const { attrs: componentAttrs, nativeStyle, shouldForwardProp, target } = forwardedComponent;
 
   const contextTheme = React.useContext(ThemeContext);
   const theme = determineTheme(props, contextTheme) || EMPTY_OBJECT;
 
   const env = useMediaEnv();
-  // Consolidated native render state: container + cascade live behind a
-  // single provider so a parent's font-size / line-height / direction
-  // changes reach consumers through one context reference. Tier 2 selectors
-  // (`>`, `+`, `~`, `:nth-child`, `:has`) read sibling / ancestor info from
-  // ParentContext.
   const nativeStyleCtx = React.useContext(NativeStyleContext);
   const containerCtx = nativeStyleCtx.container;
-  const contextParent = React.useContext(ParentContext);
+  const contextParent = nativeStyleCtx.parent;
   const parentCtx = slotValue ?? contextParent;
-  // Anchor-rect reactivity: components whose CSS uses anchor() / anchor-size()
-  // subscribe so any anchor's rect change re-renders them; the always-run
-  // compile and assembly below then re-resolve against the current rects. The
-  // version keys the ResolveEnv reuse below, whose env-keyed resolver caches
-  // would otherwise replay the old rects.
-  //
-  // This anchor gate and the safe-area gate below are the two conditional
-  // hooks here. `nativeStyle` is fixed when the styled component is
-  // constructed, so `usesAnchorFunctions` (like `usesSafeAreaInsets`) cannot
-  // change across renders of a given component and the hook branch is stable
-  // for its whole lifetime. Anything that made either depend on props or state
-  // would be a genuine rules-of-hooks violation, and the `biome-ignore` would
-  // hide it, so keep both derived from `nativeStyle`.
-  // biome-ignore-start lint/correctness/useHookAtTopLevel: `usesAnchorFunctions` and `usesSafeAreaInsets` are fixed at construction, so each branch is stable for the component's lifetime
+  const focusParentCallback = contextParent.onDescendantFocusChange;
+  // biome-ignore-start lint/correctness/useHookAtTopLevel: `nativeStyle.uses*` flags are fixed at construction, so each branch is stable for the component's lifetime
   const anchorVersion = nativeStyle.usesAnchorFunctions
     ? React.useSyncExternalStore(subscribeAnchors, getAnchorVersion)
     : 0;
-  // Safe-area reactivity for env(safe-area-inset-*). `usesSafeAreaInsets`
-  // is fixed at construction (same lifetime-constant rule as the anchor
-  // gate above), so this hook branch is stable for the component.
-  // Pass the static-usage flag so the hook warns (once, in dev, when no inset
-  // source is present) only for components that literally wrote
-  // env(safe-area-inset-*), not the conservative function-interpolation opt-in.
   const safeAreaInsets = nativeStyle.usesSafeAreaInsets
     ? useSafeAreaInsets(nativeStyle.usesSafeAreaInsetsStatically)
     : EMPTY_SAFE_AREA_INSETS;
-  const scanned = nativeStyle as ScannedNativeStyle;
-  const keyboardInsets = scanned.usesKeyboardInsets ? useKeyboardInsets() : undefined;
-  const tracksFocusWithin = scanned.usesFocusWithin === true;
+  const keyboardInsets = nativeStyle.usesKeyboardInsets ? useKeyboardInsets() : undefined;
+  const tracksFocusWithin = nativeStyle.usesFocusWithin;
   const [focusWithinCount, setFocusWithinCount] = tracksFocusWithin
     ? React.useState(0)
     : ([0, undefined] as const);
-  const tracksSnapped = scanned.usesSnapped === true;
+  const notifyFocusWithin = tracksFocusWithin
+    ? React.useCallback(
+        (focused: boolean) => {
+          if (setFocusWithinCount !== undefined) {
+            setFocusWithinCount(c => (focused ? c + 1 : c > 0 ? c - 1 : 0));
+          }
+          if (focusParentCallback !== undefined) {
+            focusParentCallback(focused);
+          }
+        },
+        [setFocusWithinCount, focusParentCallback]
+      )
+    : undefined;
+  const tracksSnapped = nativeStyle.usesSnapped;
   const instanceId = React.useId();
   const snapChildId = tracksSnapped ? resolveSnapChildId(props, instanceId) : '';
   const snapMask = tracksSnapped ? useSnappedMask(snapChildId) : 0;
   const snappedBoth = snapMask !== 0;
   const snappedX = (snapMask & 1) !== 0;
   const snappedY = (snapMask & 2) !== 0;
-  const mayBeFixed = scanned.usesFixedPosition === true;
-  const fixedPortalHost = mayBeFixed ? useFixedPortalHost() : null;
   // biome-ignore-end lint/correctness/useHookAtTopLevel: end of the construction-fixed hook gates
+  const fixedPortalHost = nativeStyle.usesFixedPosition ? nativeStyleCtx.fixedPortal : null;
 
-  const focusParentCallback = contextParent.onDescendantFocusChange;
   const [interactionMask, setInteractionMask] = React.useState(0);
-  const notifyFocusWithin = React.useCallback(
-    (focused: boolean) => {
-      if (setFocusWithinCount !== undefined) {
-        setFocusWithinCount(c => (focused ? c + 1 : c > 0 ? c - 1 : 0));
-      }
-      if (focusParentCallback !== undefined) {
-        focusParentCallback(focused);
-      }
-    },
-    [setFocusWithinCount, focusParentCallback]
-  );
 
   const publishCacheRef = React.useRef<ParentPublishCache | null>(null);
   let publishCache = publishCacheRef.current;
@@ -1558,7 +1430,7 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
         ? undefined
         : findColorResolver(compiled.resolvers);
   const ownColorScheme = compiled.colorScheme;
-  const resolveCascade = withColorScheme(renderCascade, ownColorScheme);
+  const resolveCascade = withColorScheme(publishCache, renderCascade, ownColorScheme);
   const positionAnchor = compiled.positionAnchor;
   // The theme attrs left in context: the one compile read, so text and object values agree.
   const resolveTheme = context.theme;
@@ -1644,15 +1516,18 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
   const baseOverride = effectiveBase !== compiled.base ? effectiveBase : undefined;
   const whenOut =
     compiled.whenChains !== undefined ? evalWhenChains(compiled.whenChains, resolveEnv) : null;
+  const hasCondSpecialCases = hasConditionalSpecialCases(
+    compiled.nonPseudoEntries,
+    compiled.pseudoEntries
+  );
   const mergedSpecialCases =
-    compiled.nonPseudoEntries.length > 0 ||
-    compiled.pseudoEntries.length > 0 ||
-    (whenOut !== null && whenOut.specialCases !== undefined)
+    hasCondSpecialCases || (whenOut !== null && whenOut.specialCases !== undefined)
       ? collectConditionalSpecialCases(
           compiled.specialCases,
           compiled.nonPseudoEntries,
           compiled.pseudoEntries,
           states,
+          interactionMask,
           env,
           containerCtx,
           props as Record<string, unknown>,
@@ -1693,7 +1568,17 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
           }
         )
       : composeBase(effectiveBase, context.style);
+  const entersAnimatedWrap = nativeStyle.usesAnimations || compiled.sticky === true;
   let composedStyle = composedStyleBase;
+  if (entersAnimatedWrap && isStateFunction(composedStyle)) {
+    composedStyle = composedStyle({
+      focused: (interactionMask & INTERACTION_FOCUS) !== 0,
+      hovered: (interactionMask & INTERACTION_HOVER) !== 0,
+      pressed:
+        (interactionMask & INTERACTION_PRESS) !== 0 ||
+        Boolean((context as unknown as Record<string, unknown>).testOnly_pressed),
+    }) as object;
+  }
   // Grid item sizing: a direct child of a `display: grid` container reads the
   // published grid entry and applies a computed width. The owner check
   // (`parentId === grid.ownerId`) enforces the spec's direct-children rule;
@@ -1732,7 +1617,7 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
   const [viewSubjectLayout, withViewSubjectLayout] = useViewTimelineSubject(isViewSubject);
   const sticky = useStickyPosition(compiled.sticky === true, compiled.stickyTop);
   let animOut: AnimatedStyleOutput;
-  if (scanned.usesAnimations === true) {
+  if (nativeStyle.usesAnimations) {
     if (getAnimationAdapter() === undefined) ensureFeatureLoaded('animations');
     const animationAdapter = getAnimationAdapter() ?? NOOP_ADAPTER;
     const animInput: AnimatedStyleInput = {
@@ -1745,7 +1630,7 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
     if (userProps.onAnimationEnd !== undefined) animInput.onAnimationEnd = userProps.onAnimationEnd;
     if (userProps.onTransitionEnd !== undefined)
       animInput.onTransitionEnd = userProps.onTransitionEnd;
-    // biome-ignore lint/correctness/useHookAtTopLevel: scanned.usesAnimations is fixed at component construction from static rule text
+    // biome-ignore lint/correctness/useHookAtTopLevel: nativeStyle.usesAnimations is fixed at component construction from static rule text
     animOut = animationAdapter.useAnimatedStyle(animInput);
   } else {
     if (
@@ -1777,44 +1662,31 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
     renderType = getAnimatedComponentCached(renderType) ?? renderType;
   }
 
-  // Publish this component's identity to descendants so Tier 2
-  // combinator selectors (`${Foo} &`, `${Foo} > &`) can match. Index
-  // child sibling position BEFORE the polyfills (which add blend layers
-  // among the children) and before layering any cascade / container /
-  // isolate-3d Provider wrap, otherwise the positions would count the
-  // layers or land on the wrapper rather than the host's user JSX.
-  const publishedValueBase = buildPublishedParentValue(
+  const activeFocusCallback =
+    (compiled.pseudoReads & PSEUDO_BIT.focusWithin) !== 0 && notifyFocusWithin !== undefined
+      ? notifyFocusWithin
+      : focusParentCallback;
+  const publishedValue = buildPublishedParentValue(
     publishCache,
     parentCtx,
     forwardedComponent.styledComponentId,
-    animOut.elementType
+    animOut.elementType,
+    activeFocusCallback
   );
-  const activeFocusCallback =
-    (compiled.pseudoReads & PSEUDO_BIT.focusWithin) !== 0 ? notifyFocusWithin : focusParentCallback;
-  const publishedValue =
-    activeFocusCallback !== undefined
-      ? { ...publishedValueBase, onDescendantFocusChange: activeFocusCallback }
-      : publishedValueBase;
-  // Skip the walk when the compile-time scan found no cascade key and no
-  // `style` (the caller's or attrs') could supply one.
   const publishGate = compiled.publishesCascade || context.style != null;
   const isTextHost = isTextTarget(host, leafTarget);
   const inheritedTextLayer = isTextHost ? buildInheritedTextLayer(resolveCascade) : null;
   const hostStyle = isTextHost
     ? inheritedTextLayer !== null
-      ? prependStyle(inheritedTextLayer, renderStyle)
+      ? composeBase(inheritedTextLayer, renderStyle)
       : renderStyle
     : publishGate
       ? stripTextOnlyKeys(renderStyle)
       : renderStyle;
-  const finalizedProps = finalizeElementProps(
-    forwardedProps,
-    renderType,
-    host,
-    hostStyle,
-    forwardedComponent,
-    { forwardedRef, specialCases: mergedSpecialCases }
-  );
+  const finalizedProps = finalizeElementProps(forwardedProps, renderType, host, hostStyle, {
+    forwardedRef,
+    specialCases: mergedSpecialCases,
+  });
   const indexedProps = withIndexedChildren(
     finalizedProps,
     indexStyledChildren(publishCache, finalizedProps.children as React.ReactNode, publishedValue)
@@ -1834,13 +1706,18 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
     compiled.hasPseudo &&
     (compiled.pseudoReads & PSEUDO_BIT.focus) !== 0 &&
     (host === 'TextInput' || !dropsFunctionStyle(host));
+  const needsPress =
+    !dropsFunctionStyle(host) &&
+    (((entersAnimatedWrap || hasCondSpecialCases) &&
+      compiled.hasPseudo &&
+      (compiled.pseudoReads & PSEUDO_BIT.pressed) !== 0) ||
+      (entersAnimatedWrap && isFunction(context.style)));
   const elementProps = applyPolyfillsWithLayerSlot(
     publishCache,
     compiled,
     wrapInteractionHandlers(
       wrapDescendantFocusHandlers(withPseudos, activeFocusCallback),
-      needsHover,
-      needsFocus,
+      { needsFocus, needsHover, needsPress },
       setInteractionMask
     ),
     host
@@ -1864,10 +1741,8 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
     forwardedComponent.styledComponentId
   );
   const walkStyle = cascadeWalkStyle(publishGate, composedStyle, host);
-  const publishedBase =
+  const published =
     walkStyle === null ? resolveCascade : publishCascade(publishCache, resolveCascade, walkStyle);
-  const published = withColorScheme(publishedBase, ownColorScheme);
-  const ownValue = contextValueFor(publishCache, nativeStyleCtx, published);
 
   let effectiveProps = elementProps;
 
@@ -1875,10 +1750,19 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
   // offset/extent so descendants' `animation-timeline: scroll()` /
   // named references resolve. Hook order is unconditional inside.
   const isScroller = isScrollableTargetName(leafName(leafTarget));
-  const [scrollProps, wrapScrollTimeline, timelineEntry] = useScrollTimelinePublisher(
-    isScroller || compiled.scrollTimeline !== undefined,
-    compiled.scrollTimeline,
-    effectiveProps
+  const [scrollProps, scrollTimelineValue, timelineEntry, stickyOverlay] =
+    useScrollTimelinePublisher(
+      isScroller || compiled.scrollTimeline !== undefined,
+      compiled.scrollTimeline,
+      effectiveProps
+    );
+  const publishedScrollTimeline = scrollTimelineValue ?? nativeStyleCtx.scrollTimeline;
+  const ownValue = contextValueFor(
+    publishCache,
+    nativeStyleCtx,
+    published,
+    publishedValue,
+    publishedScrollTimeline
   );
   effectiveProps = useScrollerSnapProps(
     isScroller,
@@ -1906,10 +1790,6 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
 
   let inner: React.ReactElement;
   if (compiled.gridInfo !== undefined) {
-    // `display: grid` container: measure the content-box width and
-    // publish a grid entry so direct children size themselves. The
-    // gutters come from the resolved base (`gap` shorthand or split
-    // `rowGap` / `columnGap`).
     const gutters = readGridGutters(composedStyle);
     inner = createElement(GridPublisher, {
       cascade: published,
@@ -1918,10 +1798,14 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
       containerName,
       elementProps: effectiveProps,
       elementType: renderType,
+      isolate3d: animOut.isolate3d,
       ownerId: forwardedComponent.styledComponentId,
       parent: nativeStyleCtx,
+      parentCtx: publishedValue,
       rowGap: gutters.rowGap,
       rows: compiled.gridInfo.rows,
+      scrollTimeline: publishedScrollTimeline,
+      stickyOverlay,
       template: compiled.gridInfo.template,
     });
   } else if (containerName !== undefined) {
@@ -1929,21 +1813,24 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
       cascade: published,
       elementProps: effectiveProps,
       elementType: renderType,
+      isolate3d: animOut.isolate3d,
       name: containerName,
       parent: nativeStyleCtx,
+      parentCtx: publishedValue,
+      scrollTimeline: publishedScrollTimeline,
+      stickyOverlay,
     });
   } else {
     inner = createElement(renderType, effectiveProps);
     if (animOut.isolate3d) {
       inner = createElement(get3dIsolationView(), { collapsable: false }, inner);
     }
-    // An idle Provider passes the parent's own value, so consumers never re-render for it
-    // and the tree keeps its shape when a published value appears or leaves.
-    inner = createElement(NativeStyleContext.Provider, { value: ownValue }, inner);
+    inner = createElement(
+      NativeStyleContext.Provider,
+      { value: ownValue },
+      stickyOverlay !== null ? createElement(React.Fragment, null, inner, stickyOverlay) : inner
+    );
   }
-
-  inner = wrapScrollTimeline(inner);
-  inner = createElement(ParentContext.Provider, { value: publishedValue }, inner);
 
   if (compiled.fixed === true) {
     if (fixedPortalHost !== null) {
@@ -2050,17 +1937,15 @@ function useScrollerSnapProps(
 type LayoutEvent = { nativeEvent: { layout: { width: number; height: number } } };
 
 interface ContainerPublisherProps {
-  /** The cascade this component publishes: `parent.cascade` when it sets no
-   *  font-size / line-height / direction of its own. Identity-stable across
-   *  renders with equal values, so the published value is too. */
   cascade: NativeCascadeValues;
   elementProps: Dict<unknown>;
   elementType: NativeTarget;
+  isolate3d?: boolean | undefined;
   name: string;
-  /** Inherited NativeStyle from the nearest ancestor publisher; only
-   *  `container.named` / `container.nearest` get rewritten with this
-   *  publisher's entry. */
   parent: NativeStyleContextValue;
+  parentCtx: ParentContextValue;
+  scrollTimeline: ScrollTimelineContextValue;
+  stickyOverlay?: React.ReactElement | null | undefined;
 }
 
 function getContentBoxInsets(style: unknown): { horizontal: number; vertical: number } {
@@ -2159,8 +2044,12 @@ function ContainerPublisher({
   cascade,
   elementProps,
   elementType,
+  isolate3d,
   name,
   parent,
+  parentCtx,
+  scrollTimeline,
+  stickyOverlay,
 }: ContainerPublisherProps): React.ReactElement {
   const [entry, setEntry] = React.useState<ContainerEntry | null>(null);
   const lastRef = React.useRef<ContainerEntry | null>(null);
@@ -2198,8 +2087,24 @@ function ContainerPublisher({
       const named = Object.freeze({ ...parentContainer.named, [name]: entry });
       container = { named, nearest: entry };
     }
-    return { cascade, container };
-  }, [entry, name, parent, cascade]);
+    return {
+      cascade,
+      container,
+      fixedPortal: parent.fixedPortal,
+      parent: parentCtx,
+      safeAreaInsets: parent.safeAreaInsets,
+      scrollTimeline,
+    };
+  }, [
+    entry,
+    name,
+    parent.container,
+    parent.fixedPortal,
+    parent.safeAreaInsets,
+    cascade,
+    parentCtx,
+    scrollTimeline,
+  ]);
 
   const existingOnLayout = elementProps.onLayout;
   const composedOnLayout = React.useMemo(
@@ -2214,31 +2119,32 @@ function ContainerPublisher({
   );
   const finalProps = { ...elementProps, onLayout: composedOnLayout };
 
+  let host = createElement(elementType, finalProps);
+  if (isolate3d) {
+    host = createElement(get3dIsolationView(), { collapsable: false }, host);
+  }
   return createElement(
     NativeStyleContext.Provider,
     { value },
-    createElement(elementType, finalProps)
+    stickyOverlay != null ? createElement(React.Fragment, null, host, stickyOverlay) : host
   );
 }
 
 interface GridPublisherProps {
-  /** The cascade this component publishes (`parent.cascade` when it sets no
-   *  font-size / line-height / direction of its own), with this publisher's
-   *  grid entry added. Identity-stable across renders with equal values. */
   cascade: NativeCascadeValues;
   columnGap: number;
   columns: number;
-  /** Set when the grid container also declares `container-type`: the
-   *  element is a query container regardless of display type, so the
-   *  grid role must publish the container box too instead of eating it. */
   containerName: string | undefined;
   elementProps: Dict<unknown>;
   elementType: NativeTarget;
+  isolate3d?: boolean | undefined;
   ownerId: string;
-  /** Inherited NativeStyle; the container state passes through. */
   parent: NativeStyleContextValue;
+  parentCtx: ParentContextValue;
   rowGap: number;
   rows?: number[] | undefined;
+  scrollTimeline: ScrollTimelineContextValue;
+  stickyOverlay?: React.ReactElement | null | undefined;
   template?: GridTemplate | undefined;
 }
 
@@ -2267,10 +2173,14 @@ function GridPublisher({
   containerName,
   elementProps,
   elementType,
+  isolate3d,
   ownerId,
   parent,
+  parentCtx,
   rowGap,
   rows,
+  scrollTimeline,
+  stickyOverlay,
   template,
 }: GridPublisherProps): React.ReactElement {
   const [contentBox, setContentBox] = React.useState<{ width: number; height: number }>(EMPTY_BOX);
@@ -2320,9 +2230,18 @@ function GridPublisher({
       const named = Object.freeze({ ...parent.container.named, [containerName]: entry });
       container = { named, nearest: entry };
     }
-    return { cascade, container };
+    return {
+      cascade,
+      container,
+      fixedPortal: parent.fixedPortal,
+      parent: parentCtx,
+      safeAreaInsets: parent.safeAreaInsets,
+      scrollTimeline,
+    };
   }, [
-    parent,
+    parent.container,
+    parent.fixedPortal,
+    parent.safeAreaInsets,
     publishedCascade,
     ownerId,
     columns,
@@ -2332,6 +2251,8 @@ function GridPublisher({
     template,
     contentBox,
     containerName,
+    parentCtx,
+    scrollTimeline,
   ]);
 
   const existingOnLayout = elementProps.onLayout;
@@ -2347,10 +2268,14 @@ function GridPublisher({
   );
   const finalProps = { ...elementProps, onLayout: composedOnLayout };
 
+  let host = createElement(elementType, finalProps);
+  if (isolate3d) {
+    host = createElement(get3dIsolationView(), { collapsable: false }, host);
+  }
   return createElement(
     NativeStyleContext.Provider,
     { value },
-    createElement(elementType, finalProps)
+    stickyOverlay != null ? createElement(React.Fragment, null, host, stickyOverlay) : host
   );
 }
 
@@ -2474,7 +2399,7 @@ export function assembleFinalStyle(
           ? {
               focused: state?.focused ?? (liveInteraction & INTERACTION_FOCUS) !== 0,
               hovered: state?.hovered ?? (liveInteraction & INTERACTION_HOVER) !== 0,
-              ...(state?.pressed !== undefined ? { pressed: state.pressed } : {}),
+              pressed: state?.pressed ?? (liveInteraction & INTERACTION_PRESS) !== 0,
             }
           : state || EMPTY_OBJECT;
       const styles: unknown[] = preStateStyles.slice();
@@ -2490,16 +2415,13 @@ export function assembleFinalStyle(
       );
       for (let i = 0; i < matched.normal.length; i++) styles.push(matched.normal[i]);
       if (isFunction(userStyle)) {
-        const userResolved = userStyle(state);
+        const userResolved = userStyle(effectiveState);
         Array.isArray(userResolved)
           ? styles.push.apply(styles, userResolved)
           : styles.push(userResolved);
       } else if (userStyle) {
         Array.isArray(userStyle) ? styles.push.apply(styles, userStyle) : styles.push(userStyle);
       }
-      // Important overlay (after user style; beats it). Source order
-      // wins among importants: base, then non-pseudo bucket importants,
-      // then pseudo-bucket importants (effectively latest layer).
       if (baseImportantLayer !== null) styles.push(baseImportantLayer);
       if (activeMatched.important !== null) {
         for (let i = 0; i < activeMatched.important.length; i++) {
@@ -2514,13 +2436,16 @@ export function assembleFinalStyle(
       }
       return styles;
     };
-    // Only Pressable invokes a function `style` with interaction state;
-    // every other RN host treats a function style as invalid and drops
-    // the WHOLE style. For those targets, evaluate once with empty state
-    // so the base + matched conditional layers still apply and the
-    // pseudo buckets are simply inert.
     if (__DEV__ && inertStateTarget !== undefined) {
-      warnInertPseudoStates(pseudoEntries, env, containerCtx, inertStateTarget);
+      warnInertPseudoStates(
+        pseudoEntries,
+        env,
+        containerCtx,
+        inertStateTarget,
+        resolveEnv.parentCustomProperties !== undefined
+          ? resolveEnv.parentCustomProperties
+          : resolveEnv.customProperties
+      );
     }
     // Rules that read only element states resolve from the props, so a custom wrapper that spreads
     // `style` onto a View keeps every style. A caller's function style needs the press state.
@@ -2730,6 +2655,12 @@ export default (NativeStyle: INativeStyleConstructor<any>) => {
     WrappedStyledComponent.styledComponentId = styledComponentId;
 
     WrappedStyledComponent.target = isTargetStyledComp ? styledComponentTarget.target : target;
+
+    Object.defineProperty(WrappedStyledComponent, 'toString', {
+      configurable: true,
+      value: styledToString,
+      writable: true,
+    });
 
     hoist<typeof WrappedStyledComponent, typeof target>(
       WrappedStyledComponent,

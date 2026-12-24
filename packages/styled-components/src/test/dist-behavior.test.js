@@ -693,10 +693,7 @@ describe('published type declarations', () => {
     const names = mangledNames;
     const map = JSON.parse(
       mangleCheckFs.readFileSync(
-        path.join(
-          mangleCheckPackageDir,
-          'native/dist/styled-components.native.reanimated.cjs.js.map'
-        ),
+        path.join(mangleCheckPackageDir, 'native/dist/reanimated.native.js.map'),
         'utf8'
       )
     );

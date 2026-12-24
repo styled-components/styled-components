@@ -118,23 +118,22 @@ describe('parseTransformString', () => {
     `);
   });
 
-  it('decomposes translate3d(x, y, z) into all three axes', () => {
-    expect(parseTransformString('translate3d(4px, 8px, 12px)')).toMatchInlineSnapshot(`
-      [
-        {
-          "kind": "translateX",
-          "value": 4,
-        },
-        {
-          "kind": "translateY",
-          "value": 8,
-        },
-        {
-          "kind": "translateZ",
-          "value": 12,
-        },
-      ]
-    `);
+  it('decomposes translate3d(x, y, z) into translateX and translateY, omitting unsupported translateZ', () => {
+    expect(parseTransformString('translate3d(4px, 8px, 12px)')).toEqual([
+      { kind: 'translateX', value: 4 },
+      { kind: 'translateY', value: 8 },
+    ]);
+  });
+
+  it('preserves percentage strings on translateX, translateY, and translate', () => {
+    expect(parseTransformString('translateX(50%) translateY(-25%)')).toEqual([
+      { kind: 'translateX', value: '50%' },
+      { kind: 'translateY', value: '-25%' },
+    ]);
+    expect(parseTransformString('translate(50%, 25%)')).toEqual([
+      { kind: 'translateX', value: '50%' },
+      { kind: 'translateY', value: '25%' },
+    ]);
   });
 
   it('decomposes 2-arg scale(x, y) into scaleX + scaleY', () => {
@@ -413,6 +412,48 @@ describe('interpolateTransform', () => {
     // 2000ms at 60fps = 120 frames; expect at least that many stops.
     expect(longLen).toBeGreaterThanOrEqual(120);
   });
+
+  it('interpolates percentage translateX against translateX(0) and none without NaN or unit mismatch', () => {
+    const fwd = interpolateTransform(
+      fakeProgress as any,
+      'translateX(100%)',
+      'translateX(0)',
+      ['translateX'],
+      LINEAR,
+      300
+    );
+    expect((fwd![0].translateX as FakeInterp).outputRange).toEqual(['100%', '0%']);
+
+    const rev = interpolateTransform(
+      fakeProgress as any,
+      'translateX(0)',
+      'translateX(100%)',
+      ['translateX'],
+      LINEAR,
+      300
+    );
+    expect((rev![0].translateX as FakeInterp).outputRange).toEqual(['0%', '100%']);
+
+    const fromNone = interpolateTransform(
+      fakeProgress as any,
+      'none',
+      'translateX(100%)',
+      ['translateX'],
+      LINEAR,
+      300
+    );
+    expect((fromNone![0].translateX as FakeInterp).outputRange).toEqual(['0%', '100%']);
+
+    const toNone = interpolateTransform(
+      fakeProgress as any,
+      'translateX(100%)',
+      'none',
+      ['translateX'],
+      LINEAR,
+      300
+    );
+    expect((toNone![0].translateX as FakeInterp).outputRange).toEqual(['100%', '0%']);
+  });
 });
 
 describe('buildSegmentedInterpolation', () => {
@@ -453,16 +494,33 @@ describe('buildSegmentedInterpolation', () => {
     expect(out.outputRange).toEqual([4, 4, 8, 8]);
   });
 
-  // React Native rejects an interpolation whose outputRange mixes numbers and
-  // strings, so a keyframe set that starts as a string and later holds a number
-  // (`width: 50%` then `width: 0`) has to stay a pure string range.
-  it('keeps the output range all strings when a later keyframe value is a number', () => {
+  it('keeps the output range all strings and coerces numeric 0 to the shared unit', () => {
     const out = build([
       { offset: 0, value: '50%' },
       { offset: 1, value: 0 },
     ]);
     expect(out.outputRange.every(v => typeof v === 'string')).toBe(true);
-    expect(out.outputRange[0]).toBe('50%');
-    expect(out.outputRange[out.outputRange.length - 1]).toBe('0');
+    expect(out.outputRange).toEqual(['50%', '0%']);
+  });
+
+  it('coerces numeric 0 to the shared unit in both directions without emitting NaN', () => {
+    expect(
+      build([
+        { offset: 0, value: 0 },
+        { offset: 1, value: '100%' },
+      ]).outputRange
+    ).toEqual(['0%', '100%']);
+    expect(
+      build([
+        { offset: 0, value: 0 },
+        { offset: 1, value: '180deg' },
+      ]).outputRange
+    ).toEqual(['0deg', '180deg']);
+    expect(
+      build([
+        { offset: 0, value: '1.5rad' },
+        { offset: 1, value: 0 },
+      ]).outputRange
+    ).toEqual(['1.5rad', '0rad']);
   });
 });

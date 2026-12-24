@@ -136,13 +136,11 @@ describe('Workstream H: feature registry hooks', () => {
     expect(getAnchorPack()).toBeUndefined();
 
     const colorPack = {
-      hasRelativeFromPrefix: jest.fn(() => false),
       isStaticColorToken: jest.fn(() => false),
       staticColorFunctionToHex: jest.fn(() => null),
     };
     const anchorPack = {
       buildAnchorResolver: jest.fn(() => null),
-      positionAreaHandler: jest.fn(() => null),
     };
 
     registerColorMathPack(colorPack);
@@ -415,5 +413,10 @@ describe('Workstream H: feature import isolation', () => {
       expect(shorthandsState?.registry?.animation).toBeUndefined();
       expect(shorthandsState?.registry?.positionArea).toBeUndefined();
     });
+  });
+
+  it('memoizes styled.<Alias> factories on core.ts', () => {
+    expect(coreStyled.View).toBe(coreStyled.View);
+    expect(coreStyled.ScrollView).toBe(coreStyled.ScrollView);
   });
 });

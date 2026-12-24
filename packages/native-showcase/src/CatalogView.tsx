@@ -94,7 +94,7 @@ export function CatalogView({ focusSlug }: { focusSlug?: string }) {
   return (
     <ScreenScaffold
       title="styled-components"
-      summary="A visual showcase for CSS functionality. Run all simulators (web, iOS, Android, Windows) simultaneously and compare, they should match or warn appropriately."
+      summary="A visual showcase for CSS functionality. Run all simulators (web, iOS, Android, macOS, Windows) simultaneously and compare, they should match or warn appropriately."
       hero={<PlatonicLogo />}
       focusSlug={focusSlug}
       data={rows}

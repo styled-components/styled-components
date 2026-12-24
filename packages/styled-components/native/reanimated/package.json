@@ -3,6 +3,6 @@
   "private": true,
   "sideEffects": true,
   "types": "../../dist/native/reanimated/index.d.ts",
-  "main": "../dist/styled-components.native.reanimated.cjs.js",
-  "module": "../dist/styled-components.native.reanimated.esm.js"
+  "main": "../dist/reanimated",
+  "module": "../dist/reanimated.web.esm.js"
 }

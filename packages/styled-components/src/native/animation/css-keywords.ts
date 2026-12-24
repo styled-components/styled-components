@@ -25,7 +25,7 @@ export const DEFAULT_EASING: EasingDescriptor = {
  * Build an EasingDescriptor from a raw CSS easing string. Returns a
  * `linear` descriptor for the literal `linear` keyword (no work to do).
  *
- * Recognises:
+ * Recognizes:
  * - The four spec keywords (`ease`, `ease-in`, `ease-out`, `ease-in-out`)
  * - `linear`
  * - `step-start` (≡ `steps(1, jump-start)`)
@@ -37,7 +37,7 @@ export const DEFAULT_EASING: EasingDescriptor = {
  * Returns `null` on unparseable input (caller falls back to default `ease`).
  */
 export function parseEasing(raw: string): EasingDescriptor | null {
-  const s = raw.trim();
+  const s = raw.trim().toLowerCase();
   if (s.length === 0) return null;
 
   if (s === 'linear') return { kind: 'linear' };
@@ -202,16 +202,30 @@ export function evaluateCubicBezier(
   const by = 3 * p2y - 6 * p1y;
   const cy = 3 * p1y;
 
-  // Newton's method.
   let t = progress;
+  let converged = false;
   for (let i = 0; i < 8; i++) {
     const x = ((ax * t + bx) * t + cx) * t - progress;
-    if (Math.abs(x) < 1e-6) break;
+    if (Math.abs(x) < 1e-6) {
+      converged = true;
+      break;
+    }
     const dx = (3 * ax * t + 2 * bx) * t + cx;
     if (Math.abs(dx) < 1e-6) break;
     t -= x / dx;
   }
-  // Clamp the solved t into [0, 1] in case Newton's overshot.
+  if (!converged || t < 0 || t > 1) {
+    let lo = 0;
+    let hi = 1;
+    t = progress;
+    for (let i = 0; i < 16; i++) {
+      const x = ((ax * t + bx) * t + cx) * t - progress;
+      if (Math.abs(x) < 1e-6) break;
+      if (x < 0) lo = t;
+      else hi = t;
+      t = (lo + hi) * 0.5;
+    }
+  }
   if (t < 0) t = 0;
   else if (t > 1) t = 1;
   return ((ay * t + by) * t + cy) * t;

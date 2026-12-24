@@ -67,9 +67,5 @@ export function coerceRawValue(prop: string, value: string): number | string | n
       return ratio !== undefined ? num * ratio : num;
     }
   }
-  if (value === 'auto') return 'auto';
-  if (value === 'null') return null;
-  if (value === 'true') return 1;
-  if (value === 'false') return 0;
   return value;
 }

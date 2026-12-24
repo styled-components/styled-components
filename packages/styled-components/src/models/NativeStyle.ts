@@ -18,6 +18,7 @@ import {
 } from '../types';
 import { LIMIT as TOO_MANY_CLASSES_LIMIT } from '../utils/createWarnTooManyClasses';
 import { fifoSet } from '../utils/fifoMap';
+import isStyledComponent from '../utils/isStyledComponent';
 import { substituteThemeText } from '../native/transform/polyfills/resolvers';
 import {
   toNativeStyles,
@@ -347,10 +348,7 @@ function scanObjectRule(obj: Record<string, unknown>, out: RuleScan): void {
     if (!out.anchor && k === 'positionArea') out.anchor = true;
     if (
       !out.animations &&
-      (k === 'animation' ||
-        k === 'transition' ||
-        k.startsWith('animation') ||
-        k.startsWith('transition'))
+      (k.startsWith('animation') || k.startsWith('transition') || ANIMATION_PROP_RE.test(k))
     ) {
       out.animations = true;
     }
@@ -370,7 +368,6 @@ function scanObjectRule(obj: Record<string, unknown>, out: RuleScan): void {
   }
 }
 
-/** One recursive pass over `rules` (nested `css` fragments included). */
 function scanRules(rules: ReadonlyArray<unknown>, out: RuleScan): void {
   for (let i = 0; i < rules.length; i++) {
     const r = rules[i];
@@ -391,31 +388,33 @@ function scanRules(rules: ReadonlyArray<unknown>, out: RuleScan): void {
       }
     } else if (Array.isArray(r)) {
       scanRules(r, out);
+    } else if (r === null || r === undefined || typeof r === 'boolean' || typeof r === 'number') {
+      if (out.allStatic && typeof r === 'number') out.plain += String(r);
+      out.pendingEnvOpen = false;
+    } else if (isStyledComponent(r)) {
+      const id = (r as { styledComponentId?: string }).styledComponentId;
+      if (out.allStatic && id !== undefined) out.plain += '.' + id;
+      out.pendingEnvOpen = false;
     } else {
       out.allStatic = false;
       out.pendingEnvOpen = false;
       if (typeof r === 'function') {
         out.fn = true;
-      } else if (r !== null && typeof r === 'object') {
+      } else if (typeof r === 'object') {
         scanObjectRule(r as Record<string, unknown>, out);
       }
     }
   }
 }
 
-// Syntactic gate for anchor() / anchor-size() / position-area usage (CSS Anchor
-// Positioning). Declared here rather than imported from the anchor
-// polyfill so NativeStyle, which the web path also loads, pulls in no
-// polyfill module for a one-line regex.
-const ANCHOR_FN_RE = /\b(?:anchor(?:-size)?\(|position-area\s*:)/;
+const ANCHOR_FN_RE = /\b(?:anchor(?:-size)?\(|position-area\s*:)/i;
 const ANIMATION_PROP_RE =
-  /\b(?:animation|transition)(?:-[a-z]+)?\s*:|@keyframes\b|@starting-style\b/i;
-const FIXED_RE = /position\s*:\s*fixed\b/;
-const FOCUS_WITHIN_RE = /:focus-within\b/;
-const KEYBOARD_INSET_RE = /keyboard-inset-/;
-const SNAPPED_RE = /:snapped(?:-x|-y)?\b/;
+  /\b(?:animation|transition)(?:-[a-z]+)*\s*:|@keyframes\b|@starting-style\b/i;
+const FIXED_RE = /position\s*:\s*fixed\b/i;
+const FOCUS_WITHIN_RE = /:focus-within\b/i;
+const KEYBOARD_INSET_RE = /keyboard-inset-/i;
+const SNAPPED_RE = /:snapped(?:-x|-y)?\b/i;
 
-/** Syntactic gate for env(safe-area-inset-*). */
-const SAFE_AREA_ENV_RE = /\benv\(\s*safe-area-inset-(?:top|right|bottom|left)\b/;
-const ENV_OPEN_TAIL_RE = /\benv\(\s*$/;
-const SAFE_AREA_INSET_HEAD_RE = /^\s*safe-area-inset-(?:top|right|bottom|left)\b/;
+const SAFE_AREA_ENV_RE = /\benv\(\s*safe-area-inset-(?:top|right|bottom|left)\b/i;
+const ENV_OPEN_TAIL_RE = /\benv\(\s*$/i;
+const SAFE_AREA_INSET_HEAD_RE = /^\s*safe-area-inset-(?:top|right|bottom|left)\b/i;

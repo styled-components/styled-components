@@ -11,7 +11,7 @@ The procedure for a new polyfill, or when revisiting an existing one (also appli
 3. Write the tests FIRST (TDD). Run the block; record which currently fail.
 4. Implement to make failing tests pass. Resist re-shaping passing tests to match the implementation; the spec is the source of truth.
 5. Run the full native + main jest suites for regressions.
-6. Add or extend a corresponding verifiable widget in `packages/native-showcase/src/widgets/` (registered in `src/widgets/registry.ts` with a deep-linkable slug) so the feature is visually verifiable across iOS, Android, and rn-web in light and dark mode.
+6. Add or extend a corresponding verifiable widget in `packages/native-showcase/src/widgets/` (registered in `src/widgets/registry.ts` with a deep-linkable slug) so the feature is visually verifiable across iOS, Android, macOS, Windows, and rn-web in light and dark mode.
 
 Once the spec block is green, the polyfill internals (tokenization, AST shape, evaluator) are free to refactor. The block locks user-observable behavior.
 
@@ -23,7 +23,7 @@ Unsupported on Native (no viable workaround) MUST emit `warnOnce` with a stable 
 
 On web, `styled-components/native` resolves to the rn-web bridge, which compiles styles with the web pipeline and hands the CSS to the browser through react-native-web's class-name path. The native engine and every polyfill are absent from that bundle, so:
 
-- A polyfill has no rn-web branch and no rn-web test. Its spec block covers iOS and Android only.
+- A polyfill has no rn-web branch and no rn-web test. Its spec block covers native targets (iOS, Android, macOS, Windows) only.
 - What works on rn-web is what the browser supports. The compatibility doc's rn-web statements describe browser support and the bridge, never polyfill output.
 - Bridge behavior (prop mapping, `$$css` composition, end events, the 16-element matrix rewrite, and the compiler-seam transforms in [react-native.md](react-native.md) "The web bridge transforms at the compiler seams") is tested in `src/test/web-bridge.test.tsx`; the bridge bundle's contents in `treeshake.test.ts` "rn-web bridge build".
 

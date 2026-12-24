@@ -20,12 +20,11 @@ function hyphensShorthand(tokens: Token[]): Dict<unknown> | null {
   if (!VALUES.has(name)) return null;
   const out: Dict<unknown> = {
     android_hyphenationFrequency: SPEC_TO_ANDROID[name],
-    hyphens: name,
   };
   if (__DEV__ && name === 'auto') {
     const os = getReactNativePlatformOS();
-    if (os === 'ios' || os === 'windows') {
-      const platform = os === 'windows' ? 'Windows' : 'iOS';
+    if (os === 'ios' || os === 'macos' || os === 'windows') {
+      const platform = os === 'windows' ? 'Windows' : os === 'macos' ? 'macOS' : 'iOS';
       warnOnce(
         `native-hyphens-${os}`,
         `\`hyphens: auto\` cannot enable automatic hyphenation on ${platform} in React Native. On ${platform}, add soft hyphens (U+00AD) where words may break.`

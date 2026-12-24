@@ -34,8 +34,9 @@
  * `animation-play-state`, and `animation-iteration-count` values.
  */
 import * as React from 'react';
-import type { NativeTarget, Dict } from '../../types';
 import type { CompiledKeyframes } from '../../models/compileNative';
+import type { Dict, NativeTarget } from '../../types';
+import { fifoSet } from '../../utils/fifoMap';
 import {
   AnimatedStyleInput,
   AnimatedStyleOutput,
@@ -54,10 +55,10 @@ import { getColorMathPack } from '../features/registry';
 import { tokenize } from '../transform/tokenize';
 import { TokenKind } from '../transform/tokens';
 import { getRN } from '../responsive';
+import { NativeStyleContext } from '../NativeStyleContext';
 import {
   buildScrollProgressNode,
   resolveTimelineEntry,
-  ScrollTimelineContext,
   scrollTimelineKey,
   type ScrollTimelineContextValue,
 } from '../scrollTimeline';
@@ -196,9 +197,11 @@ interface PropAnim {
 
 /** Monotonic wall-clock timestamp in milliseconds (falls back to Date.now()). */
 function nowMs(): number {
-  return typeof performance !== 'undefined' && typeof performance.now === 'function'
-    ? performance.now()
-    : Date.now();
+  if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+    const t = performance.now();
+    if (typeof t === 'number' && Number.isFinite(t)) return t;
+  }
+  return Date.now();
 }
 
 interface AnimationHandle {
@@ -220,79 +223,89 @@ interface NormalizedFrame {
 }
 
 interface AnimScratch {
-  name: string;
-  progress: AnimatedValue;
-  handle: AnimationHandle | null;
-  overrides: Dict<unknown>;
-  drivenProps: Set<string>;
-  transformKinds?: string[];
-  fillMode: AnimationDescriptor['fillMode'];
-  finished: boolean;
-  /**
-   * The resolved keyframes the current overrides were built from, empty until the first build. A
-   * theme or viewport change under an unchanged keyframes name resolves different values, which
-   * rebuild the interpolations on the running progress node without restarting the timing.
-   */
-  frames: NormalizedFrame[];
-  prevPlayState?: string;
-  /**
-   * Identity of the scroll-timeline binding the current overrides were
-   * built against (extent + axis + range + iteration shape). A change
-   * rebuilds the interpolations; `undefined` for time-driven animations.
-   */
-  timelineKey?: string;
-  /**
-   * `animation-play-state: paused` captures the linear timing progress
-   * (0..1) at pause so `running` can resume with the remaining duration
-   * instead of re-timing the full cycle. Cleared on resume. Pausing
-   * freezes the current progress; resume must continue from there.
-   */
-  pausedAt?: number;
-  /**
-   * Wall-clock iteration index at pause time, derived from
-   * `Date.now() - startedAt - delayMs` divided by the per-iteration
-   * duration. Used to resume multi-iteration animations from the
-   * correct cycle rather than restarting iteration 0.
-   */
-  pausedIterIndex?: number;
-  /**
-   * `Date.now()` when the active timing started, plus the effective
-   * `animation-delay` in ms. Fill-mode semantics compare wall-clock
-   * time against these to decide whether the override layer should be
-   * visible during the delay window.
-   */
-  startedAt?: number;
+  delayDone?: boolean;
   delayMs?: number;
+  delayTimer?: ReturnType<typeof setTimeout> | null;
+  finished: boolean;
+  frames: NormalizedFrame[];
+  handle: AnimationHandle | null;
+  initialProgress?: number;
+  name: string;
+  overrides: Dict<unknown>;
+  pausedAt?: number;
+  pausedIterIndex?: number;
+  prevPlayState?: string;
+  priorElapsedMs?: number;
+  progress: AnimatedValue;
+  startedAt?: number;
+  timelineKey?: string;
+  transformKinds?: string[];
+  useNative?: boolean;
+}
+
+function createAnimScratch(Animated: AnimatedNS): AnimScratch {
+  return {
+    finished: false,
+    frames: [],
+    handle: null,
+    name: '',
+    overrides: {},
+    progress: new Animated.Value(0),
+  };
 }
 
 function createScratch(): AdapterScratch {
   return { props: new Map(), running: new Set() };
 }
 
+function stopAnimScratch(scratch: AdapterScratch, a: AnimScratch): void {
+  if (a.delayTimer !== undefined && a.delayTimer !== null) {
+    clearTimeout(a.delayTimer);
+    a.delayTimer = null;
+  }
+  if (a.handle) {
+    try {
+      a.handle.stop();
+    } catch {}
+    scratch.running.delete(a.handle);
+    a.handle = null;
+  }
+}
+
+function clearPropsScratch(scratch: AdapterScratch): void {
+  for (const [, p] of scratch.props) {
+    if (p.active) {
+      try {
+        p.active.stop();
+      } catch {}
+      scratch.running.delete(p.active);
+      p.active = null;
+    }
+    if (p.discrete && p.discrete.flipTimeout !== null) {
+      clearTimeout(p.discrete.flipTimeout);
+      p.discrete.flipTimeout = null;
+    }
+  }
+  scratch.props.clear();
+}
+
+function clearAnimsScratch(scratch: AdapterScratch): void {
+  if (!scratch.anims) return;
+  for (let i = 0; i < scratch.anims.length; i++) {
+    stopAnimScratch(scratch, scratch.anims[i]);
+  }
+  scratch.anims.length = 0;
+}
+
 function disposeScratch(scratch: AdapterScratch): void {
+  clearPropsScratch(scratch);
+  clearAnimsScratch(scratch);
   for (const r of scratch.running) {
     try {
       r.stop();
     } catch {}
   }
   scratch.running.clear();
-  for (const [, p] of scratch.props) {
-    if (p.discrete && p.discrete.flipTimeout !== null) {
-      clearTimeout(p.discrete.flipTimeout);
-      p.discrete.flipTimeout = null;
-    }
-  }
-  if (scratch.anims) {
-    for (let i = 0; i < scratch.anims.length; i++) {
-      const a = scratch.anims[i];
-      if (a.handle) {
-        try {
-          a.handle.stop();
-        } catch {}
-      }
-    }
-    scratch.anims.length = 0;
-  }
 }
 
 /** Native-driver allowlist;verified against RN 0.85 source. */
@@ -334,7 +347,8 @@ const NATIVE_DRIVER_PROPS = new Set<string>([
 ]);
 
 function nativeDriverSupportedOnPlatform(): boolean {
-  return getRN().Platform?.OS !== 'windows';
+  const os = getRN().Platform?.OS;
+  return os !== 'windows' && os !== 'macos';
 }
 
 function canUseNativeDriver(prop: string): boolean {
@@ -433,11 +447,7 @@ function easingToInterpolation(
     }
   }
   const entry = { input, output };
-  if (easingCurveCache.size >= EASING_CACHE_LIMIT) {
-    const oldest = easingCurveCache.keys().next().value;
-    if (oldest !== undefined) easingCurveCache.delete(oldest);
-  }
-  easingCurveCache.set(key, entry);
+  fifoSet(easingCurveCache, key, entry, EASING_CACHE_LIMIT);
   return entry;
 }
 
@@ -465,24 +475,16 @@ function buildInterpolation(
     return progress.interpolate({ inputRange: input, outputRange: out });
   }
   if (typeof prev === 'string' && typeof next === 'string') {
-    const samples = easingToInterpolation(easing, samplesForDuration(durationMs));
-    if (samples.input.length === 2) {
-      return progress.interpolate({
-        inputRange: [0, 1],
-        outputRange: [prev, next],
-      });
-    }
-    // For strings, we lean on RN's two-point interpolate cascaded
-    // through samples;the native side only natively interpolates
-    // numeric ranges. A faithful color/string ease therefore needs
-    // the JS driver; we approximate by applying the eased t at each
-    // sample input.
-    const input = samples.input;
-    const out: string[] = new Array(input.length);
-    for (let i = 0; i < input.length; i++) {
-      out[i] = samples.output[i] === 0 ? prev : next;
-    }
-    return progress.interpolate({ inputRange: input, outputRange: out });
+    return buildSegmentedInterpolation(
+      progress,
+      [
+        { offset: 0, value: prev },
+        { offset: 1, value: next },
+      ],
+      [easing],
+      easing,
+      durationMs
+    );
   }
   // Other compound shapes: fall back to the static next value.
   return next;
@@ -521,21 +523,22 @@ function finiteOr(n: number, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+function parseTranslateArg(raw: string | undefined): number | string {
+  if (raw === undefined) return 0;
+  const trimmed = raw.trim();
+  if (trimmed.endsWith('%') && Number.isFinite(parseFloat(trimmed))) return trimmed;
+  return finiteOr(parseFloat(trimmed), 0);
+}
+
 function pushTransformComponents(out: TransformComponent[], kind: string, raw: string): void {
   if (kind === 'translate' || kind === 'translate3d') {
     const args = raw.split(',');
-    out.push({ kind: 'translateX', value: finiteOr(parseFloat(args[0]), 0) });
-    out.push({ kind: 'translateY', value: finiteOr(parseFloat(args[1]), 0) });
-    if (kind === 'translate3d' && args.length > 2) {
-      out.push({ kind: 'translateZ', value: finiteOr(parseFloat(args[2]), 0) });
-    }
+    out.push({ kind: 'translateX', value: parseTranslateArg(args[0]) });
+    out.push({ kind: 'translateY', value: parseTranslateArg(args[1]) });
     return;
   }
   if (kind === 'scale' && raw.indexOf(',') !== -1) {
     const args = raw.split(',');
-    // A missing/malformed axis falls back to the other (uniform), matching
-    // CSS `scale(n)`; an empty `scale(1,)` would otherwise yield NaN and
-    // crash RN's Animated outputRange.
     const x = finiteOr(parseFloat(args[0]), 1);
     out.push({ kind: 'scaleX', value: x });
     out.push({ kind: 'scaleY', value: finiteOr(parseFloat(args[1]), x) });
@@ -545,10 +548,11 @@ function pushTransformComponents(out: TransformComponent[], kind: string, raw: s
 }
 
 function parseTransformValue(kind: string, raw: string): number | string {
-  // Translate/scale/perspective are numeric; strip unit and parse.
+  if (kind === 'translateX' || kind === 'translateY') {
+    if (raw.endsWith('%') && Number.isFinite(parseFloat(raw))) return raw;
+    return parseFloat(raw);
+  }
   if (
-    kind === 'translateX' ||
-    kind === 'translateY' ||
     kind === 'translateZ' ||
     kind === 'scale' ||
     kind === 'scaleX' ||
@@ -557,7 +561,6 @@ function parseTransformValue(kind: string, raw: string): number | string {
   ) {
     return parseFloat(raw);
   }
-  // Angle kinds keep their unit so RN can interpret them.
   return raw;
 }
 
@@ -874,11 +877,14 @@ function startTiming(
   easing: EasingDescriptor,
   prop: string,
   useNative: boolean,
-  onTransitionEnd?: (event: NativeTransitionEvent) => void
+  onTransitionEnd?: (event: NativeTransitionEvent) => void,
+  options?: { initialProgress?: number; reportedDurationMs?: number }
 ): void {
   const Animated = getAnimated();
   if (!Animated) return;
-  state.progress.setValue(0);
+  const initialProgress = options?.initialProgress ?? 0;
+  const reportedDurationMs = options?.reportedDurationMs ?? duration;
+  state.progress.setValue(initialProgress);
   if (debugEnabled) {
     dbg(
       'timing',
@@ -913,7 +919,7 @@ function startTiming(
     }
     if (debugEnabled) dbg('timing-end', prop, `finished=${result?.finished ?? '?'}`);
     if (onTransitionEnd !== undefined && wasActive && result?.finished === true) {
-      onTransitionEnd({ elapsedTime: duration / 1000, propertyName: prop });
+      onTransitionEnd({ elapsedTime: reportedDurationMs / 1000, propertyName: prop });
     }
   });
 }
@@ -954,17 +960,29 @@ function applyTransitions(
     else transitionsByProp.set(t.property, t);
   }
 
-  // Per-component driver decision. RN's `AnimatedStyle.__makeNative`
-  // recursively converts every child node to native once any single
-  // sibling prop is native-driven; the validator at submission time
-  // then errors on each non-eligible key (`Style property 'width' is
-  // not supported by native animated module`). So mixed-eligibility
-  // styles can't actually run drivers per-prop -- the choice is
-  // all-native or all-JS for a single Animated style block. Pick
-  // native iff every prop starting a timing this render is in the
-  // allowlist; otherwise all fall back to JS.
+  for (const [k, p] of scratch.props) {
+    const matched = transitionsByProp.get(k) ?? hasAll;
+    const val = baseValues[k];
+    if (!matched || val === null || val === undefined) {
+      if (p.active) {
+        try {
+          p.active.stop();
+        } catch {}
+        scratch.running.delete(p.active);
+        p.active = null;
+      }
+      if (p.discrete && p.discrete.flipTimeout !== null) {
+        clearTimeout(p.discrete.flipTimeout);
+        p.discrete.flipTimeout = null;
+      }
+      scratch.props.delete(k);
+    }
+  }
+
+  // Driver eligibility is an invariant of the entire emitted `overrides` object:
+  // all starting and already-active props must agree on native vs. JS driver.
   let allEligible = true;
-  let anyStarting = false;
+  let anyAnimated = false;
   for (const k in baseValues) {
     const t = transitionsByProp.get(k) ?? hasAll;
     if (!t) continue;
@@ -973,21 +991,68 @@ function applyTransitions(
     const isTransform = k === 'transform';
     if (!isTransform && typeof next !== 'number' && typeof next !== 'string') continue;
     const existing = scratch.props.get(k);
-    const willStart = existing === undefined || existing.next !== next;
-    if (!willStart) continue;
-    if (shouldReduce || t.durationMs <= 0) continue;
-    // Discrete-flip props don't go through Animated.timing; they use a
-    // plain setTimeout to swap the value at 50%. They can't influence
-    // the cycle's driver choice for the props that DO start a timing.
-    const prevForCheck = existing === undefined ? next : existing.next;
-    if (!isSmoothlyInterpolable(prevForCheck, next, isTransform)) continue;
-    anyStarting = true;
-    if (!canUseNativeDriver(k)) {
-      allEligible = false;
-      break;
+    const willStart =
+      existing === undefined
+        ? firstMount &&
+          startingStyle !== undefined &&
+          startingStyle[k] !== undefined &&
+          startingStyle[k] !== next
+        : existing.next !== next;
+    if (willStart) {
+      if (shouldReduce || t.durationMs <= 0) continue;
+      const prevForCheck = existing === undefined ? startingStyle?.[k] : existing.next;
+      if (!isSmoothlyInterpolable(prevForCheck, next, isTransform)) continue;
+      anyAnimated = true;
+      if (!canUseNativeDriver(k)) {
+        allEligible = false;
+        break;
+      }
+    } else if (existing !== undefined && existing.active !== null) {
+      anyAnimated = true;
+      if (!canUseNativeDriver(k) || existing.useNative === false) {
+        allEligible = false;
+        break;
+      }
     }
   }
-  const cycleUseNative = anyStarting && allEligible;
+  const cycleUseNative = anyAnimated && allEligible;
+
+  if (!cycleUseNative) {
+    for (const [k, state] of scratch.props) {
+      if (state.active === null || state.useNative !== true) continue;
+      const t = transitionsByProp.get(k) ?? hasAll;
+      if (!t || baseValues[k] !== state.next) continue;
+      const linearNow = readLinearProgress(state) ?? 0;
+      const clampedLinear = Math.max(0, Math.min(1, linearNow));
+      const activeEasing = state.activeEasing ?? t.timingFunction;
+      const totalDur = state.durationMs ?? t.durationMs;
+      const remainingDur = Math.max(1, totalDur * (1 - clampedLinear));
+      const remainingDelay = Math.max(
+        0,
+        (state.delayMs ?? 0) - (nowMs() - (state.startedAt ?? nowMs()))
+      );
+      state.active.stop();
+      scratch.running.delete(state.active);
+      state.progress.stopAnimation?.();
+      state.active = null;
+      state.cachedOverride = undefined;
+      state.progress = new Animated.Value(clampedLinear);
+      startTiming(
+        scratch,
+        state,
+        remainingDur,
+        remainingDelay,
+        activeEasing,
+        k,
+        false,
+        onTransitionEnd,
+        {
+          initialProgress: clampedLinear,
+          reportedDurationMs: totalDur,
+        }
+      );
+    }
+  }
 
   let overrides: Dict<unknown> | null = null;
   for (const k in baseValues) {
@@ -1340,7 +1405,7 @@ function sameFrames(a: NormalizedFrame[], b: NormalizedFrame[]): boolean {
 }
 
 function parseUnitString(v: string): { n: number; unit: string } | undefined {
-  const m = /^(-?[\d.]+)([a-z]+)$/i.exec(v);
+  const m = /^(-?(?:\d+(?:\.\d*)?|\.\d+))([a-z]+|%)$/i.exec(v);
   return m ? { n: parseFloat(m[1]), unit: m[2] } : undefined;
 }
 
@@ -1385,9 +1450,10 @@ function processNativeColor(s: string): number | null {
  * unparseable colors.
  */
 function nibble(c: number): number {
-  if (c <= 57) return c - 48;
-  if (c <= 70) return c - 55;
-  return c - 87;
+  if (c >= 48 && c <= 57) return c - 48;
+  if (c >= 65 && c <= 70) return c - 55;
+  if (c >= 97 && c <= 102) return c - 87;
+  return -1;
 }
 
 function srgbToLinear(v: number): number {
@@ -1451,21 +1517,35 @@ function oklabToRgb(
 function parseHexColor(t: string): RGBA255 | null {
   const len = t.length;
   if (len === 4 || len === 5) {
-    const r = nibble(t.charCodeAt(1)) * 17;
-    const g = nibble(t.charCodeAt(2)) * 17;
-    const b = nibble(t.charCodeAt(3)) * 17;
-    const a = len === 5 ? (nibble(t.charCodeAt(4)) * 17) / 255 : 1;
-    return { r, g, b, a };
+    const nr = nibble(t.charCodeAt(1));
+    const ng = nibble(t.charCodeAt(2));
+    const nb = nibble(t.charCodeAt(3));
+    const na = len === 5 ? nibble(t.charCodeAt(4)) : 15;
+    if (nr < 0 || ng < 0 || nb < 0 || na < 0) return null;
+    return { r: nr * 17, g: ng * 17, b: nb * 17, a: len === 5 ? (na * 17) / 255 : 1 };
   }
   if (len === 7 || len === 9) {
-    const r = (nibble(t.charCodeAt(1)) << 4) | nibble(t.charCodeAt(2));
-    const g = (nibble(t.charCodeAt(3)) << 4) | nibble(t.charCodeAt(4));
-    const b = (nibble(t.charCodeAt(5)) << 4) | nibble(t.charCodeAt(6));
-    const a = len === 9 ? ((nibble(t.charCodeAt(7)) << 4) | nibble(t.charCodeAt(8))) / 255 : 1;
-    return { r, g, b, a };
+    const r1 = nibble(t.charCodeAt(1));
+    const r2 = nibble(t.charCodeAt(2));
+    const g1 = nibble(t.charCodeAt(3));
+    const g2 = nibble(t.charCodeAt(4));
+    const b1 = nibble(t.charCodeAt(5));
+    const b2 = nibble(t.charCodeAt(6));
+    if (r1 < 0 || r2 < 0 || g1 < 0 || g2 < 0 || b1 < 0 || b2 < 0) return null;
+    let a = 1;
+    if (len === 9) {
+      const a1 = nibble(t.charCodeAt(7));
+      const a2 = nibble(t.charCodeAt(8));
+      if (a1 < 0 || a2 < 0) return null;
+      a = ((a1 << 4) | a2) / 255;
+    }
+    return { r: (r1 << 4) | r2, g: (g1 << 4) | g2, b: (b1 << 4) | b2, a };
   }
   return null;
 }
+
+const RGB_COLOR_RE =
+  /^rgba?\(\s*(\d+(?:\.\d+)?|\.\d+)(%?)(?:\s*,\s*|\s+)(\d+(?:\.\d+)?|\.\d+)(%?)(?:\s*,\s*|\s+)(\d+(?:\.\d+)?|\.\d+)(%?)(?:\s*[,/]\s*(\d+(?:\.\d+)?|\.\d+)(%?))?\s*\)$/i;
 
 function parseAnimColor(s: string): RGBA255 | null {
   const t = s.trim();
@@ -1473,20 +1553,20 @@ function parseAnimColor(s: string): RGBA255 | null {
   if (t.charCodeAt(0) === 0x23) {
     return parseHexColor(t);
   }
-  const m =
-    /^rgba?\(\s*([0-9.]+)\s*,?\s*([0-9.]+)\s*,?\s*([0-9.]+)(?:\s*[,/]\s*([0-9.]+)(%?))?\s*\)$/i.exec(
-      t
-    );
+  const m = RGB_COLOR_RE.exec(t);
   if (m !== null) {
     let alpha = 1;
-    if (m[4] !== undefined) {
-      const a = parseFloat(m[4]);
-      alpha = m[5] === '%' ? a / 100 : a;
+    if (m[7] !== undefined) {
+      const a = parseFloat(m[7]);
+      alpha = m[8] === '%' ? a / 100 : a;
     }
+    const r = parseFloat(m[1]);
+    const g = parseFloat(m[3]);
+    const b = parseFloat(m[5]);
     return {
-      r: parseFloat(m[1]),
-      g: parseFloat(m[2]),
-      b: parseFloat(m[3]),
+      r: m[2] === '%' ? (r / 100) * 255 : r,
+      g: m[4] === '%' ? (g / 100) * 255 : g,
+      b: m[6] === '%' ? (b / 100) * 255 : b,
       a: alpha,
     };
   }
@@ -1501,6 +1581,10 @@ function parseAnimColor(s: string): RGBA255 | null {
       }
     }
   }
+
+  // Malformed rgb()/rgba() must not fall through to RN's normalize-colors,
+  // whose permissive regex accepts `rgb(255)` as `rgb(2, 5, 5)`.
+  if (/^rgba?\(/i.test(t)) return null;
 
   // Final path: named keywords via RN's `processColor`.
   const argb = processNativeColor(t);
@@ -1603,24 +1687,35 @@ function buildSegmentedInterpolation(
   if (values.length < 2) return values.length === 1 ? values[0].value : undefined;
 
   const inputRange: number[] = [];
-  // RN rejects a mixed range, so numeric props fill `numberRange` and every
-  // other shape fills `stringRange`; only the one matching `isNumeric` is read.
   const numberRange: number[] = [];
   const stringRange: string[] = [];
-  const isNumeric = typeof values[0].value === 'number';
+  const isNumeric = values.every(v => typeof v.value === 'number');
 
-  // Detect unit-bearing strings (e.g. '0deg', '180deg') that can be
-  // interpolated numerically. All values must share the same unit.
   let sharedUnit: string | undefined;
-  if (!isNumeric && typeof values[0].value === 'string') {
-    const first = parseUnitString(values[0].value);
-    if (
-      first &&
-      values.every(
-        v => typeof v.value === 'string' && parseUnitString(v.value)?.unit === first.unit
-      )
-    ) {
-      sharedUnit = first.unit;
+  if (!isNumeric) {
+    let detectedUnit: string | undefined;
+    let allMatch = true;
+    for (let i = 0; i < values.length; i++) {
+      const val = values[i].value;
+      if (val === 0) continue;
+      if (typeof val !== 'string') {
+        allMatch = false;
+        break;
+      }
+      const parsed = parseUnitString(val);
+      if (!parsed) {
+        allMatch = false;
+        break;
+      }
+      if (detectedUnit === undefined) {
+        detectedUnit = parsed.unit;
+      } else if (detectedUnit !== parsed.unit) {
+        allMatch = false;
+        break;
+      }
+    }
+    if (allMatch && detectedUnit !== undefined) {
+      sharedUnit = detectedUnit;
     }
   }
 
@@ -1680,9 +1775,10 @@ function buildSegmentedInterpolation(
         continue;
       }
       let v: string;
-      if (sharedUnit && typeof from.value === 'string' && typeof to.value === 'string') {
-        const fromN = parseFloat(from.value);
-        const toN = parseFloat(to.value);
+      if (sharedUnit !== undefined) {
+        const fromN =
+          typeof from.value === 'number' ? from.value : parseFloat(from.value as string);
+        const toN = typeof to.value === 'number' ? to.value : parseFloat(to.value as string);
         v = fromN + (toN - fromN) * eased + sharedUnit;
       } else if (segFromOklab !== null && segToOklab !== null) {
         const L = segFromOklab.L + (segToOklab.L - segFromOklab.L) * eased;
@@ -1835,7 +1931,6 @@ function collectFrameEntries(
 }
 
 interface KeyframeInterpolations {
-  drivenProps: Set<string>;
   overrides: Dict<unknown>;
   transformKinds?: string[];
 }
@@ -1845,16 +1940,9 @@ function buildKeyframeInterpolations(
   frames: NormalizedFrame[],
   topEasing: EasingDescriptor,
   baseValues: Dict<unknown> | undefined,
-  useNative: boolean,
   durationMs: number,
   composition: AnimationDescriptor['composition'] = 'replace'
 ): KeyframeInterpolations {
-  // `add` and `accumulate` are spec-distinguished only for list-valued
-  // properties: addition extends the list (concatenation), accumulation
-  // pads to equal length and combines componentwise. For everything the
-  // adapter currently animates (numbers, lengths/angles/percentages,
-  // colors, and per-kind transform components) the two operations
-  // produce identical results, so both flow through the same combiner.
   const isAdditive = composition === 'add' || composition === 'accumulate';
   const allProps = new Set<string>();
   for (let i = 0; i < frames.length; i++) {
@@ -1862,7 +1950,6 @@ function buildKeyframeInterpolations(
   }
 
   const overrides: Dict<unknown> = {};
-  const drivenProps = new Set<string>();
   let transformKinds: string[] | undefined;
 
   for (const prop of allProps) {
@@ -1928,7 +2015,6 @@ function buildKeyframeInterpolations(
       }
 
       overrides[prop] = transformArr;
-      drivenProps.add(prop);
     } else {
       const values: FrameValue[] = [];
       const easings: Array<EasingDescriptor | undefined> = [];
@@ -1951,11 +2037,10 @@ function buildKeyframeInterpolations(
 
       const interp = buildSegmentedInterpolation(progress, values, easings, topEasing, durationMs);
       overrides[prop] = interp;
-      drivenProps.add(prop);
     }
   }
 
-  const result: KeyframeInterpolations = { overrides, drivenProps };
+  const result: KeyframeInterpolations = { overrides };
   if (transformKinds) result.transformKinds = transformKinds;
   return result;
 }
@@ -1965,6 +2050,7 @@ function startKeyframeAnimation(
   animS: AnimScratch,
   desc: AnimationDescriptor,
   useNative: boolean,
+  requestRerender: () => void,
   onAnimationEnd?: (event: NativeAnimationEvent) => void
 ): void {
   const Animated = getAnimated();
@@ -2053,6 +2139,7 @@ function startKeyframeAnimation(
   delete animS.pausedAt;
   delete animS.pausedIterIndex;
 
+  animS.initialProgress = initialProgress;
   animS.progress.setValue(initialProgress);
 
   const makeForward = (dur: number, dl: number) =>
@@ -2310,41 +2397,44 @@ function startKeyframeAnimation(
   };
   scratch.running.add(handle);
   animS.handle = handle;
+  animS.useNative = useNative;
 
-  // Active duration is duration times the iteration count. Delay is outside it.
-  // An infinite animation does not finish; the single-iteration stand-in is
-  // only reached when a completion is reported for one anyway.
+  if (animS.delayTimer !== undefined && animS.delayTimer !== null) {
+    clearTimeout(animS.delayTimer);
+    animS.delayTimer = null;
+  }
+  animS.delayDone = delay <= 0;
+
   const totalElapsedSec = (desc.durationMs * (iterCount === Infinity ? 1 : iterCount)) / 1000;
-  // Track when the timing began so the override-merge can distinguish
-  // the delay window (animS.startedAt + delayMs > now) from the actual
-  // animation phase. Fill-mode `backwards` / `both` apply the 0%
-  // keyframe during delay; `none` / `forwards` apply nothing.
   animS.startedAt = nowMs();
   animS.delayMs = delay;
+
+  if (delay > 0 && (desc.fillMode === 'none' || desc.fillMode === 'forwards')) {
+    animS.delayTimer = setTimeout(() => {
+      animS.delayTimer = null;
+      if (animS.handle === handle) {
+        animS.delayDone = true;
+        requestRerender();
+      }
+    }, delay);
+  }
+
   body.start((result?: { finished: boolean }) => {
     scratch.running.delete(handle);
     const wasActive = animS.handle === handle;
-    if (wasActive) animS.handle = null;
-    // `CompositeAnimation.stop()` (pause) unwinds synchronously with
-    // `{ finished: false }`. That callback must not mark the slot
-    // `finished` or the next `animation-play-state: running` pass can
-    // never restart (`!animS.finished` guard). Stale completions after a
-    // superseding `startKeyframeAnimation` see `wasActive === false` and
-    // are ignored here too. Only `{ finished: true }` while this handle
-    // was still current ends a finite iteration chain.
+    if (wasActive) {
+      animS.handle = null;
+      if (animS.delayTimer !== undefined && animS.delayTimer !== null) {
+        clearTimeout(animS.delayTimer);
+        animS.delayTimer = null;
+      }
+    }
     if (wasActive && result && result.finished === true) {
       animS.finished = true;
-      // Fill-mode `none` and `backwards` drop overrides after the
-      // animation ends; `forwards` and `both` keep the final values.
       if (desc.fillMode === 'none' || desc.fillMode === 'backwards') {
         animS.overrides = {};
+        requestRerender();
       }
-      // `animationend` fires once when the animation completes
-      // successfully. Interrupted animations
-      // (`result.finished === false`, or a stale completion arriving
-      // after a newer animation took over the same slot) do not
-      // dispatch; that is "cancel" / `animationcancel`, which we don't
-      // yet surface.
       if (onAnimationEnd !== undefined) {
         onAnimationEnd({ animationName: desc.name, elapsedTime: totalElapsedSec });
       }
@@ -2376,6 +2466,7 @@ function applyAnimations(
   shouldReduce: boolean,
   scrollTimelines: ScrollTimelineContextValue,
   viewSubject: ViewSubjectLayout | null,
+  requestRerender: () => void,
   onAnimationEnd?: (event: NativeAnimationEvent) => void
 ): unknown {
   const Animated = getAnimated();
@@ -2383,54 +2474,67 @@ function applyAnimations(
 
   if (!scratch.anims) scratch.anims = [];
 
-  const isWindows = getRN().Platform?.OS === 'windows';
+  const resolvedFrames: Array<NormalizedFrame[] | null> = new Array(animations.length);
+  let allAnimationsNative = nativeDriverSupportedOnPlatform();
+  for (let idx = 0; idx < animations.length; idx++) {
+    const desc = animations[idx];
+    const tlKind = desc.timeline !== undefined ? desc.timeline.kind : 'auto';
+    if (tlKind === 'none' || desc.name === 'none' || shouldReduce) {
+      resolvedFrames[idx] = null;
+      continue;
+    }
+    if (tlKind === 'auto' && desc.durationMs <= 0) {
+      resolvedFrames[idx] = null;
+      continue;
+    }
+    const frames = resolveKeyframes(keyframesDefs, desc.name, env);
+    resolvedFrames[idx] = frames;
+    if (frames !== null && !framesAllowNativeDriver(frames)) {
+      allAnimationsNative = false;
+    }
+  }
+
   let mergedOverrides: Dict<unknown> | null = null;
 
   for (let idx = 0; idx < animations.length; idx++) {
     const desc = animations[idx];
-
+    const frames = resolvedFrames[idx];
     const tlKind = desc.timeline !== undefined ? desc.timeline.kind : 'auto';
+
     if (tlKind !== 'auto') {
       let animS: AnimScratch;
       if (idx < scratch.anims.length) {
         animS = scratch.anims[idx];
       } else {
-        animS = {
-          drivenProps: new Set(),
-          fillMode: desc.fillMode,
-          finished: false,
-          frames: [],
-          handle: null,
-          name: '',
-          overrides: {},
-          progress: new Animated.Value(0),
-        };
+        animS = createAnimScratch(Animated);
         scratch.anims.push(animS);
       }
-      if (animS.handle) {
-        animS.handle.stop();
-        scratch.running.delete(animS.handle);
-        animS.handle = null;
-      }
-      const frames =
-        tlKind !== 'none' && desc.name !== 'none' && !shouldReduce
-          ? resolveKeyframes(keyframesDefs, desc.name, env)
-          : null;
+      stopAnimScratch(scratch, animS);
       const target = frames !== null ? resolveTimelineEntry(desc, scrollTimelines) : null;
-      const canNative = !isWindows && (frames !== null ? framesAllowNativeDriver(frames) : true);
       const node =
         target !== null
-          ? buildScrollProgressNode(desc, target.entry, target.axis, viewSubject, canNative)
+          ? buildScrollProgressNode(
+              desc,
+              target.entry,
+              target.axis,
+              viewSubject,
+              allAnimationsNative
+            )
           : null;
       if (target === null || node === null || frames === null) {
         animS.overrides = {};
-        animS.drivenProps.clear();
         animS.name = '';
         delete animS.timelineKey;
         animS.finished = false;
         continue;
       }
-      const key = scrollTimelineKey(desc, target.entry, target.axis, viewSubject, canNative);
+      const key = scrollTimelineKey(
+        desc,
+        target.entry,
+        target.axis,
+        viewSubject,
+        allAnimationsNative
+      );
       if (
         animS.name !== desc.name ||
         animS.timelineKey !== key ||
@@ -2446,12 +2550,10 @@ function applyAnimations(
           frames,
           desc.timingFunction,
           baseValues,
-          canNative,
           desc.durationMs > 0 ? desc.durationMs : 1000,
           desc.composition
         );
         animS.overrides = result.overrides;
-        animS.drivenProps = result.drivenProps;
         animS.frames = frames;
         if (result.transformKinds) animS.transformKinds = result.transformKinds;
       }
@@ -2467,69 +2569,62 @@ function applyAnimations(
     if (desc.name === 'none' || desc.durationMs <= 0 || shouldReduce) {
       if (idx < scratch.anims.length) {
         const old = scratch.anims[idx];
-        if (old.handle) {
-          old.handle.stop();
-          scratch.running.delete(old.handle);
-        }
+        stopAnimScratch(scratch, old);
         old.overrides = {};
-        old.drivenProps.clear();
         old.finished = true;
         old.name = '';
       }
       continue;
     }
 
-    const frames = resolveKeyframes(keyframesDefs, desc.name, env);
     if (!frames) continue;
 
     let animS: AnimScratch;
     if (idx < scratch.anims.length) {
       animS = scratch.anims[idx];
     } else {
-      animS = {
-        drivenProps: new Set(),
-        fillMode: desc.fillMode,
-        finished: false,
-        frames: [],
-        handle: null,
-        name: '',
-        overrides: {},
-        progress: new Animated.Value(0),
-      };
+      animS = createAnimScratch(Animated);
       scratch.anims.push(animS);
     }
 
-    if (animS.name !== desc.name || animS.timelineKey !== undefined) {
-      if (animS.handle) {
-        animS.handle.stop();
-        scratch.running.delete(animS.handle);
-      }
+    const driverChanged =
+      animS.name === desc.name &&
+      animS.timelineKey === undefined &&
+      animS.handle !== null &&
+      animS.useNative !== undefined &&
+      animS.useNative !== allAnimationsNative;
+
+    if (animS.name !== desc.name || animS.timelineKey !== undefined || driverChanged) {
+      stopAnimScratch(scratch, animS);
       delete animS.timelineKey;
       animS.progress.stopAnimation?.();
       animS.progress = new Animated.Value(0);
       animS.name = desc.name;
-      animS.fillMode = desc.fillMode;
       animS.finished = false;
       animS.prevPlayState = desc.playState;
-
-      const canNative = !isWindows && framesAllowNativeDriver(frames);
+      animS.priorElapsedMs = desc.delayMs < 0 ? -desc.delayMs : 0;
 
       const result = buildKeyframeInterpolations(
         animS.progress,
         frames,
         desc.timingFunction,
         baseValues,
-        canNative,
         desc.durationMs,
         desc.composition
       );
       animS.overrides = result.overrides;
-      animS.drivenProps = result.drivenProps;
       animS.frames = frames;
       if (result.transformKinds) animS.transformKinds = result.transformKinds;
 
       if (desc.playState === 'running') {
-        startKeyframeAnimation(scratch, animS, desc, canNative, onAnimationEnd);
+        startKeyframeAnimation(
+          scratch,
+          animS,
+          desc,
+          allAnimationsNative,
+          requestRerender,
+          onAnimationEnd
+        );
       }
     } else {
       if (!sameFrames(animS.frames, frames)) {
@@ -2538,46 +2633,65 @@ function applyAnimations(
           frames,
           desc.timingFunction,
           baseValues,
-          !isWindows && framesAllowNativeDriver(frames),
           desc.durationMs,
           desc.composition
         );
         animS.overrides = result.overrides;
-        animS.drivenProps = result.drivenProps;
         animS.frames = frames;
         if (result.transformKinds) animS.transformKinds = result.transformKinds;
       }
 
       if (animS.prevPlayState !== desc.playState) {
         if (desc.playState === 'paused' && animS.handle) {
+          let wallProgress: number | undefined;
           if (animS.startedAt !== undefined && desc.durationMs > 0) {
-            const elapsedMs = nowMs() - animS.startedAt - (animS.delayMs ?? 0);
-            if (elapsedMs > 0) {
-              animS.pausedIterIndex = Math.floor(elapsedMs / desc.durationMs);
-            } else {
-              animS.pausedIterIndex = 0;
-            }
+            const runElapsed = Math.max(0, nowMs() - animS.startedAt - (animS.delayMs ?? 0));
+            const totalElapsed = (animS.priorElapsedMs ?? 0) + runElapsed;
+            animS.priorElapsedMs = totalElapsed;
+            const iterIdx = Math.floor(totalElapsed / desc.durationMs);
+            animS.pausedIterIndex = iterIdx;
+            const frac = (totalElapsed - iterIdx * desc.durationMs) / desc.durationMs;
+            const isRev = desc.direction === 'reverse' || desc.direction === 'alternate-reverse';
+            const isAlt = desc.direction === 'alternate' || desc.direction === 'alternate-reverse';
+            const iterIsRev = isAlt ? (isRev ? iterIdx % 2 === 0 : iterIdx % 2 === 1) : isRev;
+            wallProgress = Math.min(1, Math.max(0, iterIsRev ? 1 - frac : frac));
           }
-          animS.handle.stop();
-          scratch.running.delete(animS.handle);
-          animS.handle = null;
+          const wasNative = animS.useNative === true;
+          stopAnimScratch(scratch, animS);
           const pv = animS.progress as {
             __getValue?: () => number;
             stopAnimation?: (cb?: (value: number) => void) => void;
           };
+          let captured: number | undefined;
           if (typeof pv.stopAnimation === 'function') {
             pv.stopAnimation((value: number) => {
-              if (Number.isFinite(value)) animS.pausedAt = Math.min(1, Math.max(0, value));
+              if (Number.isFinite(value)) captured = Math.min(1, Math.max(0, value));
             });
           } else if (typeof pv.__getValue === 'function') {
             try {
               const v = pv.__getValue();
-              if (Number.isFinite(v)) animS.pausedAt = Math.min(1, Math.max(0, v));
+              if (Number.isFinite(v)) captured = Math.min(1, Math.max(0, v));
             } catch {}
           }
+          if (
+            wasNative &&
+            wallProgress !== undefined &&
+            (captured === undefined || captured === animS.initialProgress)
+          ) {
+            animS.pausedAt = wallProgress;
+            animS.progress.setValue(wallProgress);
+          } else if (captured !== undefined) {
+            animS.pausedAt = captured;
+          }
         } else if (desc.playState === 'running' && !animS.handle && !animS.finished) {
-          const canNative = !isWindows && framesAllowNativeDriver(frames);
-          startKeyframeAnimation(scratch, animS, desc, canNative, onAnimationEnd);
+          startKeyframeAnimation(
+            scratch,
+            animS,
+            desc,
+            allAnimationsNative,
+            requestRerender,
+            onAnimationEnd
+          );
         }
         animS.prevPlayState = desc.playState;
       }
@@ -2585,6 +2699,7 @@ function applyAnimations(
 
     if (animS.finished && (desc.fillMode === 'none' || desc.fillMode === 'backwards')) continue;
     const inDelay =
+      !animS.delayDone &&
       animS.startedAt !== undefined &&
       animS.delayMs !== undefined &&
       animS.delayMs > 0 &&
@@ -2601,10 +2716,7 @@ function applyAnimations(
 
   if (scratch.anims.length > animations.length) {
     for (const removed of scratch.anims.splice(animations.length)) {
-      if (removed.handle) {
-        removed.handle.stop();
-        scratch.running.delete(removed.handle);
-      }
+      stopAnimScratch(scratch, removed);
     }
   }
 
@@ -2631,7 +2743,7 @@ const animatedAdapter: AnimationAdapter = {
 
     // Scroll progress timelines in scope (published by styled scroll
     // containers). Read unconditionally for stable hook order.
-    const scrollTimelines = React.useContext(ScrollTimelineContext);
+    const scrollTimelines = React.useContext(NativeStyleContext).scrollTimeline;
 
     // Tick counter: bumped from setTimeout callbacks (e.g. allow-discrete
     // 50%-flip) so the hook re-runs and the override picks up the new
@@ -2645,6 +2757,17 @@ const animatedAdapter: AnimationAdapter = {
     // the cleanup runs exactly once on unmount with stable deps.
     // biome-ignore lint/plugin/no-effects: carve-out. Unmount-only teardown of the adapter's Animated scratch (listeners and running animations). An adapter returns a style object rather than props, so there is no element to hang a ref callback on, but growing the contract a ref would not retire this: the scratch is armed during render because the style depends on it, so the arm half cannot be gated on the ref the way anchor-name and scroll-snap-align gate theirs. A composed target that dropped the ref would then leak listeners and running animations past unmount, which is worse than the effect. An effect is the only teardown that runs whatever the target does with `ref`.
     React.useEffect(() => () => disposeScratch(scratch), []);
+
+    if (!hasTransition && scratch.props.size > 0) {
+      clearPropsScratch(scratch);
+    }
+    if (
+      (!hasAnimation || !compiled.animations || compiled.keyframes.length === 0) &&
+      scratch.anims &&
+      scratch.anims.length > 0
+    ) {
+      clearAnimsScratch(scratch);
+    }
 
     if (!hasTransition && !hasAnimation && !hasStarting) {
       return passthroughOutput(input);
@@ -2707,6 +2830,7 @@ const animatedAdapter: AnimationAdapter = {
         env.media.reduceMotion,
         scrollTimelines,
         input.viewSubject ?? null,
+        () => requestRerenderRef.current(),
         input.onAnimationEnd
       );
     }
@@ -2773,17 +2897,24 @@ export function setAnimationDebug(on: boolean | 'timeline'): void {
 
 export {
   animatedAdapter,
-  // Internal helpers;not part of the public API; consumed by tests
-  // via deep imports. Names retain the `__*ForTests` prefix so an
-  // accidental top-level re-export doesn't surface them.
+  /** @internal */
   interpolateTransform as __interpolateTransformForTests,
+  /** @internal */
   parseTransformString as __parseTransformStringForTests,
+  /** @internal */
   transformIdentity as __transformIdentityForTests,
+  /** @internal */
   captureCurrentValue as __captureCurrentValueForTests,
+  /** @internal */
   parseAnimColor as __parseAnimColorForTests,
+  /** @internal */
   rgbaToCss as __rgbaToCssForTests,
+  /** @internal */
   buildSegmentedInterpolation as __buildSegmentedInterpolationForTests,
+  /** @internal */
   interpolateColorOklab as __interpolateColorOklabForTests,
+  /** @internal */
   additiveCombine as __additiveCombineForTests,
+  /** @internal */
   additiveCombineTransform as __additiveCombineTransformForTests,
 };

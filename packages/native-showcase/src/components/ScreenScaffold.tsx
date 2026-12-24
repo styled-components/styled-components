@@ -10,7 +10,7 @@ import {
   ViewToken,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import styled from 'styled-components/native';
+import styled, { FixedPortalHost } from 'styled-components/native';
 import { FeatureJumpSelect, JumpGroup } from '@/components/FeatureJumpSelect';
 import { lightTheme, theme as t } from '@/theme/tokens';
 
@@ -780,55 +780,57 @@ export function ScreenScaffold<Item>({
   );
 
   return (
-    <Shell>
-      {railIsSide ? <RailScroll showsVerticalScrollIndicator={false}>{railNode}</RailScroll> : null}
-      <Main>
-        {restoreState.ready ? (
-          <FlatList<Item>
-            ref={listRef}
-            data={data as Item[]}
-            renderItem={wrappedRenderItem}
-            keyExtractor={keyExtractor}
-            ListHeaderComponent={railIsSide ? null : railNode}
-            style={hidden ? STYLE_HIDDEN : undefined}
-            contentContainerStyle={{
-              paddingTop: railIsSide ? insets.top + SPACE.xl : 0,
-              paddingBottom: insets.bottom + 34,
-              paddingLeft: railIsSide ? 0 : insets.left,
-              paddingRight: insets.right,
-            }}
-            showsVerticalScrollIndicator={false}
-            onScroll={onScroll}
-            onScrollBeginDrag={onScrollBeginDrag}
-            onScrollEndDrag={flushPersist}
-            onMomentumScrollEnd={flushPersist}
-            onViewableItemsChanged={onViewableItemsChanged}
-            viewabilityConfig={VIEWABILITY_CONFIG}
-            onScrollToIndexFailed={onScrollToIndexFailed}
-            scrollEventThrottle={16}
-            // Virtualization tuning. Heights vary widely (some widgets
-            // animate / contain grids), so we keep getItemLayout off and lean
-            // on a moderate window size. removeClippedSubviews keeps native
-            // views off the screen as we scroll past them.
-            initialNumToRender={4}
-            windowSize={5}
-            maxToRenderPerBatch={4}
-            updateCellsBatchingPeriod={32}
-            removeClippedSubviews
-          />
+    <FixedPortalHost>
+      <Shell>
+        {railIsSide ? (
+          <RailScroll showsVerticalScrollIndicator={false}>{railNode}</RailScroll>
         ) : null}
-      </Main>
-      {showBackToTop ? (
-        <BackToTop
-          $topInset={insets.top}
-          $leftInset={insets.left}
-          accessibilityRole="button"
-          accessibilityLabel="Scroll to top"
-          onPress={handleBackToTop}
-        >
-          <BackToTopLabel>↑ Top</BackToTopLabel>
-        </BackToTop>
-      ) : null}
-    </Shell>
+        <Main>
+          {restoreState.ready ? (
+            <FlatList<Item>
+              ref={listRef}
+              data={data as Item[]}
+              renderItem={wrappedRenderItem}
+              keyExtractor={keyExtractor}
+              ListHeaderComponent={railIsSide ? null : railNode}
+              style={hidden ? STYLE_HIDDEN : undefined}
+              contentContainerStyle={{
+                paddingTop: railIsSide ? insets.top + SPACE.xl : 0,
+                paddingBottom: insets.bottom + 34,
+                paddingLeft: railIsSide ? 0 : insets.left,
+                paddingRight: insets.right,
+              }}
+              showsVerticalScrollIndicator={false}
+              onScroll={onScroll}
+              onScrollBeginDrag={onScrollBeginDrag}
+              onScrollEndDrag={flushPersist}
+              onMomentumScrollEnd={flushPersist}
+              onViewableItemsChanged={onViewableItemsChanged}
+              viewabilityConfig={VIEWABILITY_CONFIG}
+              onScrollToIndexFailed={onScrollToIndexFailed}
+              scrollEventThrottle={16}
+              // Virtualization tuning. Heights vary widely (some widgets
+              // animate / contain grids), so we keep getItemLayout off and lean
+              // on a moderate window size.
+              initialNumToRender={4}
+              windowSize={5}
+              maxToRenderPerBatch={4}
+              updateCellsBatchingPeriod={32}
+            />
+          ) : null}
+        </Main>
+        {showBackToTop ? (
+          <BackToTop
+            $topInset={insets.top}
+            $leftInset={insets.left}
+            accessibilityRole="button"
+            accessibilityLabel="Scroll to top"
+            onPress={handleBackToTop}
+          >
+            <BackToTopLabel>↑ Top</BackToTopLabel>
+          </BackToTop>
+        ) : null}
+      </Shell>
+    </FixedPortalHost>
   );
 }

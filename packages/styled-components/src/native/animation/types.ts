@@ -297,3 +297,34 @@ export const NOOP_ADAPTER: AnimationAdapter = {
   id: 'noop',
   useAnimatedStyle: passthroughOutput,
 };
+
+/**
+ * Set of camelCase animation longhand keys. Used by the compileNative
+ * extraction pass and `@supports` without pulling `parse-shorthand.ts`
+ * into the core bundle.
+ */
+export const ANIMATION_LONGHAND_KEYS = new Set([
+  'animationName',
+  'animationDuration',
+  'animationTimingFunction',
+  'animationDelay',
+  'animationIterationCount',
+  'animationDirection',
+  'animationFillMode',
+  'animationPlayState',
+  'animationComposition',
+  'animationRangeStart',
+  'animationRangeEnd',
+  'animationTimeline',
+]);
+
+/**
+ * Set of camelCase transition longhand keys.
+ */
+export const TRANSITION_LONGHAND_KEYS = new Set([
+  'transitionProperty',
+  'transitionDuration',
+  'transitionTimingFunction',
+  'transitionDelay',
+  'transitionBehavior',
+]);

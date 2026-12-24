@@ -109,6 +109,7 @@ export function textDecorationShorthand(tokens: Token[]): Dict<unknown> | null {
         next?.kind === TokenKind.Ident && DECORATION_LINES.has(next.name);
         next = stream.peek()
       ) {
+        if (collected.indexOf(next.name) !== -1) return null;
         collected.push(next.name);
         stream.consume();
       }
@@ -211,6 +212,7 @@ export function textDecorationLineShorthand(tokens: Token[]): Dict<unknown> | nu
   const lines: string[] = [];
   for (let t = stream.consume(); t !== undefined; t = stream.consume()) {
     if (t.kind !== TokenKind.Ident || !DECORATION_LINES.has(t.name)) return null;
+    if (lines.indexOf(t.name) !== -1) return null;
     lines.push(t.name);
   }
   if (lines.length === 0) return null;

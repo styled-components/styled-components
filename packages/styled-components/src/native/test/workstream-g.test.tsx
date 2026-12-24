@@ -23,12 +23,12 @@ import {
 import type { AnimationDescriptor } from '../animation/types';
 import { resetResponsiveCache } from '../responsive';
 import { FixedPortal, FixedPortalHost } from '../fixedPortal';
+import { DEFAULT_NATIVE_STYLE, NativeStyleContext } from '../NativeStyleContext';
 import {
   buildScrollProgressNode,
   createScrollTimelineEntry,
   registerViewTimeline,
   resolveTimelineEntry,
-  ScrollTimelineContext,
   type ScrollTimelineEntry,
   scrollTimelineKey,
   setSnappedChild,
@@ -267,9 +267,11 @@ describe('scroll-padding and scroll-margin (CSS Scroll Snap 1)', () => {
       const props = useSnapOffsets(true, entry, { horizontal: true }, padding);
       capturedProps = props;
       return (
-        <ScrollTimelineContext.Provider value={{ named: {}, nearest: entry }}>
+        <NativeStyleContext.Provider
+          value={{ ...DEFAULT_NATIVE_STYLE, scrollTimeline: { named: {}, nearest: entry } }}
+        >
           <ScrollView {...props}>{children}</ScrollView>
-        </ScrollTimelineContext.Provider>
+        </NativeStyleContext.Provider>
       );
     }
 
@@ -353,11 +355,13 @@ describe('scroll-padding and scroll-margin (CSS Scroll Snap 1)', () => {
       const props = useSnapOffsets(true, entry, { horizontal: true });
       capturedProps = props;
       return (
-        <ScrollTimelineContext.Provider value={{ named: {}, nearest: entry }}>
+        <NativeStyleContext.Provider
+          value={{ ...DEFAULT_NATIVE_STYLE, scrollTimeline: { named: {}, nearest: entry } }}
+        >
           <ScrollView {...props}>
             <Child align={align} />
           </ScrollView>
-        </ScrollTimelineContext.Provider>
+        </NativeStyleContext.Provider>
       );
     }
 
@@ -407,14 +411,16 @@ describe('position: sticky top inset and consecutive push-off (CSS Position 3)',
 
     const tree = track(
       TestRenderer.create(
-        <ScrollTimelineContext.Provider value={{ named: {}, nearest: entry }}>
+        <NativeStyleContext.Provider
+          value={{ ...DEFAULT_NATIVE_STYLE, scrollTimeline: { named: {}, nearest: entry } }}
+        >
           <View>
             {items.map(it => (
               <StickyItem height={it.height} id={it.id} key={it.id} top={it.top} />
             ))}
           </View>
           <OverlayProbe />
-        </ScrollTimelineContext.Provider>
+        </NativeStyleContext.Provider>
       )
     );
 
@@ -649,15 +655,24 @@ describe('named view-timeline and view-timeline-inset (Scroll-driven Animations 
 
     function Follower() {
       followerRenders++;
-      const timelines = React.useContext(ScrollTimelineContext);
+      const timelines = React.useContext(NativeStyleContext).scrollTimeline;
       resolvedEntry = resolveTimelineEntry(desc, timelines);
       return null;
     }
 
     function Publisher({ children }: { children: React.ReactNode }) {
-      const [props, wrap, entry] = useScrollTimelinePublisher(true, undefined, {});
+      const outer = React.useContext(NativeStyleContext);
+      const [props, scrollTimeline, entry] = useScrollTimelinePublisher(true, undefined, {});
       entryRef = entry;
-      return wrap(<ScrollView {...props}>{children}</ScrollView>);
+      const nextValue = React.useMemo(
+        () => (scrollTimeline !== null ? { ...outer, scrollTimeline } : outer),
+        [outer, scrollTimeline]
+      );
+      return (
+        <NativeStyleContext.Provider value={nextValue}>
+          <ScrollView {...props}>{children}</ScrollView>
+        </NativeStyleContext.Provider>
+      );
     }
 
     track(
@@ -743,12 +758,14 @@ describe(':snapped / :snapped-x / :snapped-y state tracking (CSS Scroll Snap 2)'
 
     track(
       TestRenderer.create(
-        <ScrollTimelineContext.Provider value={{ named: {}, nearest: entry }}>
+        <NativeStyleContext.Provider
+          value={{ ...DEFAULT_NATIVE_STYLE, scrollTimeline: { named: {}, nearest: entry } }}
+        >
           <Probe axis="x" id="card-a" name="ax" />
           <Probe axis="x" id="card-b" name="bx" />
           <Probe axis="y" id="card-b" name="by" />
           <Probe id="card-b" name="bboth" />
-        </ScrollTimelineContext.Provider>
+        </NativeStyleContext.Provider>
       )
     );
 
@@ -789,9 +806,9 @@ describe(':snapped / :snapped-x / :snapped-y state tracking (CSS Scroll Snap 2)'
     expect(compiled.scrollMargin).toEqual({ bottom: 10, left: 0, right: 6, top: 0 });
   });
 
-  it('shares ScrollTimelineContext via globalThis Symbol.for key', () => {
-    const sym = Symbol.for('styled-components.native.scrollTimelineCtx');
-    expect((globalThis as Record<symbol, unknown>)[sym]).toBe(ScrollTimelineContext);
+  it('shares NativeStyleContext via globalThis Symbol.for key', () => {
+    const sym = Symbol.for('styled-components.native.styleContext');
+    expect((globalThis as Record<symbol, unknown>)[sym]).toBe(NativeStyleContext);
   });
 
   it('exposes useSnappedMask returning bitmask for x (1), y (2), both (3)', () => {
@@ -806,9 +823,11 @@ describe(':snapped / :snapped-x / :snapped-y state tracking (CSS Scroll Snap 2)'
     }
     track(
       TestRenderer.create(
-        <ScrollTimelineContext.Provider value={{ named: {}, nearest: entry }}>
+        <NativeStyleContext.Provider
+          value={{ ...DEFAULT_NATIVE_STYLE, scrollTimeline: { named: {}, nearest: entry } }}
+        >
           <Probe />
-        </ScrollTimelineContext.Provider>
+        </NativeStyleContext.Provider>
       )
     );
     expect(mask).toBe(0);
@@ -850,13 +869,16 @@ describe('FixedPortalHost overlay render isolation', () => {
     );
 
     const siblingAfterMount = siblingRenders;
+    expect(
+      tree.root.findAll(node => node.type === View && node.props.pointerEvents === 'box-none')
+    ).toHaveLength(0);
+
+    act(() => driverSetLabel('first'));
     const overlay = tree.root.find(
       node => node.type === View && node.props.pointerEvents === 'box-none'
     );
     expect(overlay.parent?.type).not.toBe(FixedPortalHost);
     expect((overlay.parent?.type as { name?: string }).name).toBe('FixedPortalOverlay');
-
-    act(() => driverSetLabel('first'));
     expect(tree.root.findAllByProps({ testID: 'portal-first' }).length).toBeGreaterThan(0);
 
     act(() => driverSetLabel('second'));
@@ -864,6 +886,9 @@ describe('FixedPortalHost overlay render isolation', () => {
 
     act(() => driverSetLabel(null));
     expect(tree.root.findAllByProps({ testID: 'portal-second' })).toHaveLength(0);
+    expect(
+      tree.root.findAll(node => node.type === View && node.props.pointerEvents === 'box-none')
+    ).toHaveLength(0);
 
     expect(siblingRenders).toBe(siblingAfterMount);
   });

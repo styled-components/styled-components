@@ -115,7 +115,7 @@ const basePlugins = [
 ];
 
 /** `preamble` is raw text terser writes before the minified code, so sourcemap columns stay correct. */
-const createMinifier = preamble =>
+const createMinifier = (preamble, { mangleProperties = true } = {}) =>
   terser({
     compress: {
       hoist_funs: true,
@@ -125,11 +125,13 @@ const createMinifier = preamble =>
       pure_getters: true,
       reduce_funcs: false,
     },
-    mangle: {
-      properties: {
-        regex: new RegExp(`^(${INTERNAL_PROPERTY_NAMES.join('|')})$`),
+    ...(mangleProperties && {
+      mangle: {
+        properties: {
+          regex: new RegExp(`^(${INTERNAL_PROPERTY_NAMES.join('|')})$`),
+        },
       },
-    },
+    }),
     ecma: 2020,
     format: {
       wrap_func_args: false,
@@ -141,6 +143,7 @@ const createMinifier = preamble =>
 
 // this should always be last
 const minifierPlugin = createMinifier();
+const multiChunkMinifierPlugin = createMinifier(undefined, { mangleProperties: false });
 
 const commonPlugins = [defaultTypescriptPlugin, basePlugins];
 
@@ -383,51 +386,6 @@ const nativeConfig = {
   ],
 };
 
-const nativeCoreConfig = {
-  ...configBase,
-  input: './src/native/core.ts',
-  output: [
-    getCJS({
-      file: 'native/dist/core.native.js',
-    }),
-    getESM({
-      file: 'native/dist/core.native.esm.js',
-    }),
-  ],
-  plugins: [
-    ...nativeBasePlugins,
-    replace({
-      __SERVER__: JSON.stringify(false),
-      __NATIVE__: JSON.stringify(true),
-      __NATIVE_WEB__: JSON.stringify(false),
-      __DEV__: DEFERRED_DEV,
-    }),
-    minifierPlugin,
-    {
-      name: 'native-core-web-fallback',
-      writeBundle(options) {
-        if (options.file === 'native/dist/core.native.js') {
-          writeFileSync(
-            'native/dist/core.js',
-            "module.exports = require('./styled-components.web.js');\n",
-            'utf8'
-          );
-          writeFileSync(
-            'native/dist/core.web.js',
-            "module.exports = require('./styled-components.web.js');\n",
-            'utf8'
-          );
-          writeFileSync(
-            'native/dist/core.web.esm.js',
-            "export * from './styled-components.web.esm.js';\nexport { default } from './styled-components.web.esm.js';\n",
-            'utf8'
-          );
-        }
-      },
-    },
-  ],
-};
-
 const nativeFeatureExports = {
   anchor: { noop: ['registerAnchor'] },
   animations: { noop: ['registerAnimations', 'setAnimationDebug'] },
@@ -469,30 +427,53 @@ function buildFeatureWebESMStub({ identity = [], noop = [] }) {
 
 const nativeFeatureNames = Object.keys(nativeFeatureExports);
 
-const nativeFeatureConfigs = nativeFeatureNames.map(name => ({
+const nativeSharedInputs = {
+  'core.native': './src/native/core.ts',
+  ...Object.fromEntries(
+    nativeFeatureNames.map(name => [`features/${name}.native`, `./src/native/features/${name}.ts`])
+  ),
+};
+
+const nativeSharedPlugins = [
+  ...nativeBasePlugins,
+  replace({
+    __SERVER__: JSON.stringify(false),
+    __NATIVE__: JSON.stringify(true),
+    __NATIVE_WEB__: JSON.stringify(false),
+    __DEV__: DEFERRED_DEV,
+  }),
+  multiChunkMinifierPlugin,
+];
+
+const nativeSharedCJSConfig = {
   ...configBase,
-  input: `./src/native/features/${name}.ts`,
-  output: [
-    getCJS({
-      file: `native/dist/features/${name}.native.js`,
-    }),
-    getESM({
-      file: `native/dist/features/${name}.native.esm.js`,
-    }),
-  ],
+  input: nativeSharedInputs,
+  output: getCJS({
+    dir: 'native/dist',
+    entryFileNames: '[name].js',
+    chunkFileNames: 'chunks/[name]-[hash].native.js',
+  }),
   plugins: [
-    ...nativeBasePlugins,
-    replace({
-      __SERVER__: JSON.stringify(false),
-      __NATIVE__: JSON.stringify(true),
-      __NATIVE_WEB__: JSON.stringify(false),
-      __DEV__: DEFERRED_DEV,
-    }),
-    minifierPlugin,
+    ...nativeSharedPlugins,
     {
-      name: `native-feature-web-stub-${name}`,
-      writeBundle(options) {
-        if (options.file === `native/dist/features/${name}.native.js`) {
+      name: 'native-shared-web-stubs',
+      writeBundle() {
+        writeFileSync(
+          'native/dist/core.js',
+          "module.exports = require('./styled-components.web.js');\n",
+          'utf8'
+        );
+        writeFileSync(
+          'native/dist/core.web.js',
+          "module.exports = require('./styled-components.web.js');\n",
+          'utf8'
+        );
+        writeFileSync(
+          'native/dist/core.web.esm.js',
+          "export * from './styled-components.web.esm.js';\nexport { default } from './styled-components.web.esm.js';\n",
+          'utf8'
+        );
+        for (const name of nativeFeatureNames) {
           const spec = nativeFeatureExports[name];
           const cjsStub = buildFeatureWebCJSStub(spec);
           const esmStub = buildFeatureWebESMStub(spec);
@@ -503,7 +484,18 @@ const nativeFeatureConfigs = nativeFeatureNames.map(name => ({
       },
     },
   ],
-}));
+};
+
+const nativeSharedESMConfig = {
+  ...configBase,
+  input: nativeSharedInputs,
+  output: getESM({
+    dir: 'native/dist',
+    entryFileNames: '[name].esm.js',
+    chunkFileNames: 'chunks/[name]-[hash].native.esm.js',
+  }),
+  plugins: nativeSharedPlugins,
+};
 
 const pluginsConfig = {
   ...configBase,
@@ -543,14 +535,12 @@ const serverStylesConfig = {
 const reanimatedConfig = {
   ...configBase,
   input: './src/native/reanimated/index.ts',
-  // configBase.external is a function that already treats bare module ids
-  // (`react-native-reanimated`, `react-native`) as external; no addition needed.
   output: [
     getCJS({
-      file: 'native/dist/styled-components.native.reanimated.cjs.js',
+      file: 'native/dist/reanimated.native.js',
     }),
     getESM({
-      file: 'native/dist/styled-components.native.reanimated.esm.js',
+      file: 'native/dist/reanimated.native.esm.js',
     }),
   ],
   plugins: [
@@ -562,6 +552,16 @@ const reanimatedConfig = {
       __DEV__: DEFERRED_DEV,
     }),
     minifierPlugin,
+    {
+      name: 'reanimated-web-stubs',
+      writeBundle(options) {
+        if (options.file === 'native/dist/reanimated.native.js') {
+          writeFileSync('native/dist/reanimated.js', "'use strict';\n", 'utf8');
+          writeFileSync('native/dist/reanimated.web.js', "'use strict';\n", 'utf8');
+          writeFileSync('native/dist/reanimated.web.esm.js', 'export {};\n', 'utf8');
+        }
+      },
+    },
   ],
 };
 
@@ -618,8 +618,8 @@ const allConfigs = [
   serverCJSProdConfig,
   browserConfig,
   nativeConfig,
-  nativeCoreConfig,
-  ...nativeFeatureConfigs,
+  nativeSharedCJSConfig,
+  nativeSharedESMConfig,
   pluginsConfig,
   serverStylesConfig,
   reanimatedConfig,

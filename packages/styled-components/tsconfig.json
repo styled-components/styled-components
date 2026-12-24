@@ -12,8 +12,7 @@
     "src/native/profile-color-polyfill.ts",
     "src/native/profile-pipeline.ts",
     "src/native/profileHarness.ts",
-    "src/native/bunProfileGlobals.ts",
-    "src/native/reanimated/mapDescriptorsToCSSLayerForTests.ts"
+    "src/native/bunProfileGlobals.ts"
   ],
   "compilerOptions": {
     "tsBuildInfoFile": "local.tsbuildinfo",

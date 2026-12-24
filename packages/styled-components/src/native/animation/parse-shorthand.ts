@@ -1,4 +1,5 @@
 import type { Dict } from '../../types';
+import { register } from '../transform/shorthands';
 import { tokenizeFunctionArgs } from '../transform/tokenize';
 import type { TimeToken, Token } from '../transform/tokens';
 import { TokenKind } from '../transform/tokens';
@@ -33,22 +34,23 @@ function isCommaToken(t: Token): boolean {
   return t.kind === TokenKind.Comma;
 }
 
-/** Split tokens at top-level commas. Skips function-arg interiors (already grouped). */
-function splitTopLevelCommas(tokens: Token[]): Token[][] {
+/** Split tokens at top-level commas. Returns null on empty input or empty comma segments. */
+function splitTopLevelCommas(tokens: Token[]): Token[][] | null {
+  if (tokens.length === 0) return null;
   const out: Token[][] = [];
   let cur: Token[] = [];
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
     if (isCommaToken(t)) {
-      if (cur.length > 0) {
-        out.push(cur);
-        cur = [];
-      }
+      if (cur.length === 0) return null;
+      out.push(cur);
+      cur = [];
     } else {
       cur.push(t);
     }
   }
-  if (cur.length > 0) out.push(cur);
+  if (cur.length === 0) return null;
+  out.push(cur);
   return out;
 }
 
@@ -79,8 +81,12 @@ function tokenToEasing(t: Token): EasingDescriptor | null {
 
 function tokenToMs(t: Token): number | null {
   if (t.kind === TokenKind.Time) return timeTokenToMs(t);
-  if (t.kind === TokenKind.Number) return t.value;
   return null;
+}
+
+function tokenToNonNegativeMs(t: Token): number | null {
+  const ms = tokenToMs(t);
+  return ms !== null && ms >= 0 ? ms : null;
 }
 
 /**
@@ -96,39 +102,38 @@ function parseSingleAnimation(tokens: Token[]): Partial<AnimationDescriptor> | n
     if (isTimeToken(t)) {
       const ms = timeTokenToMs(t);
       if (timeIndex === 0) {
+        if (ms < 0) return null;
         out.durationMs = ms;
         timeIndex = 1;
       } else if (timeIndex === 1) {
         out.delayMs = ms;
         timeIndex = 2;
       } else {
-        return null; // more than two times = malformed
+        return null;
       }
       continue;
     }
     if (isEasingToken(t)) {
+      if (out.timingFunction !== undefined) return null;
       const easing = tokenToEasing(t);
       if (easing === null) return null;
       out.timingFunction = easing;
       continue;
     }
     if (t.kind === TokenKind.Number) {
-      // Iteration count.
+      if (out.iterationCount !== undefined || t.value < 0) return null;
       out.iterationCount = t.value;
       continue;
     }
     if (t.kind === TokenKind.Function && (t.name === 'scroll' || t.name === 'view')) {
-      // <single-animation-timeline> function forms are unambiguous in the
-      // shorthand grammar; bare dashed-idents stay keyframes names (see
-      // the deviation note in the scroll-timeline spec block).
+      if (out.timeline !== undefined) return null;
       const timeline = parseTimelineFunction(t);
       if (timeline === null) return null;
       out.timeline = timeline;
       continue;
     }
     if (t.kind === TokenKind.Function && t.name === 'calc') {
-      // calc() in the animation shorthand only resolves to iteration-count
-      // (`infinity`). Time slots carry units that can't reduce without context.
+      if (out.iterationCount !== undefined) return null;
       const iter = calcToIterationCount(t.args || '');
       if (iter === null) return null;
       out.iterationCount = iter;
@@ -137,29 +142,32 @@ function parseSingleAnimation(tokens: Token[]): Partial<AnimationDescriptor> | n
     if (t.kind === TokenKind.Ident) {
       const name = t.name;
       if (name === 'infinite' || name === 'infinity') {
+        if (out.iterationCount !== undefined) return null;
         out.iterationCount = Infinity;
         continue;
       }
       if (DIRECTION_KEYWORDS.has(name)) {
+        if (out.direction !== undefined) return null;
         out.direction = name as AnimationDescriptor['direction'];
         continue;
       }
       if (FILL_MODE_KEYWORDS.has(name)) {
+        if (out.fillMode !== undefined) return null;
         out.fillMode = name as AnimationDescriptor['fillMode'];
         continue;
       }
       if (PLAY_STATE_KEYWORDS.has(name)) {
+        if (out.playState !== undefined) return null;
         out.playState = name as AnimationDescriptor['playState'];
         continue;
       }
-      // Otherwise it's the animation name (or `none`).
       if (out.name === undefined) {
         out.name = t.raw;
         continue;
       }
-      return null; // duplicate name = malformed
+      return null;
     }
-    return null; // unknown token shape
+    return null;
   }
   return out;
 }
@@ -212,9 +220,7 @@ const ANIMATION_LONGHAND_MAPPING: ReadonlyArray<[string, keyof AnimationDescript
   ['animationDirection', 'direction'],
   ['animationFillMode', 'fillMode'],
   ['animationPlayState', 'playState'],
-  // Reset-only sub-properties: `parseSingleAnimation` never sets these,
-  // so the materializer always emits the spec initial (`normal`),
-  // giving the `animation` shorthand its reset semantics for free.
+  ['animationComposition', 'composition'],
   ['animationRangeStart', 'rangeStart'],
   ['animationRangeEnd', 'rangeEnd'],
   // Settable via the scroll()/view() function forms; otherwise resets
@@ -237,7 +243,7 @@ function shorthand<T>(
   validate?: (parsed: Partial<T>[]) => boolean
 ): Dict<unknown> | null {
   const groups = splitTopLevelCommas(tokens);
-  if (groups.length === 0) return null;
+  if (groups === null) return null;
   const parsed: Partial<T>[] = [];
   for (let i = 0; i < groups.length; i++) {
     const single = parseOne(groups[i]);
@@ -276,6 +282,7 @@ function parseSingleTransition(tokens: Token[]): Partial<TransitionDescriptor> |
     if (isTimeToken(t)) {
       const ms = timeTokenToMs(t);
       if (timeIndex === 0) {
+        if (ms < 0) return null;
         out.durationMs = ms;
         timeIndex = 1;
       } else if (timeIndex === 1) {
@@ -287,6 +294,7 @@ function parseSingleTransition(tokens: Token[]): Partial<TransitionDescriptor> |
       continue;
     }
     if (isEasingToken(t)) {
+      if (out.timingFunction !== undefined) return null;
       const easing = tokenToEasing(t);
       if (easing === null) return null;
       out.timingFunction = easing;
@@ -295,10 +303,10 @@ function parseSingleTransition(tokens: Token[]): Partial<TransitionDescriptor> |
     if (t.kind === TokenKind.Ident) {
       const name = t.name;
       if (TRANSITION_BEHAVIOR_KEYWORDS.has(name)) {
+        if (out.behavior !== undefined) return null;
         out.behavior = name as TransitionDescriptor['behavior'];
         continue;
       }
-      // First non-keyword ident is the property (`all`, `none`, or longhand).
       if (out.property === undefined) {
         out.property = t.raw;
         continue;
@@ -351,7 +359,7 @@ export function animationNameLonghand(tokens: Token[]): Dict<unknown> | null {
 }
 
 export function animationDurationLonghand(tokens: Token[]): Dict<unknown> | null {
-  return listLonghand(tokens, 'animationDuration', tokenToMs);
+  return listLonghand(tokens, 'animationDuration', tokenToNonNegativeMs);
 }
 
 export function animationDelayLonghand(tokens: Token[]): Dict<unknown> | null {
@@ -373,7 +381,7 @@ function calcToIterationCount(args: string): number | null {
 
 export function animationIterationCountLonghand(tokens: Token[]): Dict<unknown> | null {
   return listLonghand(tokens, 'animationIterationCount', t => {
-    if (t.kind === TokenKind.Number) return t.value;
+    if (t.kind === TokenKind.Number) return t.value >= 0 ? t.value : null;
     if (t.kind === TokenKind.Ident) {
       if (t.name === 'infinite' || t.name === 'infinity') return Infinity;
     }
@@ -492,7 +500,7 @@ export function scrollTimelineAxisLonghand(tokens: Token[]): Dict<unknown> | nul
 /** `scroll-timeline: [ <'scroll-timeline-name'> <'scroll-timeline-axis'>? ]#` */
 export function scrollTimelineShorthand(tokens: Token[]): Dict<unknown> | null {
   const groups = splitTopLevelCommas(tokens);
-  if (groups.length === 0) return null;
+  if (groups === null) return null;
   const names: string[] = [];
   const axes: string[] = [];
   for (let i = 0; i < groups.length; i++) {
@@ -546,7 +554,7 @@ export function viewTimelineAxisLonghand(tokens: Token[]): Dict<unknown> | null 
 /** `view-timeline-inset: [ [ auto | <length-percentage> ]{1,2} ]#` */
 export function viewTimelineInsetLonghand(tokens: Token[]): Dict<unknown> | null {
   const groups = splitTopLevelCommas(tokens);
-  if (groups.length === 0) return null;
+  if (groups === null) return null;
   const out: string[] = [];
   for (let i = 0; i < groups.length; i++) {
     const g = groups[i];
@@ -561,7 +569,7 @@ export function viewTimelineInsetLonghand(tokens: Token[]): Dict<unknown> | null
 /** `view-timeline: [ <'view-timeline-name'> [ <'view-timeline-axis'> || <'view-timeline-inset'> ]? ]#` */
 export function viewTimelineShorthand(tokens: Token[]): Dict<unknown> | null {
   const groups = splitTopLevelCommas(tokens);
-  if (groups.length === 0) return null;
+  if (groups === null) return null;
   const names: string[] = [];
   const axes: string[] = [];
   const insets: string[] = [];
@@ -610,7 +618,7 @@ function rangeBoundaryLonghand(
   isStart: boolean
 ): Dict<unknown> | null {
   const groups = splitTopLevelCommas(tokens);
-  if (groups.length === 0) return null;
+  if (groups === null) return null;
   const out: RangeBoundary[] = [];
   for (let i = 0; i < groups.length; i++) {
     const g = groups[i];
@@ -637,7 +645,7 @@ export function animationRangeEndLonghand(tokens: Token[]): Dict<unknown> | null
  */
 export function animationRangeShorthand(tokens: Token[]): Dict<unknown> | null {
   const groups = splitTopLevelCommas(tokens);
-  if (groups.length === 0) return null;
+  if (groups === null) return null;
   const starts: RangeBoundary[] = [];
   const ends: RangeBoundary[] = [];
   for (let i = 0; i < groups.length; i++) {
@@ -671,7 +679,7 @@ export function transitionPropertyLonghand(tokens: Token[]): Dict<unknown> | nul
 }
 
 export function transitionDurationLonghand(tokens: Token[]): Dict<unknown> | null {
-  return listLonghand(tokens, 'transitionDuration', tokenToMs);
+  return listLonghand(tokens, 'transitionDuration', tokenToNonNegativeMs);
 }
 
 export function transitionDelayLonghand(tokens: Token[]): Dict<unknown> | null {
@@ -699,6 +707,7 @@ function listLonghand<T>(
   parseOne: (t: Token) => T | null
 ): Dict<unknown> | null {
   const groups = splitTopLevelCommas(tokens);
+  if (groups === null) return null;
   const out: T[] = [];
   for (let i = 0; i < groups.length; i++) {
     const g = groups[i];
@@ -707,7 +716,6 @@ function listLonghand<T>(
     if (v === null) return null;
     out.push(v);
   }
-  if (out.length === 0) return null;
   return { [key]: out.length === 1 ? out[0] : out };
 }
 
@@ -726,30 +734,41 @@ const validatePlayState = enumValidator(PLAY_STATE_KEYWORDS);
 const validateComposition = enumValidator(COMPOSITION_KEYWORDS);
 const validateTransitionBehavior = enumValidator(TRANSITION_BEHAVIOR_KEYWORDS);
 
-/**
- * Set of camelCase animation+transition longhand keys. Used by the
- * compileNative extraction pass to lift these off the base style object
- * into the dedicated `animation` / `transition` fields.
- */
-export const ANIMATION_LONGHAND_KEYS = new Set([
-  'animationName',
-  'animationDuration',
-  'animationTimingFunction',
-  'animationDelay',
-  'animationIterationCount',
-  'animationDirection',
-  'animationFillMode',
-  'animationPlayState',
-  'animationComposition',
-  'animationRangeStart',
-  'animationRangeEnd',
-  'animationTimeline',
-]);
+export { ANIMATION_LONGHAND_KEYS, TRANSITION_LONGHAND_KEYS } from './types';
 
-export const TRANSITION_LONGHAND_KEYS = new Set([
-  'transitionProperty',
-  'transitionDuration',
-  'transitionTimingFunction',
-  'transitionDelay',
-  'transitionBehavior',
-]);
+const ANIMATION_SHORTHAND_ENTRIES = [
+  ['animation', animationShorthand],
+  ['animationComposition', animationCompositionLonghand],
+  ['animationDelay', animationDelayLonghand],
+  ['animationDirection', animationDirectionLonghand],
+  ['animationDuration', animationDurationLonghand],
+  ['animationFillMode', animationFillModeLonghand],
+  ['animationIterationCount', animationIterationCountLonghand],
+  ['animationName', animationNameLonghand],
+  ['animationPlayState', animationPlayStateLonghand],
+  ['animationRange', animationRangeShorthand],
+  ['animationRangeEnd', animationRangeEndLonghand],
+  ['animationRangeStart', animationRangeStartLonghand],
+  ['animationTimeline', animationTimelineLonghand],
+  ['animationTimingFunction', animationTimingFunctionLonghand],
+  ['scrollTimeline', scrollTimelineShorthand],
+  ['scrollTimelineAxis', scrollTimelineAxisLonghand],
+  ['scrollTimelineName', scrollTimelineNameLonghand],
+  ['transition', transitionShorthand],
+  ['transitionBehavior', transitionBehaviorLonghand],
+  ['transitionDelay', transitionDelayLonghand],
+  ['transitionDuration', transitionDurationLonghand],
+  ['transitionProperty', transitionPropertyLonghand],
+  ['transitionTimingFunction', transitionTimingFunctionLonghand],
+] as const;
+
+/**
+ * Register animation, scroll-timeline, and transition shorthand handlers
+ * without pulling in the default Hermes `Animated` adapter.
+ */
+export function registerAnimationShorthands(): void {
+  for (let i = 0; i < ANIMATION_SHORTHAND_ENTRIES.length; i++) {
+    const [prop, handler] = ANIMATION_SHORTHAND_ENTRIES[i];
+    register(prop, handler);
+  }
+}

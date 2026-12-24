@@ -440,5 +440,47 @@ describe('position: sticky spec compliance (CSS Position 3 §3.4)', () => {
       );
       expect(tree.root.findByType(ScrollView).props.stickyHeaderIndices).toEqual([1]);
     });
+
+    it('clips StickyOverlayHost with overflow: hidden, pushes inset header fully off, and disables pointerEvents past pushEnd', () => {
+      const InsetHeader = styled.View.withConfig({ displayName: 'InsetHeader' })`
+        position: sticky;
+        top: 10px;
+        height: 40px;
+      `;
+      const tree = mount(
+        <>
+          <InsetHeader testID="a" />
+          <View />
+          <InsetHeader testID="b" />
+        </>
+      );
+      measure(tree, 'a', 100, 40);
+      measure(tree, 'b', 300, 40);
+
+      // Overlay host clips pushed-off clones so they cannot bleed above the scrollport.
+      const host = findOverlayHosts(tree)[0];
+      expect(host.props.style.overflow).toBe('hidden');
+
+      // While stuck before pushEnd (threshold = 90, pushEnd = 290): interactive.
+      act(() => {
+        findScroller(tree).props.onScroll(scrollEvent(150));
+      });
+      const cloneWhileStuck = findClone(tree, 'a')!;
+      expect(cloneWhileStuck.props.pointerEvents).toBe('auto');
+
+      // Past pushEnd (scrollY = 300 >= 290): translated by -(40 + 10) = -50 and pointerEvents = 'none'.
+      act(() => {
+        findScroller(tree).props.onScroll(scrollEvent(300));
+      });
+      const clonePushedOff = findClone(tree, 'a')!;
+      expect(clonePushedOff.props.pointerEvents).toBe('none');
+      const styles = flatStyle(clonePushedOff);
+      const tx = styles.find(s => Array.isArray((s as any).transform)) as
+        | { transform: Array<{ translateY?: any }> }
+        | undefined;
+      expect(tx).toBeDefined();
+      const tyVal = tx!.transform[0].translateY.__getValue();
+      expect(tyVal).toBe(-50);
+    });
   });
 });

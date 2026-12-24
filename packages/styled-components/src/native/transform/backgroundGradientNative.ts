@@ -1,7 +1,13 @@
 import { splitTopLevelCommas } from '../../parser/parser';
 import { Dict } from '../../types';
-import { getSystemColorPlatformColor } from './polyfills/systemColors';
+import {
+  getSystemColorPlatformColor,
+  resolveLightDarkForObjectColor,
+  scanSystemColorsInValue,
+} from './polyfills/systemColors';
 import { cssColorRawToRnStyleValue } from './shorthandHelpers';
+import { tokenize } from './tokenize';
+import { Token } from './tokens';
 
 const LINEAR_GRADIENT_DIRECTION_REGEX =
   /^to\s+(?:top|bottom|left|right)(?:\s+(?:top|bottom|left|right))?$/i;
@@ -11,7 +17,7 @@ function getAngleInDegrees(angle: string): number | null {
   const match = angle.match(LINEAR_GRADIENT_ANGLE_UNIT_REGEX);
   if (!match) return null;
   const numericValue = parseFloat(match[1]);
-  const unit = match[2];
+  const unit = match[2].toLowerCase();
   switch (unit) {
     case 'deg':
       return numericValue;
@@ -55,60 +61,53 @@ function directionKeywordToDirectionField(direction: string): string | null {
 }
 
 function getPositionFromCSSValue(position: string): number | string | null {
-  if (position.endsWith('px')) return parseFloat(position);
-  if (position.endsWith('%')) return position;
+  const lower = position.toLowerCase();
+  if (lower.endsWith('px')) return parseFloat(lower);
+  if (lower.endsWith('%')) return lower;
   return null;
 }
 
-/**
- * RN `parseColorStopsCSSString`, but fold system colors via
- * {@link cssColorRawToRnStyleValue}.
- */
 function parseColorStopsSystemColors(
   stopParts: string[]
 ): { stops: Dict<unknown>[]; hadSystemColor: boolean } | null {
-  const colorStopsString = stopParts.join(',');
-  const stops = colorStopsString.split(/,(?![^(]*\))/);
   let hadSystemColor = false;
   const out: Dict<unknown>[] = [];
-  let prevStop: RegExpMatchArray | null = null;
+  let prevStop: Token[] | null = null;
 
-  for (let i = 0; i < stops.length; i++) {
-    const stop = stops[i];
-    const trimmedStop = stop.trim().toLowerCase();
-    const colorStopParts = trimmedStop.match(/\S+\([^)]*\)|\S+/g);
-    if (colorStopParts === null) return null;
+  for (let i = 0; i < stopParts.length; i++) {
+    const colorStopParts = tokenize(stopParts[i]);
+    if (colorStopParts.length === 0) return null;
 
     const fold = (colorTok: string): unknown => {
       if (getSystemColorPlatformColor(colorTok) !== null) hadSystemColor = true;
-      return cssColorRawToRnStyleValue(colorTok);
+      return resolveLightDarkForObjectColor(cssColorRawToRnStyleValue(colorTok));
     };
 
     if (colorStopParts.length === 3) {
-      const colorTok = colorStopParts[0];
-      const position1 = getPositionFromCSSValue(colorStopParts[1]);
-      const position2 = getPositionFromCSSValue(colorStopParts[2]);
+      const colorTok = colorStopParts[0].raw;
+      const position1 = getPositionFromCSSValue(colorStopParts[1].raw);
+      const position2 = getPositionFromCSSValue(colorStopParts[2].raw);
       if (position1 === null || position2 === null) return null;
       out.push({
         color: fold(colorTok),
         positions: [String(position1), String(position2)],
       });
     } else if (colorStopParts.length === 2) {
-      const colorTok = colorStopParts[0];
-      const position = getPositionFromCSSValue(colorStopParts[1]);
+      const colorTok = colorStopParts[0].raw;
+      const position = getPositionFromCSSValue(colorStopParts[1].raw);
       if (position === null) return null;
       out.push({
         color: fold(colorTok),
         positions: [String(position)],
       });
     } else if (colorStopParts.length === 1) {
-      const position = getPositionFromCSSValue(colorStopParts[0]);
+      const position = getPositionFromCSSValue(colorStopParts[0].raw);
       if (position !== null) {
         if (
           (prevStop !== null &&
             prevStop.length === 1 &&
-            getPositionFromCSSValue(prevStop[0]) !== null) ||
-          i === stops.length - 1 ||
+            getPositionFromCSSValue(prevStop[0].raw) !== null) ||
+          i === stopParts.length - 1 ||
           i === 0
         ) {
           return null;
@@ -118,7 +117,7 @@ function parseColorStopsSystemColors(
           positions: [String(position)],
         });
       } else {
-        out.push({ color: fold(colorStopParts[0]) });
+        out.push({ color: fold(colorStopParts[0].raw) });
       }
     } else {
       return null;
@@ -129,7 +128,6 @@ function parseColorStopsSystemColors(
   return { stops: out, hadSystemColor };
 }
 
-/** Inner `( … )` slice for `linear-gradient(...)`. */
 function linearGradientInner(trimmedLayer: string): string | null {
   const head = 'linear-gradient(';
   const lc = trimmedLayer.toLowerCase();
@@ -180,8 +178,8 @@ function parseLinearGradientLayer(
   if (parsedStops === null) return null;
 
   const obj: Dict<unknown> = {
-    type: 'linear-gradient',
     colorStops: parsedStops.stops,
+    type: 'linear-gradient',
   };
   if (direction !== undefined) obj.direction = direction;
 
@@ -190,12 +188,20 @@ function parseLinearGradientLayer(
 
 /**
  * When `linear-gradient()` stops use CSS system color keywords, RN's string parser
- * rejects them (`processColor`). Emit structured gradient objects for the array path.
- * **Linear gradients only**; `radial-gradient()` passes through unchanged.
+ * rejects them (`processColor`). Emit structured gradient objects for the array path,
+ * or substitute string-valued system colors inline so `buildResolver` resolves them.
+ * Linear gradients only; `radial-gradient()` passes through unchanged.
  */
 export function maybeExpandBackgroundImageSystemColors(rawValue: string): string | Dict<unknown>[] {
   const normalized = rawValue.replace(/\n/g, ' ');
-  if (normalized.toLowerCase().includes('radial-gradient')) return rawValue;
+  const lower = normalized.toLowerCase();
+  if (lower.indexOf('linear-gradient(') === -1 || lower.includes('radial-gradient')) {
+    return rawValue;
+  }
+
+  const scan = scanSystemColorsInValue(rawValue);
+  if (scan === null) return rawValue;
+  if (!scan.hasObject) return scan.stringSubstituted;
 
   const layers = splitTopLevelCommas(normalized, true).filter(Boolean);
   if (layers.length === 0) return rawValue;

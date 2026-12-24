@@ -1,6 +1,6 @@
 import 'react-native/Libraries/Core/InitializeCore';
 import { AppRegistry, NativeModules } from 'react-native';
-import { WindowsApp } from './src/windows/WindowsApp';
+import { DesktopApp } from './src/desktop/DesktopApp';
 
 const vsync = NativeModules.VsyncModule;
 if (vsync && typeof vsync.requestFrame === 'function') {
@@ -44,4 +44,4 @@ if (vsync && typeof vsync.requestFrame === 'function') {
   };
 }
 
-AppRegistry.registerComponent('NativeShowcase', () => WindowsApp);
+AppRegistry.registerComponent('NativeShowcase', () => DesktopApp);

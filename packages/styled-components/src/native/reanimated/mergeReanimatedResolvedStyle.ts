@@ -1,5 +1,5 @@
 import type { NativeStyles } from '../../models/compileNative';
-import { applyResolvers, type ResolveEnv } from '../transform/polyfills/resolvers';
+import { applyResolvers, type ResolveEnv } from '../transform/polyfills/applyResolvers';
 import { flattenResolvedStyle } from './flattenResolvedStyle';
 
 /**

@@ -45,7 +45,7 @@ function caretColorShorthand(tokens: Token[]): Dict<unknown> | null {
 const CARET_SHAPES = new Set(['bar', 'block', 'underscore']);
 
 function emitCaretColor(token: Token | null): Dict<unknown> {
-  if (token === null) return { caretColor: 'auto' };
+  if (token === null) return {};
   const v = colorTokenToRnStyleValue(token);
   if (getReactNativePlatformOS() === 'ios') {
     if (__DEV__) {
@@ -54,9 +54,9 @@ function emitCaretColor(token: Token | null): Dict<unknown> {
         '`caret-color` also tints the text-selection highlight on iOS, which colors the caret and the selection together. Android keeps the spec semantics where only the caret is colored. Omit `caret-color` to keep the platform default selection color.'
       );
     }
-    return { caretColor: v, cursorColor: v, selectionColor: v };
+    return { cursorColor: v, selectionColor: v };
   }
-  return { caretColor: v, cursorColor: v };
+  return { cursorColor: v };
 }
 
 function caretShorthand(tokens: Token[]): Dict<unknown> | null {
