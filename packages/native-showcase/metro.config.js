@@ -7,8 +7,16 @@ const projectRoot = __dirname;
 const workspaceRoot = path.resolve(projectRoot, '../..');
 
 function normalizePathDrive(p) {
-  if (process.platform === 'win32' && p.length >= 2 && p[1] === ':') {
-    return process.cwd()[0] + p.slice(1);
+  const cwd = process.cwd();
+  if (
+    process.platform === 'win32' &&
+    p.length >= 2 &&
+    p[1] === ':' &&
+    cwd.length >= 2 &&
+    cwd[1] === ':' &&
+    p[0].toLowerCase() === cwd[0].toLowerCase()
+  ) {
+    return cwd[0] + p.slice(1);
   }
   return p;
 }
@@ -22,19 +30,10 @@ const assetsRegistryPath = normalizePathDrive(
   )
 );
 
-// Skip the rollup `dist/` build for native dev. The babel plugin in
-// `babel.config.js` substitutes the same `__SERVER__` / `__NATIVE__` /
-// `__NATIVE_WEB__` constants rollup-plugin-replace handles for production
-// bundles, so Metro can compile the TS source verbatim. `__NATIVE_WEB__`
-// flips to `true` on the web platform only.
 const styledNativeSource = path.resolve(
   workspaceRoot,
   'packages/styled-components/src/native/index.ts'
 );
-// On web, route `styled-components/native` imports through the bridge
-// entry instead of the native engine. The bridge re-exports the same
-// surface as the native entry but maps to rn-web primitives via the
-// web pipeline + styleq `$$css` escape hatch.
 const styledWebBridgeSource = path.resolve(
   workspaceRoot,
   'packages/styled-components/src/native/web-bridge/index.tsx'
@@ -66,11 +65,14 @@ if (!existingPlatforms.includes('windows')) {
   config.resolver.platforms = [...existingPlatforms, 'windows'];
 }
 
-const escapeForRegex = p => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const escapeForRegex = segment => segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const toDirBlockPattern = dirPath =>
+  new RegExp(`${dirPath.split(/[/\\]/).map(escapeForRegex).join('[\\\\/]')}[\\\\/].*`);
+
 const rnwBlockPatterns = [
-  new RegExp(`${escapeForRegex(path.resolve(projectRoot, 'windows').replace(/[/\\]/g, '/'))}.*`),
-  new RegExp(`${escapeForRegex(rnwPath.replace(/[/\\]/g, '/'))}/build/.*`),
-  new RegExp(`${escapeForRegex(rnwPath.replace(/[/\\]/g, '/'))}/target/.*`),
+  toDirBlockPattern(path.resolve(projectRoot, 'windows')),
+  toDirBlockPattern(path.join(rnwPath, 'build')),
+  toDirBlockPattern(path.join(rnwPath, 'target')),
   /.*\.ProjectImports\.zip/,
 ];
 const existingBlockList = config.resolver.blockList;
@@ -90,7 +92,7 @@ const baseResolveRequest = pinSingletonsToApp({
       : context.resolveRequest(context, moduleName, platform),
 });
 config.resolver.resolveRequest = (context, moduleName, platform) => {
-  if (moduleName === '@react-native/assets-registry/registry') {
+  if (moduleName === '@react-native/assets-registry/registry' && platform === 'windows') {
     return { type: 'sourceFile', filePath: assetsRegistryPath };
   }
   if (moduleName.startsWith('@/')) {

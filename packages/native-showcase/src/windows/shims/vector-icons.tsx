@@ -1,5 +1,5 @@
 import React from 'react';
-import { StyleProp, Text, TextProps, TextStyle } from 'react-native';
+import { ColorValue, Text, TextProps, useColorScheme } from 'react-native';
 
 const GLYPHS: Record<string, string> = {
   'chevron-down': '\u25BE',
@@ -9,22 +9,48 @@ const GLYPHS: Record<string, string> = {
   'play-arrow': '\u25B6',
 };
 
-interface IconProps extends Omit<TextProps, 'style'> {
-  color?: string;
+interface IconProps extends TextProps {
+  color?: ColorValue;
   name: string;
   size?: number;
-  style?: StyleProp<TextStyle>;
 }
 
+function resolveColor(color: ColorValue | undefined, isDark: boolean): ColorValue | undefined {
+  if (typeof color !== 'string') return color;
+  const trimmed = color.trim();
+  if (!trimmed.toLowerCase().startsWith('light-dark(') || !trimmed.endsWith(')')) {
+    return color;
+  }
+  const inner = trimmed.slice(11, -1);
+  let depth = 0;
+  let splitAt = -1;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (ch === '(') depth++;
+    else if (ch === ')') depth--;
+    else if (ch === ',' && depth === 0) {
+      splitAt = i;
+      break;
+    }
+  }
+  if (splitAt === -1) return color;
+  const light = inner.slice(0, splitAt).trim();
+  const dark = inner.slice(splitAt + 1).trim();
+  return isDark ? dark : light;
+}
+
+/** Unicode glyph fallback for `@expo/vector-icons` on Windows. */
 export default function WindowsIcon({ color, name, size = 16, style, ...rest }: IconProps) {
+  const isDark = useColorScheme() === 'dark';
+  const resolvedColor = resolveColor(color, isDark);
+
   return (
     <Text
       {...rest}
       style={[
         {
-          color,
+          color: resolvedColor,
           fontSize: size,
-          includeFontPadding: false,
           lineHeight: size,
           textAlign: 'center',
         },

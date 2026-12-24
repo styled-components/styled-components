@@ -3,14 +3,6 @@ import styled from 'styled-components/native';
 import { theme as t } from '@/theme/tokens';
 import { InlineMarkdown } from '../components/Markdown';
 
-/**
- * CSS Backgrounds 3 §2.10 - `background` shorthand. Each row uses a
- * single `background:` declaration; the polyfill expands to the eight
- * longhands (image / position / size / repeat / origin / clip /
- * attachment / color). The demo's proof is the rendered paint matching
- * what the longhand form would produce.
- */
-
 const Stack = styled.View`
   gap: ${t.space.md}px;
 
@@ -75,18 +67,20 @@ const MultiLayer = styled(Tile)`
     linear-gradient(45deg, rgba(31, 122, 82, 0.6), transparent);
 `;
 
-/* Small radial-dot pattern tiled across the tile. With a `repeat`
-   attachment + small background-size, the gradient tiles like a dot
-   grid; with `no-repeat` you'd see one centered dot. */
 const Tiled = styled(Tile)`
   background: radial-gradient(circle at center, #1f7a52 30%, transparent 32%) 0 0 / 24px 24px repeat;
 `;
 
-// `background-attachment: fixed` has no demo row. The keyword can't be
-// observed in the showcase context (rn-web's nested ScrollView prevents
-// document-viewport scroll; native drops the keyword with a warn). The
-// shorthand's parse + warn path is locked by tests in shorthands.test.ts.
+const AxisPositionTile = styled(Tile)`
+  background-color: light-dark(#f1f5f9, #141824);
+  background-image: radial-gradient(circle, #ef4444 0%, #ef4444 44%, transparent 48%);
+  background-size: 56px 56px;
+  background-repeat: no-repeat;
+  background-position-x: 85%;
+  background-position-y: 75%;
+`;
 
+/** Demonstrates `background` shorthand expansion and `background-position-x` / `background-position-y` longhands. */
 export function BackgroundShorthandBoard() {
   return (
     <Stack>
@@ -126,6 +120,14 @@ export function BackgroundShorthandBoard() {
         <Caption>{`background: radial-gradient(...) 0 0 / 24px 24px repeat`}</Caption>
         <InlineMarkdown variant="brief">
           {`Small radial dot tiled across the tile via \`background-repeat: repeat\` paired with an explicit \`background-size\` smaller than the box.`}
+        </InlineMarkdown>
+      </Row>
+      <Row>
+        <AxisPositionTile />
+        <Tag>background-position-x / -y</Tag>
+        <Caption>{`background-position-x: 85%; background-position-y: 75%`}</Caption>
+        <InlineMarkdown variant="brief">
+          {`Independent axis longhands park the 56px red disc in the lower-right quadrant; ignored longhands leave it stuck in the upper-left corner.`}
         </InlineMarkdown>
       </Row>
     </Stack>

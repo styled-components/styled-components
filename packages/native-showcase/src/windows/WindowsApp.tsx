@@ -10,12 +10,20 @@ if (__DEV__) setAnimationDebug('timeline');
 
 function parseFocusSlug(url: string | null): string | undefined {
   if (!url) return undefined;
-  const queryStart = url.indexOf('?');
+  const hashStart = url.indexOf('#');
+  const withoutHash = hashStart === -1 ? url : url.slice(0, hashStart);
+  const queryStart = withoutHash.indexOf('?');
   if (queryStart === -1) return undefined;
-  const params = new URLSearchParams(url.slice(queryStart + 1));
-  return params.get('focus') ?? undefined;
+  try {
+    const params = new URLSearchParams(withoutHash.slice(queryStart + 1));
+    const focus = params.get('focus');
+    return focus || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
+/** Root application shell for the Windows React Native showcase target. */
 export function WindowsApp() {
   const scheme = useColorScheme() ?? 'light';
   const theme = scheme === 'dark' ? darkTheme : lightTheme;

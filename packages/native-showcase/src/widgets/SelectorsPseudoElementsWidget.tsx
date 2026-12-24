@@ -185,7 +185,7 @@ const ToggleBtnText = styled.Text`
 `;
 
 /**
- * Verifies :empty, :dir(), :checked/:unchecked/:indeterminate,
+ * Verifies :empty, :checked/:unchecked/:indeterminate,
  * :placeholder-shown, ::placeholder, ::selection, :focus-within, :root,
  * compound :has(), multi-hop combinators, and ::before/::after content.
  */
