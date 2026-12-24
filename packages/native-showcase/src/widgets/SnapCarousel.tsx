@@ -3,21 +3,6 @@ import styled from 'styled-components/native';
 import { theme as t } from '@/theme/tokens';
 import { InlineMarkdown, Markdown } from '../components/Markdown';
 
-/**
- * CSS Scroll Snap 1 - `scroll-snap-type: x mandatory` on a
- * `styled.ScrollView` with `scroll-snap-align: start` on the cards, the
- * same two declarations the web needs. On native the scroller measures
- * its aligned children and derives `snapToOffsets`, with a settle
- * guarantee so mandatory always rests on a card. The top carousel snaps
- * crisply on every flick; the bottom carousel omits the declarations and
- * drifts to rest wherever momentum dies. The visual difference is the
- * demo.
- *
- * On rn-web the declarations pass through to the browser's own CSS
- * scroll snap. Both light and dark mode read through `light-dark()` so a
- * theme switch repaints without a React re-render.
- */
-
 const Stack = styled.View`
   gap: ${t.space.md}px;
 `;
@@ -40,19 +25,12 @@ const Frame = styled.View`
   background-color: light-dark(#ebe7df, #1a1a1d);
 `;
 
-// The only difference between the two scrollers is the one declaration.
-// Card width is driven by the measured frame width below so each card fills
-// the scrollport exactly, which is what makes the snap land on a whole card.
 const SnapScroller = styled.ScrollView`
   scroll-snap-type: x mandatory;
 `;
 
 const FreeScroller = styled.ScrollView``;
 
-// scroll-snap-align creates the snap positions: per css-scroll-snap-1 the
-// scroller's scroll-snap-type alone defines no positions (align's initial
-// value is none). The browser needs this declaration to snap at all; on
-// iOS/Android the paging approximation snaps from the scroller side.
 const Card = styled.View<{ $bg: string; $fg: string; $w: number }>`
   width: ${p => p.$w}px;
   height: 160px;
@@ -77,19 +55,60 @@ const CardSub = styled.Text<{ $fg: string }>`
   opacity: 0.8;
 `;
 
-// Three full-bleed cards in saturated hues that read against both the light
-// and the dark frame. The `light-dark()` text color keeps the glyphs legible
-// when the card hue is close to one mode's background.
+const PeekFrame = styled.View`
+  position: relative;
+  height: 88px;
+  border: ${t.borderWidth.hairline}px solid light-dark(#0e0e10, #f5f3ee);
+  background-color: light-dark(#ebe7df, #1a1a1d);
+`;
+
+const PeekSnapGuide = styled.View`
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 28px;
+  width: 2px;
+  z-index: 2;
+  background-color: light-dark(#0e0e10, #f5f3ee);
+`;
+
+const PaddedSnapScroller = styled.ScrollView`
+  scroll-snap-type: x mandatory;
+  scroll-padding: 0px 20px;
+`;
+
+const PeekCard = styled.View<{ $bg: string }>`
+  width: 148px;
+  height: 86px;
+  margin-right: 12px;
+  scroll-snap-align: start;
+  scroll-margin: 0px 8px;
+  background-color: ${p => p.$bg};
+  align-items: center;
+  justify-content: center;
+`;
+
+const PeekCardLabel = styled.Text`
+  font-family: ${t.fontFamily.monoStrong};
+  font-size: ${t.fontSize.mono}px;
+  color: #f5f3ee;
+`;
+
 const CARDS = [
   { bg: '#e4572e', label: 'One' },
   { bg: '#2e86ab', label: 'Two' },
   { bg: '#3a7d44', label: 'Three' },
 ] as const;
 
-// Each carousel measures its own scrollport (the ScrollView's layout box,
-// inside the Frame border) and sizes cards to exactly that width. Paging
-// snaps in full-scrollport steps, so any card/scrollport mismatch shows up
-// as an accumulating sliver of the previous card at the left edge.
+const PEEK_CARDS = [
+  { bg: '#e4572e', label: 'Slide 1' },
+  { bg: '#2e86ab', label: 'Slide 2' },
+  { bg: '#3a7d44', label: 'Slide 3' },
+  { bg: '#7c3aed', label: 'Slide 4' },
+  { bg: '#d97706', label: 'Slide 5' },
+  { bg: '#db2777', label: 'Slide 6' },
+] as const;
+
 function Carousel({ Scroller }: { Scroller: typeof SnapScroller }) {
   const [width, setWidth] = useState(0);
   return (
@@ -110,11 +129,12 @@ function Carousel({ Scroller }: { Scroller: typeof SnapScroller }) {
   );
 }
 
+/** Demonstrates `scroll-snap-type`, `scroll-snap-align`, `scroll-padding`, and `scroll-margin`. */
 export function SnapCarousel() {
   return (
     <Stack>
       <InlineMarkdown variant="brief">
-        {`Flick each carousel sideways. The top one declares \`scroll-snap-type: x mandatory\` and lands crisply on a whole card; the bottom one has no declaration and drifts to rest anywhere.`}
+        {`Flick each carousel sideways. The first snaps to full cards, the second drifts freely, and the third offsets every snapped slide 28px inward via \`scroll-padding: 0 20px\` + \`scroll-margin: 0 8px\`.`}
       </InlineMarkdown>
       <Section>
         <SectionLabel>scroll-snap-type: x mandatory</SectionLabel>
@@ -128,8 +148,21 @@ export function SnapCarousel() {
           <Carousel Scroller={FreeScroller} />
         </Frame>
       </Section>
+      <Section>
+        <SectionLabel>scroll-padding: 0 20px + scroll-margin: 0 8px (28px snap line)</SectionLabel>
+        <PeekFrame>
+          <PeekSnapGuide pointerEvents="none" />
+          <PaddedSnapScroller horizontal showsHorizontalScrollIndicator={false}>
+            {PEEK_CARDS.map(card => (
+              <PeekCard key={card.label} $bg={card.bg}>
+                <PeekCardLabel>{card.label}</PeekCardLabel>
+              </PeekCard>
+            ))}
+          </PaddedSnapScroller>
+        </PeekFrame>
+      </Section>
       <Markdown variant="hint">
-        {`The cards declare \`scroll-snap-align: start\`, so the scroller measures them and snaps to real card positions on iOS and Android, with a settle guarantee that \`mandatory\` always rests on a card. Passing \`snapToInterval\` or \`snapToOffsets\` yourself still wins. On web the browser handles all of it natively.`}
+        {`Flick the third strip to Slide 2 or Slide 3: its left edge parks on the vertical 28px marker line, leaving a 28px peek of the previous slide.`}
       </Markdown>
     </Stack>
   );

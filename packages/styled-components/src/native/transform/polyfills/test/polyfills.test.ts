@@ -2396,6 +2396,20 @@ describe('text-wrap spec compliance (CSS Text Module Level 4 §5.5)', () => {
       transformDecl('text-wrap', 'balance');
       expect(warnSpy).toHaveBeenCalledTimes(1);
     });
+
+    it('warns for balance / pretty on Windows too', () => {
+      const { Platform } = require('react-native');
+      const prevOS = Platform.OS;
+      Platform.OS = 'windows';
+      try {
+        transformDecl('text-wrap', 'balance');
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(warnSpy.mock.calls[0][0]).toMatch(/text-wrap: balance/);
+        expect(warnSpy.mock.calls[0][0]).toMatch(/Windows/);
+      } finally {
+        Platform.OS = prevOS;
+      }
+    });
   });
 
   // CSS Text 4 §5.4 (text-wrap-mode) and §5.5 (text-wrap-style) define
@@ -2533,6 +2547,30 @@ describe('hyphens spec compliance (CSS Text Module Level 4 §6.3.1)', () => {
         android_hyphenationFrequency: 'normal',
       });
       expect(warnSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('on Windows', () => {
+    const realOS = Platform.OS;
+    beforeEach(() => {
+      Object.defineProperty(Platform, 'OS', { configurable: true, value: 'windows' });
+    });
+    afterEach(() => {
+      Object.defineProperty(Platform, 'OS', { configurable: true, value: realOS });
+    });
+
+    // CSS Text 4, 6.3.1: "Words may be broken at hyphenation opportunities
+    // determined automatically by a language-appropriate hyphenation
+    // resource in addition to those indicated explicitly by a conditional
+    // hyphen."
+    it('hyphens: auto warns on Windows where automatic hyphenation is unavailable', () => {
+      expect(transformDecl('hyphens', 'auto')).toEqual({
+        hyphens: 'auto',
+        android_hyphenationFrequency: 'normal',
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0][0]).toMatch(/hyphens: auto/);
+      expect(warnSpy.mock.calls[0][0]).toMatch(/Windows/);
     });
   });
 
@@ -3200,6 +3238,72 @@ describe('text-decoration platform skew (Android underline color)', () => {
         textDecorationLine: 'underline',
         textDecorationStyle: 'solid',
         textDecorationColor: '#f00',
+      });
+      expect(warnSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('on Windows', () => {
+    let warnSpy: jest.SpyInstance;
+    beforeEach(() => {
+      resetWarningsForTest();
+      Object.defineProperty(Platform, 'OS', { configurable: true, value: 'windows' });
+      warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    });
+    afterEach(() => {
+      warnSpy.mockRestore();
+      Object.defineProperty(Platform, 'OS', { configurable: true, value: realOS });
+    });
+
+    // CSS Text Decoration 4, 2.2: "Name: text-decoration-style / Value:
+    // solid | double | dotted | dashed | wavy / Initial: solid". Windows
+    // renders solid underline and line-through in the text color only.
+    it('warns on explicit text-decoration color and non-solid text-decoration-style on Windows', () => {
+      expect(transformDecl('text-decoration', 'underline #f00')).toEqual({
+        textDecorationLine: 'underline',
+        textDecorationStyle: 'solid',
+        textDecorationColor: '#f00',
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0][0]).toMatch(/text-decoration-color/);
+      expect(warnSpy.mock.calls[0][0]).toMatch(/ignored on Windows/);
+
+      warnSpy.mockClear();
+      resetWarningsForTest();
+      expect(transformDecl('text-decoration', 'underline dashed')).toEqual({
+        textDecorationLine: 'underline',
+        textDecorationStyle: 'dashed',
+        textDecorationColor: undefined,
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0][0]).toMatch(/text-decoration-style: dashed/);
+      expect(warnSpy.mock.calls[0][0]).toMatch(/Windows/);
+
+      warnSpy.mockClear();
+      resetWarningsForTest();
+      expect(transformDecl('text-decoration-color', '#0f0')).toEqual({
+        textDecorationColor: '#0f0',
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0][0]).toMatch(/ignored on Windows/);
+
+      warnSpy.mockClear();
+      resetWarningsForTest();
+      expect(transformDecl('text-decoration-style', 'dotted')).toEqual({
+        textDecorationStyle: 'dotted',
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0][0]).toMatch(/text-decoration-style: dotted/);
+    });
+
+    it('does not warn for solid underline without explicit color on Windows', () => {
+      expect(transformDecl('text-decoration', 'underline solid')).toEqual({
+        textDecorationLine: 'underline',
+        textDecorationStyle: 'solid',
+        textDecorationColor: undefined,
+      });
+      expect(transformDecl('text-decoration-style', 'solid')).toEqual({
+        textDecorationStyle: 'solid',
       });
       expect(warnSpy).not.toHaveBeenCalled();
     });
@@ -4114,6 +4218,83 @@ describe('system color spec compliance (CSS Color Module Level 4 §6.2)', () => 
         });
       });
     });
+
+    describe('on Windows', () => {
+      const realOS = Platform.OS;
+      beforeAll(() => {
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'windows' });
+      });
+      afterAll(() => {
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: realOS });
+      });
+
+      // CSS Color 4, 6.2: "To maintain legibility, the <system-color>
+      // keywords also respond to the element color scheme." Windows maps
+      // every keyword to UIColorType / UIElementType tokens resolved by
+      // both RNW Theme.cpp and PlatformColorUtils.cpp.
+      it('maps CSS system colors to RNW UIColorType and UIElementType tokens', () => {
+        expect(transformDecl('background-color', 'AccentColor').backgroundColor).toEqual({
+          semantic: ['Accent'],
+        });
+        expect(transformDecl('color', 'AccentColorText').color).toEqual({
+          semantic: ['TextContrastWithHigh', 'HighlightText'],
+        });
+        expect(transformDecl('color', 'ActiveText').color).toEqual({
+          semantic: ['AccentDark1', 'Hotlight'],
+        });
+        expect(transformDecl('border-color', 'ButtonBorder').borderColor).toEqual({
+          semantic: ['NonTextMedium', 'Foreground'],
+        });
+        expect(transformDecl('background-color', 'ButtonFace').backgroundColor).toEqual({
+          semantic: ['Background', 'ButtonFace'],
+        });
+        expect(transformDecl('color', 'ButtonText').color).toEqual({
+          semantic: ['Foreground', 'ButtonText'],
+        });
+        expect(transformDecl('background-color', 'Canvas').backgroundColor).toEqual({
+          semantic: ['Background', 'Window'],
+        });
+        expect(transformDecl('color', 'CanvasText').color).toEqual({
+          semantic: ['Foreground', 'WindowText'],
+        });
+        expect(transformDecl('background-color', 'Field').backgroundColor).toEqual({
+          semantic: ['Background', 'PageBackground'],
+        });
+        expect(transformDecl('color', 'FieldText').color).toEqual({
+          semantic: ['Foreground', 'WindowText'],
+        });
+        expect(transformDecl('color', 'GrayText').color).toEqual({
+          semantic: ['GrayText', 'TextMedium'],
+        });
+        expect(transformDecl('background-color', 'Highlight').backgroundColor).toEqual({
+          semantic: ['Highlight', 'Accent'],
+        });
+        expect(transformDecl('color', 'HighlightText').color).toEqual({
+          semantic: ['HighlightText', 'TextContrastWithHigh'],
+        });
+        expect(transformDecl('color', 'LinkText').color).toEqual({
+          semantic: ['Hotlight', 'Accent'],
+        });
+        expect(transformDecl('background-color', 'Mark').backgroundColor).toEqual({
+          semantic: ['AccentLight2', 'Highlight'],
+        });
+        expect(transformDecl('color', 'MarkText').color).toEqual({
+          semantic: ['TextHigh', 'Foreground'],
+        });
+        expect(transformDecl('background-color', 'SelectedItem').backgroundColor).toEqual({
+          semantic: ['Highlight', 'Accent'],
+        });
+        expect(transformDecl('color', 'SelectedItemText').color).toEqual({
+          semantic: ['HighlightText', 'TextContrastWithHigh'],
+        });
+        expect(transformDecl('color', 'VisitedText').color).toEqual({
+          semantic: ['AccentDark2', 'Hotlight'],
+        });
+        expect(transformDecl('background-color', 'Window').backgroundColor).toEqual({
+          semantic: ['Background', 'Window'],
+        });
+      });
+    });
   });
 
   describe('§6.2 non-keyword passthrough (no regressions)', () => {
@@ -4488,6 +4669,29 @@ describe('generic font-family resolution (CSS Fonts 4 §3.1.1)', () => {
 
     it('returns the input unchanged for unknown keywords (defensive)', () => {
       expect(resolveGenericFamily('Helvetica')).toBe('Helvetica');
+    });
+
+    it('maps CSS generic families to installed Windows DirectWrite faces on windows', () => {
+      const { Platform } = require('react-native');
+      const prevOS = Platform.OS;
+      Platform.OS = 'windows';
+      __resetGenericFamilyCacheForTest();
+      try {
+        expect(resolveGenericFamily('system-ui')).toBe('Segoe UI');
+        expect(resolveGenericFamily('sans-serif')).toBe('Segoe UI');
+        expect(resolveGenericFamily('serif')).toBe('Times New Roman');
+        expect(resolveGenericFamily('ui-serif')).toBe('Times New Roman');
+        expect(resolveGenericFamily('monospace')).toBe('Consolas');
+        expect(resolveGenericFamily('ui-monospace')).toBe('Consolas');
+        expect(resolveGenericFamily('ui-rounded')).toBe('Segoe UI');
+        expect(resolveGenericFamily('cursive')).toBe('Segoe Script');
+        expect(resolveGenericFamily('fantasy')).toBe('Impact');
+        expect(resolveGenericFamily('emoji')).toBe('Segoe UI Emoji');
+        expect(resolveGenericFamily('math')).toBe('Cambria Math');
+      } finally {
+        Platform.OS = prevOS;
+        __resetGenericFamilyCacheForTest();
+      }
     });
   });
 
@@ -5425,6 +5629,32 @@ describe('corner-shape spec compliance (CSS Borders 4 §3.8)', () => {
 
     // `square` becomes a zero radius, which every platform draws.
     it('square does not warn on Android', () => {
+      expect(transformDecl('corner-shape', 'square')).toEqual({
+        [CORNER_SQUARE_SENTINEL_KEY]: 0b1111,
+      });
+      expect(warnSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('on Windows', () => {
+    beforeEach(() => {
+      Object.defineProperty(Platform, 'OS', { value: 'windows', configurable: true });
+    });
+
+    // CSS Borders 4, 3.7: "The corner-*-shape properties (and their
+    // shorthands) specify exactly what corner shapes a box will use for the
+    // region defined by its border-*-radius values." Windows ignores
+    // borderCurve: continuous, so squircle warns once in development.
+    it('squircle maps to continuous and warns about circular fallback on Windows', () => {
+      expect(transformDecl('corner-shape', 'squircle')).toEqual({ borderCurve: 'continuous' });
+      const winWarn = warnSpy.mock.calls.find(c =>
+        /renders as an ordinary circular corner on Windows/.test(c[0])
+      );
+      expect(winWarn).toBeDefined();
+    });
+
+    it('round and square do not warn on Windows', () => {
+      expect(transformDecl('corner-shape', 'round')).toEqual({ borderCurve: 'circular' });
       expect(transformDecl('corner-shape', 'square')).toEqual({
         [CORNER_SQUARE_SENTINEL_KEY]: 0b1111,
       });

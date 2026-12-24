@@ -282,6 +282,96 @@ describe('RN 0.85 @media features spec compliance (MQ4 §5.1, §7.1-7.2 & MQ5 §
         addSpy.mockRestore();
       }
     });
+
+    it('ignores rejected AccessibilityInfo promises on platforms without the iOS native manager', async () => {
+      const rejections: unknown[] = [];
+      const onRejection = (reason: unknown) => {
+        rejections.push(reason);
+      };
+      process.on('unhandledRejection', onRejection);
+      const darkerSpy = jest
+        .spyOn(AccessibilityInfo, 'isDarkerSystemColorsEnabled')
+        .mockRejectedValue(
+          new Error(
+            'NativeAccessibilityManagerIOS.getCurrentDarkerSystemColorsState is not available'
+          )
+        );
+      try {
+        function Probe() {
+          useMediaEnv();
+          return null;
+        }
+        await TestRenderer.act(async () => {
+          TestRenderer.create(React.createElement(Probe));
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(darkerSpy).toHaveBeenCalledTimes(1);
+        expect(rejections).toEqual([]);
+      } finally {
+        darkerSpy.mockRestore();
+        process.off('unhandledRejection', onRejection);
+      }
+    });
+
+    // Media Queries 5, 12.3: "more: Indicates that user has notified the
+    // system that they prefer an interface that has a higher level of
+    // contrast." On Windows (RNW 0.85), AppTheme.isHighContrast and
+    // highContrastChanged report active Windows contrast themes.
+    it('reads Windows AppTheme.isHighContrast and subscribes to highContrastChanged', async () => {
+      const rn = require('react-native') as {
+        AppTheme?: {
+          addListener: jest.Mock;
+          isHighContrast: boolean;
+        };
+      };
+      const prevAppTheme = rn.AppTheme;
+      let listener: ((event?: { isHighContrast?: boolean }) => void) | undefined;
+      const remove = jest.fn();
+      const mockAppTheme = {
+        isHighContrast: true,
+        addListener: jest.fn(
+          (event: string, cb: (payload?: { isHighContrast?: boolean }) => void) => {
+            if (event === 'highContrastChanged') listener = cb;
+            return { remove };
+          }
+        ),
+      };
+      rn.AppTheme = mockAppTheme;
+      resetResponsiveCache();
+      try {
+        let seen: ExtendedMediaQueryEnv | undefined;
+        function Probe() {
+          seen = useMediaEnv() as ExtendedMediaQueryEnv;
+          return null;
+        }
+        await TestRenderer.act(async () => {
+          TestRenderer.create(React.createElement(Probe));
+          await Promise.resolve();
+        });
+        expect(seen?.prefersContrast).toBe('more');
+        expect(mockAppTheme.addListener).toHaveBeenCalledWith(
+          'highContrastChanged',
+          expect.any(Function)
+        );
+        TestRenderer.act(() => {
+          mockAppTheme.isHighContrast = false;
+          listener?.({ isHighContrast: false });
+        });
+        expect(seen?.prefersContrast).toBe('no-preference');
+        TestRenderer.act(() => {
+          mockAppTheme.isHighContrast = true;
+          listener?.({ isHighContrast: true });
+        });
+        expect(seen?.prefersContrast).toBe('more');
+        resetResponsiveCache();
+        expect(remove).toHaveBeenCalledTimes(1);
+      } finally {
+        if (prevAppTheme === undefined) delete rn.AppTheme;
+        else rn.AppTheme = prevAppTheme;
+        resetResponsiveCache();
+      }
+    });
   });
 
   describe('resolution (MQ4 §5.1)', () => {

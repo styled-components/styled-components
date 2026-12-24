@@ -2,14 +2,6 @@ import React from 'react';
 import styled from 'styled-components/native';
 import { theme as t } from '@/theme/tokens';
 
-/**
- * CSS scroll-driven animations: every motion here is bound to the
- * scroll position of the inner scroller, not to a clock. Drag slowly
- * and everything advances with your finger; let go mid-scroll and the
- * whole scene freezes in place. That freeze is the proof the timeline
- * is the scroll offset.
- */
-
 const Stack = styled.View`
   gap: ${t.space.sm}px;
 `;
@@ -32,12 +24,6 @@ const Content = styled.View`
   gap: ${t.space.lg}px;
 `;
 
-/**
- * Grows with overall scroll progress; a scroll-position gauge. Scales
- * (instead of animating width) so the keyframes are native-driver
- * eligible and the bar rides the UI thread, keeping exact pace with the
- * finger like the natively-stuck header above it.
- */
 const ProgressBar = styled.View`
   height: 10px;
   border-radius: 5px;
@@ -55,7 +41,6 @@ const ProgressBar = styled.View`
   }
 `;
 
-/** Hue sweeps across the full scroll range (Oklab color interpolation). */
 const HueDial = styled.View`
   height: 56px;
   border-radius: ${t.radius.md}px;
@@ -71,7 +56,6 @@ const HueDial = styled.View`
   }
 `;
 
-/** Inflates through the middle half of the scroll only (animation-range). */
 const Balloon = styled.View`
   width: 72px;
   height: 72px;
@@ -91,7 +75,6 @@ const Balloon = styled.View`
   }
 `;
 
-/** Each band fades in over its own slice of the scroll range. */
 const Band = styled.View`
   height: 48px;
   border-radius: ${t.radius.sm}px;
@@ -137,17 +120,9 @@ const BandLate = styled(Band)`
   }
 `;
 
-/**
- * Sticks to the top of the scroller. `top: 0` is load-bearing for the
- * browser: per CSS positioning a sticky box with all insets auto never
- * offsets, so without it the header scrolls away on web. The native
- * lift pins to the top edge either way.
- */
 const StickyHeader = styled.View`
   position: sticky;
   top: 0;
-  /* rn-web gives every View z-index: 0, so without this the story
-     content paints over the stuck header as it scrolls under it. */
   z-index: 1;
   padding: ${t.space.xs}px ${t.space.sm}px;
   background-color: light-dark(#eef1f8, #232838);
@@ -164,13 +139,6 @@ const Spacer = styled.View`
   height: 120px;
 `;
 
-/**
- * view() reveal cards: each card animates over ITS OWN visibility, not
- * an absolute slice of the scroll range, so the effect follows the card
- * wherever it sits in the page. Subjects must be direct children of the
- * scroller (the polyfill reads their layout relative to the content),
- * which is why these sit outside the padded Content wrapper.
- */
 const ViewCard = styled.View`
   height: 64px;
   margin: 0 ${t.space.md}px ${t.space.lg}px;
@@ -199,6 +167,45 @@ const ViewCardLabel = styled.Text`
   color: light-dark(#f5f3ee, #10131c);
 `;
 
+const NamedTimelineSubject = styled.View`
+  margin: 0 ${t.space.md}px ${t.space.lg}px;
+  padding: ${t.space.sm}px;
+  gap: ${t.space.xs}px;
+  border-radius: ${t.radius.md}px;
+  border: ${t.borderWidth.hairline}px solid ${t.colors.border};
+  background-color: light-dark(#f5f3ff, #1e1b4b);
+  view-timeline: --story-chapter block;
+  view-timeline-inset: 40px;
+`;
+
+const NamedTimelineFill = styled.View`
+  height: 36px;
+  border-radius: ${t.radius.sm}px;
+  background-color: light-dark(#7c3aed, #a78bfa);
+  align-items: center;
+  justify-content: center;
+  transform-origin: left;
+  animation: named-chapter-fill linear both;
+  animation-timeline: --story-chapter;
+  animation-range: entry 0% cover 100%;
+  @keyframes named-chapter-fill {
+    from {
+      opacity: 0.2;
+      transform: scaleX(0.12);
+    }
+    to {
+      opacity: 1;
+      transform: scaleX(1);
+    }
+  }
+`;
+
+const NamedTimelineCaption = styled.Text`
+  font-family: ${t.fontFamily.mono};
+  font-size: ${t.fontSize.monoSm}px;
+  color: light-dark(#3b0764, #e9d5ff);
+`;
+
 const Footnote = styled.Text`
   font-family: ${t.fontFamily.body};
   font-size: ${t.fontSize.brief}px;
@@ -206,11 +213,14 @@ const Footnote = styled.Text`
   text-align: center;
 `;
 
+/** Demonstrates `animation-timeline: scroll()`, anonymous `view()`, named `view-timeline` with `view-timeline-inset`, and `animation-range`. */
 export function ScrollStory() {
   return (
     <Stack>
-      <Caption>animation-timeline: scroll() / view() + animation-range</Caption>
-      <Stage>
+      <Caption>
+        scroll() / view() + named view-timeline (--story-chapter) + view-timeline-inset
+      </Caption>
+      <Stage nestedScrollEnabled>
         <StickyHeader>
           <StickyLabel>position: sticky (stays while the story scrolls)</StickyLabel>
         </StickyHeader>
@@ -230,6 +240,14 @@ export function ScrollStory() {
         <ViewCard>
           <ViewCardLabel>each card tracks its own visibility</ViewCardLabel>
         </ViewCard>
+        <NamedTimelineSubject>
+          <NamedTimelineCaption>
+            view-timeline: --story-chapter · view-timeline-inset: 40px
+          </NamedTimelineCaption>
+          <NamedTimelineFill>
+            <ViewCardLabel>animation-timeline: --story-chapter</ViewCardLabel>
+          </NamedTimelineFill>
+        </NamedTimelineSubject>
         <ViewCard>
           <ViewCardLabel>animation-range: entry</ViewCardLabel>
         </ViewCard>

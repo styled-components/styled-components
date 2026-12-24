@@ -510,6 +510,9 @@ describe('display: grid subset spec compliance (CSS Grid 2)', () => {
       expect(flattenStyle(child.props.style).width).toBeCloseTo(96, 2);
     });
 
+    // CSS Grid 2, 7.2.4: "A flexible length or <flex> is a dimension with the
+    // fr unit, which represents a fraction of the leftover space in the grid
+    // container."
     it('floors grid item widths to the PixelRatio grid so fractional densities (e.g. 2.625x) never wrap', () => {
       const { PixelRatio } = require('react-native');
       const spy = jest.spyOn(PixelRatio, 'get').mockReturnValue(2.625);
@@ -537,10 +540,225 @@ describe('display: grid subset spec compliance (CSS Grid 2)', () => {
         const [, c1, c2] = tree.root.findAllByType(View);
         const w1 = flattenStyle(c1.props.style).width as number;
         const w2 = flattenStyle(c2.props.style).width as number;
-        const snappedTotalPx =
-          Math.round(w1 * 2.625) + Math.round(w2 * 2.625) + Math.round(6 * 2.625);
-        expect(snappedTotalPx).toBeLessThanOrEqual(Math.floor(352 * 2.625));
-        expect(w2).toBeGreaterThan(w1 * 1.9);
+        // Un-inflated gap = 6 -> leftover = 346; raw1 = 346/3, raw2 = 692/3.
+        // 302/2.625 rounds up in float32 so w1 steps down once to 301/2.625;
+        // w2 = 604/2.625 rounds down in float32 so it stays 604/2.625.
+        expect(w1).toBeCloseTo(301 / 2.625, 6);
+        expect(w2).toBeCloseTo(604 / 2.625, 6);
+        expect(Math.fround(w1) + Math.fround(w2) + Math.fround(6)).toBeLessThanOrEqual(
+          Math.fround(352)
+        );
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('floors grid item widths at 1x PixelRatio so 3-column rows never wrap on non-divisible widths', () => {
+      const { PixelRatio } = require('react-native');
+      const spy = jest.spyOn(PixelRatio, 'get').mockReturnValue(1);
+      try {
+        const Grid = styled.View.withConfig({ displayName: 'OneXGrid' })`
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 8px;
+          padding: 8px;
+          border: 1px solid #000;
+        `;
+        const Tile = styled.View.withConfig({ displayName: 'OneXTile' })``;
+        const tree = track(
+          TestRenderer.create(
+            React.createElement(
+              Grid,
+              null,
+              React.createElement(Tile, { key: 1 }),
+              React.createElement(Tile, { key: 2 }),
+              React.createElement(Tile, { key: 3 })
+            )
+          )
+        );
+        const host = tree.root.findAllByType(View)[0];
+        // Border-box width 591 - 18 (padding 8*2 + border 1*2) = 573 contentWidth.
+        // (573 - 16) / 3 = 185.666... -> floored to 185 at 1x.
+        act(() => {
+          host.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 591, height: 100 } } });
+        });
+        const [, c1, c2, c3] = tree.root.findAllByType(View);
+        const w1 = flattenStyle(c1.props.style).width as number;
+        const w2 = flattenStyle(c2.props.style).width as number;
+        const w3 = flattenStyle(c3.props.style).width as number;
+        expect(w1).toBe(185);
+        expect(w2).toBe(185);
+        expect(w3).toBe(185);
+        expect(w1 + w2 + w3 + 16).toBeLessThanOrEqual(573);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('matches Yoga unrounded insets and steps down float32 round-up at 1.5x PixelRatio', () => {
+      const { PixelRatio } = require('react-native');
+      const spy = jest.spyOn(PixelRatio, 'get').mockReturnValue(1.5);
+      try {
+        const BorderedGrid = styled.View.withConfig({ displayName: 'OneFiveXBorderedGrid' })`
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 8px;
+          padding: 8px;
+          border: 1px solid #000;
+        `;
+        const PaddedGrid = styled.View.withConfig({ displayName: 'OneFiveXPaddedGrid' })`
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 8px;
+          padding: 8px;
+        `;
+        const Tile = styled.View.withConfig({ displayName: 'OneFiveXTile' })``;
+
+        // 580 - 18 (unrounded padding 16 + border 2) = 562; (562 - 16) / 3 = 182 exact.
+        const borderedTree = track(
+          TestRenderer.create(
+            React.createElement(
+              BorderedGrid,
+              null,
+              React.createElement(Tile, { key: 1 }),
+              React.createElement(Tile, { key: 2 }),
+              React.createElement(Tile, { key: 3 })
+            )
+          )
+        );
+        act(() => {
+          borderedTree.root
+            .findAllByType(View)[0]
+            .props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 580, height: 100 } } });
+        });
+        const [, b1, b2, b3] = borderedTree.root.findAllByType(View);
+        expect(flattenStyle(b1.props.style).width).toBe(182);
+        expect(flattenStyle(b2.props.style).width).toBe(182);
+        expect(flattenStyle(b3.props.style).width).toBe(182);
+
+        // 396 - 16 (padding 8*2) = 380; (380 - 16) / 3 = 121.333... = 182 / 1.5.
+        // Math.fround(182 / 1.5) = 121.33333587646484 > 182 / 1.5, which would accumulate
+        // to 380.0000076f > 380.0f in Yoga FlexLine.cpp unless stepped down to 181 / 1.5.
+        const paddedTree = track(
+          TestRenderer.create(
+            React.createElement(
+              PaddedGrid,
+              null,
+              React.createElement(Tile, { key: 1 }),
+              React.createElement(Tile, { key: 2 }),
+              React.createElement(Tile, { key: 3 })
+            )
+          )
+        );
+        act(() => {
+          paddedTree.root
+            .findAllByType(View)[0]
+            .props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 396, height: 100 } } });
+        });
+        const [, p1, p2, p3] = paddedTree.root.findAllByType(View);
+        const pw1 = flattenStyle(p1.props.style).width as number;
+        const pw2 = flattenStyle(p2.props.style).width as number;
+        const pw3 = flattenStyle(p3.props.style).width as number;
+        expect(pw1).toBeCloseTo(181 / 1.5, 6);
+        expect(pw2).toBeCloseTo(181 / 1.5, 6);
+        expect(pw3).toBeCloseTo(181 / 1.5, 6);
+        expect(
+          Math.fround(pw1) + Math.fround(pw2) + Math.fround(pw3) + Math.fround(16)
+        ).toBeLessThanOrEqual(Math.fround(380));
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('subtracts logical padding (padding-inline and padding-inline-start/end) and preserves auto-fill columns at 1.25x', () => {
+      const { PixelRatio } = require('react-native');
+      const spy = jest.spyOn(PixelRatio, 'get').mockReturnValue(1.25);
+      try {
+        const LogicalShorthandGrid = styled.View.withConfig({ displayName: 'LogicalShortGrid' })`
+          display: grid;
+          grid-template-columns: repeat(2, 1fr);
+          gap: 16px;
+          padding-inline: 8px;
+        `;
+        const LogicalLonghandGrid = styled.View.withConfig({ displayName: 'LogicalLongGrid' })`
+          display: grid;
+          grid-template-columns: repeat(2, 1fr);
+          gap: 16px;
+          padding-inline-start: 8px;
+          padding-inline-end: 8px;
+        `;
+        const AutoFillGrid = styled.View.withConfig({ displayName: 'AutoFill125Grid' })`
+          display: grid;
+          grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+          gap: 9px;
+        `;
+        const CqContainer = styled.View.withConfig({ displayName: 'OneXCqContainer' })`
+          container-type: inline-size;
+          padding-inline-start: 8px;
+          padding-inline-end: 8px;
+        `;
+        const CqChild = styled.View.withConfig({ displayName: 'OneXCqChild' })`
+          width: 50cqw;
+        `;
+        const Tile = styled.View.withConfig({ displayName: 'LogicalTile' })``;
+
+        // 232 (290px at 1.25x) - 16 = 216 contentWidth; (216 - 16) / 2 = 100 (125px) exact.
+        for (const Comp of [LogicalShorthandGrid, LogicalLonghandGrid]) {
+          const tree = track(
+            TestRenderer.create(
+              React.createElement(
+                Comp,
+                null,
+                React.createElement(Tile, { key: 1 }),
+                React.createElement(Tile, { key: 2 })
+              )
+            )
+          );
+          act(() => {
+            tree.root
+              .findAllByType(View)[0]
+              .props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 232, height: 80 } } });
+          });
+          const [, t1, t2] = tree.root.findAllByType(View);
+          expect(flattenStyle(t1.props.style).width).toBe(100);
+          expect(flattenStyle(t2.props.style).width).toBe(100);
+        }
+
+        // At 1.25x, un-inflated gap = 9 fits 3 columns of 100px in 320px (400px at 1.25x;
+        // ceiled gap 9.6 required 319.2px, whereas width 318.4 = 398px fits 3*100 + 2*9 = 318!).
+        const autoTree = track(
+          TestRenderer.create(
+            React.createElement(
+              AutoFillGrid,
+              null,
+              React.createElement(Tile, { key: 1 }),
+              React.createElement(Tile, { key: 2 }),
+              React.createElement(Tile, { key: 3 })
+            )
+          )
+        );
+        act(() => {
+          autoTree.root
+            .findAllByType(View)[0]
+            .props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 318.4, height: 80 } } });
+        });
+        const [, a1] = autoTree.root.findAllByType(View);
+        expect(flattenStyle(a1.props.style).width).toBe(100);
+
+        // At 1x, ContainerPublisher snaps fractional content-box width (316.8 - 16 = 300.8 -> 300).
+        spy.mockReturnValue(1);
+        const cqTree = track(
+          TestRenderer.create(
+            React.createElement(CqContainer, null, React.createElement(CqChild, { key: 1 }))
+          )
+        );
+        act(() => {
+          cqTree.root
+            .findAllByType(View)[0]
+            .props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 316.8, height: 80 } } });
+        });
+        const [, cqChild] = cqTree.root.findAllByType(View);
+        expect(flattenStyle(cqChild.props.style).width).toBe(150);
       } finally {
         spy.mockRestore();
       }

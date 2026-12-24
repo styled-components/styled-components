@@ -7,11 +7,13 @@
     "dev": "pnpm start",
     "ios": "expo run:ios",
     "android": "expo run:android",
+    "windows": "react-native run-windows",
     "web": "expo start --web",
     "prebuild": "expo prebuild",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@babel/runtime": "^7.29.2",
     "@expo-google-fonts/figtree": "*",
     "@expo-google-fonts/jetbrains-mono": "*",
     "@expo/metro-runtime": "~56.0.19",
@@ -34,6 +36,7 @@
     "react-native-safe-area-context": "*",
     "react-native-screens": "~4.26.0",
     "react-native-web": "~0.21.2",
+    "react-native-windows": "0.85.4",
     "styled-components": "workspace:*"
   },
   "devDependencies": {
@@ -45,5 +48,12 @@
   },
   "engines": {
     "node": ">= 22.11.0"
+  },
+  "react-native-windows": {
+    "init-windows": {
+      "name": "NativeShowcase",
+      "namespace": "NativeShowcase",
+      "template": "cpp-app"
+    }
   }
 }

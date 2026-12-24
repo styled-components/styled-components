@@ -101,28 +101,45 @@ function evalWhenTerm(
   return null;
 }
 
-// Resolved lazily on first call and cached, so the store subscriptions and
-// snapshot readers don't chase live module getters after Jest's environment
-// teardown. The references are captured once and reused across all subscriptions.
+type AppThemeChangedEvent = boolean | { isHighContrast?: boolean } | undefined;
+
+type AppThemeApi = {
+  addListener?: (
+    eventName: 'highContrastChanged',
+    handler: (event?: AppThemeChangedEvent) => void
+  ) => EmitterSubscription;
+  isHighContrast?: boolean;
+};
+
+type RNModuleWithAppTheme = ReactNativeModule & {
+  AppTheme?: AppThemeApi;
+};
+
 type RNApis = {
   AccessibilityInfo: ReactNativeModule['AccessibilityInfo'] | undefined;
   Animated: AnimatedApi | undefined;
   Appearance: ReactNativeModule['Appearance'] | undefined;
+  AppTheme: AppThemeApi | undefined;
   Dimensions: ReactNativeModule['Dimensions'] | undefined;
   PixelRatio: ReactNativeModule['PixelRatio'] | undefined;
   Platform: ReactNativeModule['Platform'] | undefined;
   processColor: ReactNativeModule['processColor'] | undefined;
 };
 
+let rnModule: RNModuleWithAppTheme | null = null;
 let rnApis: RNApis | null = null;
+
+/** Lazily caches core `react-native` runtime references so subscriptions survive Jest teardown. */
 export function getRN(): RNApis {
   if (!rnApis) {
     try {
-      const rn: ReactNativeModule = require('react-native');
+      const rn: RNModuleWithAppTheme = require('react-native');
+      rnModule = rn;
       rnApis = {
         AccessibilityInfo: rn.AccessibilityInfo,
         Animated: rn.Animated,
         Appearance: rn.Appearance,
+        AppTheme: rn.AppTheme,
         Dimensions: rn.Dimensions,
         PixelRatio: rn.PixelRatio,
         Platform: rn.Platform,
@@ -133,6 +150,7 @@ export function getRN(): RNApis {
         AccessibilityInfo: undefined,
         Animated: undefined,
         Appearance: undefined,
+        AppTheme: undefined,
         Dimensions: undefined,
         PixelRatio: undefined,
         Platform: undefined,
@@ -863,14 +881,38 @@ let reduceSub: EmitterSubscription | null | undefined = null;
 let reduceTransparencySub: EmitterSubscription | null | undefined = null;
 let invertColorsSub: EmitterSubscription | null | undefined = null;
 let darkerColorsSub: EmitterSubscription | null | undefined = null;
+let highContrastSub: EmitterSubscription | null | undefined = null;
 let highTextContrastEnabled = false;
 let darkerSystemColorsEnabled = false;
+let appThemeHighContrastEnabled = false;
+
+const noop = (): void => {};
+
+function observeQuery(
+  query: (() => Promise<boolean>) | undefined,
+  onValue: (enabled: boolean) => void
+): void {
+  try {
+    query?.()?.then?.(onValue, noop);
+  } catch {}
+}
+
+function safeReadAppThemeHighContrast(RN: RNApis): boolean {
+  try {
+    return RN.AppTheme?.isHighContrast === true;
+  } catch {
+    return false;
+  }
+}
+
+function currentPrefersContrast(): 'more' | 'no-preference' {
+  return highTextContrastEnabled || darkerSystemColorsEnabled || appThemeHighContrastEnabled
+    ? 'more'
+    : 'no-preference';
+}
 
 function updatePrefersContrast(): void {
-  updateMediaSnapshot({
-    prefersContrast:
-      highTextContrastEnabled || darkerSystemColorsEnabled ? 'more' : 'no-preference',
-  });
+  updateMediaSnapshot({ prefersContrast: currentPrefersContrast() });
 }
 
 function defaultPointerCaps(RN: RNApis): {
@@ -924,10 +966,13 @@ function readSnapshot(
     typeof override?.invertColors === 'boolean'
       ? override.invertColors
       : (prev?.invertColors ?? false);
+  if (prev === null) {
+    appThemeHighContrastEnabled = safeReadAppThemeHighContrast(RN);
+  }
   const prefersContrast =
     override?.prefersContrast !== undefined
       ? override.prefersContrast
-      : (prev?.prefersContrast ?? 'no-preference');
+      : (prev?.prefersContrast ?? currentPrefersContrast());
   const caps = prev
     ? {
         anyHover: prev.anyHover ?? 'none',
@@ -1000,48 +1045,55 @@ function ensureMediaSubscriptions(): void {
       updateMediaSnapshot({ colorScheme: toColorScheme(prefs?.colorScheme) });
     });
   } catch {}
+  const a11y = RN.AccessibilityInfo;
+  observeQuery(a11y?.isReduceMotionEnabled, v => updateMediaSnapshot({ reduceMotion: v }));
   try {
-    RN.AccessibilityInfo?.isReduceMotionEnabled?.()?.then?.((v: boolean) => {
-      updateMediaSnapshot({ reduceMotion: v });
-    });
-    reduceSub = RN.AccessibilityInfo?.addEventListener?.('reduceMotionChanged', (v: boolean) =>
+    reduceSub = a11y?.addEventListener?.('reduceMotionChanged', (v: boolean) =>
       updateMediaSnapshot({ reduceMotion: v })
     );
   } catch {}
+  observeQuery(a11y?.isReduceTransparencyEnabled, v =>
+    updateMediaSnapshot({ reduceTransparency: v })
+  );
   try {
-    RN.AccessibilityInfo?.isReduceTransparencyEnabled?.()?.then?.((v: boolean) => {
-      updateMediaSnapshot({ reduceTransparency: v });
-    });
-    reduceTransparencySub = RN.AccessibilityInfo?.addEventListener?.(
-      'reduceTransparencyChanged',
-      (v: boolean) => updateMediaSnapshot({ reduceTransparency: v })
+    reduceTransparencySub = a11y?.addEventListener?.('reduceTransparencyChanged', (v: boolean) =>
+      updateMediaSnapshot({ reduceTransparency: v })
     );
   } catch {}
+  observeQuery(a11y?.isInvertColorsEnabled, v => updateMediaSnapshot({ invertColors: v }));
   try {
-    RN.AccessibilityInfo?.isInvertColorsEnabled?.()?.then?.((v: boolean) => {
-      updateMediaSnapshot({ invertColors: v });
-    });
-    invertColorsSub = RN.AccessibilityInfo?.addEventListener?.(
-      'invertColorsChanged',
-      (v: boolean) => updateMediaSnapshot({ invertColors: v })
+    invertColorsSub = a11y?.addEventListener?.('invertColorsChanged', (v: boolean) =>
+      updateMediaSnapshot({ invertColors: v })
     );
   } catch {}
+  observeQuery(a11y?.isHighTextContrastEnabled, v => {
+    highTextContrastEnabled = v;
+    updatePrefersContrast();
+  });
+  observeQuery(a11y?.isDarkerSystemColorsEnabled, v => {
+    darkerSystemColorsEnabled = v;
+    updatePrefersContrast();
+  });
   try {
-    RN.AccessibilityInfo?.isHighTextContrastEnabled?.()?.then?.((v: boolean) => {
-      highTextContrastEnabled = v;
-      updatePrefersContrast();
-    });
-    RN.AccessibilityInfo?.isDarkerSystemColorsEnabled?.()?.then?.((v: boolean) => {
+    darkerColorsSub = a11y?.addEventListener?.('darkerSystemColorsChanged', (v: boolean) => {
       darkerSystemColorsEnabled = v;
       updatePrefersContrast();
     });
-    darkerColorsSub = RN.AccessibilityInfo?.addEventListener?.(
-      'darkerSystemColorsChanged',
-      (v: boolean) => {
-        darkerSystemColorsEnabled = v;
-        updatePrefersContrast();
-      }
-    );
+  } catch {}
+  if (safeReadAppThemeHighContrast(RN) !== appThemeHighContrastEnabled) {
+    appThemeHighContrastEnabled = !appThemeHighContrastEnabled;
+    updatePrefersContrast();
+  }
+  try {
+    highContrastSub = RN.AppTheme?.addListener?.('highContrastChanged', event => {
+      appThemeHighContrastEnabled =
+        typeof event === 'boolean'
+          ? event
+          : typeof event?.isHighContrast === 'boolean'
+            ? event.isHighContrast
+            : safeReadAppThemeHighContrast(RN);
+      updatePrefersContrast();
+    });
   } catch {}
 }
 
@@ -1144,16 +1196,22 @@ export function resetResponsiveCache(): void {
     reduceTransparencySub?.remove?.();
     invertColorsSub?.remove?.();
     darkerColorsSub?.remove?.();
+    highContrastSub?.remove?.();
     dimsSub =
       appearanceSub =
       reduceSub =
       reduceTransparencySub =
       invertColorsSub =
       darkerColorsSub =
+      highContrastSub =
         null;
     mediaInitialized = false;
   }
+  if (rnApis && rnModule) {
+    rnApis.AppTheme = rnModule.AppTheme;
+  }
   highTextContrastEnabled = false;
   darkerSystemColorsEnabled = false;
+  appThemeHighContrastEnabled = false;
   mediaSnapshot = null;
 }

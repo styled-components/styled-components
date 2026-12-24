@@ -41,22 +41,6 @@ const EmptyProbe = styled.View`
   }
 `;
 
-const DirBox = styled.View<{ $rtl: boolean }>`
-  flex: 1;
-  direction: ${p => (p.$rtl ? 'rtl' : 'ltr')};
-  padding: 8px;
-  border-radius: 6px;
-  border: 1px solid ${t.colors.border};
-
-  &:dir(rtl) {
-    background-color: light-dark(#fef3c7, #78350f);
-  }
-
-  &:dir(ltr) {
-    background-color: light-dark(#dbeafe, #1e3a8a);
-  }
-`;
-
 const StyledSwitch = styled.Switch`
   padding: 4px;
   border-radius: 20px;
@@ -201,7 +185,7 @@ const ToggleBtnText = styled.Text`
 `;
 
 /**
- * Verifies :empty, :dir(), :checked/:unchecked/:indeterminate,
+ * Verifies :empty, :checked/:unchecked/:indeterminate,
  * :placeholder-shown, ::placeholder, ::selection, :focus-within, :root,
  * compound :has(), multi-hop combinators, and ::before/::after content.
  */
@@ -213,24 +197,16 @@ export function SelectorsPseudoElementsWidget() {
   return (
     <Stack>
       <InlineMarkdown variant="brief">
-        {`\`:empty\`, \`:dir()\`, \`:checked\`, \`:placeholder-shown\`, \`:focus-within\`, compound \`:has()\`, multi-hop combinators, and \`::before\`/\`::after\`.`}
+        {`\`:empty\`, \`:checked\`, \`:placeholder-shown\`, \`:focus-within\`, compound \`:has()\`, multi-hop combinators, and \`::before\`/\`::after\`.`}
       </InlineMarkdown>
 
       <Section>
-        <SectionLabel>:empty + :dir(rtl) / :dir(ltr)</SectionLabel>
+        <SectionLabel>:empty</SectionLabel>
         <Row>
           <EmptyProbe>{empty ? null : <BadgeText>Not empty</BadgeText>}</EmptyProbe>
           <ToggleBtn onPress={() => setEmpty(v => !v)}>
             <ToggleBtnText>{empty ? 'Fill' : 'Empty'}</ToggleBtnText>
           </ToggleBtn>
-        </Row>
-        <Row>
-          <DirBox $rtl={false}>
-            <BadgeText>:dir(ltr)</BadgeText>
-          </DirBox>
-          <DirBox $rtl>
-            <BadgeText>:dir(rtl)</BadgeText>
-          </DirBox>
         </Row>
       </Section>
 

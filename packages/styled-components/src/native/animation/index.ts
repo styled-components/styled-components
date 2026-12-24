@@ -333,15 +333,20 @@ const NATIVE_DRIVER_PROPS = new Set<string>([
   'translateY',
 ]);
 
+function nativeDriverSupportedOnPlatform(): boolean {
+  return getRN().Platform?.OS !== 'windows';
+}
+
 function canUseNativeDriver(prop: string): boolean {
+  if (!nativeDriverSupportedOnPlatform()) return false;
   return NATIVE_DRIVER_PROPS.has(prop);
 }
 
-/** Native-driver eligibility for a full keyframe set: every declared prop across every frame must qualify. */
 function framesAllowNativeDriver(frames: NormalizedFrame[]): boolean {
+  if (!nativeDriverSupportedOnPlatform()) return false;
   for (const p of frames) {
     for (const k in p.decls) {
-      if (!canUseNativeDriver(k)) return false;
+      if (!NATIVE_DRIVER_PROPS.has(k)) return false;
     }
   }
   return true;
@@ -874,11 +879,6 @@ function startTiming(
   const Animated = getAnimated();
   if (!Animated) return;
   state.progress.setValue(0);
-  // Native-driver path doesn't accept JS easing; we hand it a linear
-  // timeline and bake the curve into the interpolate() outputRange.
-  // The cycle-level decision is made by the caller (see autoNativeDriver):
-  // either every transitioning prop in this cycle uses native, or none do.
-  // Mixed-driver cycles paced unevenly on Android (JS rAF vs Choreographer).
   if (debugEnabled) {
     dbg(
       'timing',
@@ -890,16 +890,14 @@ function startTiming(
     );
   }
   const handle = Animated.timing(state.progress, {
-    toValue: 1,
-    duration,
     delay,
-    easing: useNative ? LINEAR_EASING : (t: number) => evaluateEasing(easing, t),
+    duration,
+    easing: LINEAR_EASING,
+    toValue: 1,
     useNativeDriver: useNative,
   });
   scratch.running.add(handle);
   state.active = handle;
-  // Remember the easing and monotonic wall-clock timing so mid-flight
-  // interruptions can derive exact progress on native-driver animations.
   state.activeEasing = easing;
   state.startedAt = nowMs();
   state.durationMs = duration;
@@ -907,25 +905,15 @@ function startTiming(
   state.useNative = useNative;
   handle.start((result?: { finished: boolean }) => {
     scratch.running.delete(handle);
-    // A newer transition may have replaced state.active mid-flight; only
-    // clear it when this completion belongs to the still-current handle.
     const wasActive = state.active === handle;
     if (wasActive) {
       state.active = null;
       state.cachedOverride = undefined;
-      // Settled transition resets the factor: the next change starts a
-      // fresh cycle from a rested state.
       state.reversingFactor = 1;
     }
     if (debugEnabled) dbg('timing-end', prop, `finished=${result?.finished ?? '?'}`);
-    // `transitionend` fires once per completing property after the
-    // timing reaches its endpoint. Interrupted transitions
-    // (`result.finished === false`, or a stale completion arriving
-    // after a newer timing took over the same prop) do not dispatch;
-    // the transition is "cancelled" instead.
     if (onTransitionEnd !== undefined && wasActive && result?.finished === true) {
-      // transitionend reports the transition's duration. Delay is outside it.
-      onTransitionEnd({ propertyName: prop, elapsedTime: duration / 1000 });
+      onTransitionEnd({ elapsedTime: duration / 1000, propertyName: prop });
     }
   });
 }
@@ -2395,17 +2383,12 @@ function applyAnimations(
 
   if (!scratch.anims) scratch.anims = [];
 
+  const isWindows = getRN().Platform?.OS === 'windows';
   let mergedOverrides: Dict<unknown> | null = null;
 
   for (let idx = 0; idx < animations.length; idx++) {
     const desc = animations[idx];
 
-    // Scroll-driven (and timeline-less) animations bypass the timing
-    // engine entirely: progress comes from the scroller's offset, so
-    // duration, delay, fill-mode wall-clock gates, and completion events
-    // don't apply. The interpolations are rebuilt whenever the timeline
-    // binding (extent / axis / range / iterations) changes. Defensive
-    // read: descriptors built outside the parser may omit the field.
     const tlKind = desc.timeline !== undefined ? desc.timeline.kind : 'auto';
     if (tlKind !== 'auto') {
       let animS: AnimScratch;
@@ -2413,14 +2396,14 @@ function applyAnimations(
         animS = scratch.anims[idx];
       } else {
         animS = {
-          name: '',
-          progress: new Animated.Value(0),
-          handle: null,
-          overrides: {},
           drivenProps: new Set(),
           fillMode: desc.fillMode,
           finished: false,
           frames: [],
+          handle: null,
+          name: '',
+          overrides: {},
+          progress: new Animated.Value(0),
         };
         scratch.anims.push(animS);
       }
@@ -2434,16 +2417,12 @@ function applyAnimations(
           ? resolveKeyframes(keyframesDefs, desc.name, env)
           : null;
       const target = frames !== null ? resolveTimelineEntry(desc, scrollTimelines) : null;
-      // Native-driver eligibility decides which offset pair drives the
-      // progress node, so compute it before building (see the
-      // ScrollTimelineEntry dual-pair note).
-      const canNative = frames !== null ? framesAllowNativeDriver(frames) : true;
+      const canNative = !isWindows && (frames !== null ? framesAllowNativeDriver(frames) : true);
       const node =
         target !== null
           ? buildScrollProgressNode(desc, target.entry, target.axis, viewSubject, canNative)
           : null;
       if (target === null || node === null || frames === null) {
-        // Inactive timeline: the animation applies no effect.
         animS.overrides = {};
         animS.drivenProps.clear();
         animS.name = '';
@@ -2452,7 +2431,6 @@ function applyAnimations(
         continue;
       }
       const key = scrollTimelineKey(desc, target.entry, target.axis, viewSubject, canNative);
-      // A theme or viewport change under an unchanged name and binding resolves new frame values.
       if (
         animS.name !== desc.name ||
         animS.timelineKey !== key ||
@@ -2487,7 +2465,6 @@ function applyAnimations(
     }
 
     if (desc.name === 'none' || desc.durationMs <= 0 || shouldReduce) {
-      // Clean up scratch if it existed
       if (idx < scratch.anims.length) {
         const old = scratch.anims[idx];
         if (old.handle) {
@@ -2510,24 +2487,19 @@ function applyAnimations(
       animS = scratch.anims[idx];
     } else {
       animS = {
-        name: '',
-        progress: new Animated.Value(0),
-        handle: null,
-        overrides: {},
         drivenProps: new Set(),
         fillMode: desc.fillMode,
         finished: false,
         frames: [],
+        handle: null,
+        name: '',
+        overrides: {},
+        progress: new Animated.Value(0),
       };
       scratch.anims.push(animS);
     }
 
-    // Detect name change or first appearance
     if (animS.name !== desc.name || animS.timelineKey !== undefined) {
-      // Stop previous animation. A scratch last used by a scroll-driven
-      // animation (`timelineKey` set) restarts here too, so a timeline
-      // change under an unchanged keyframes name rebuilds the overrides
-      // from a timing-driven progress value.
       if (animS.handle) {
         animS.handle.stop();
         scratch.running.delete(animS.handle);
@@ -2540,8 +2512,7 @@ function applyAnimations(
       animS.finished = false;
       animS.prevPlayState = desc.playState;
 
-      // Determine native driver eligibility
-      const canNative = framesAllowNativeDriver(frames);
+      const canNative = !isWindows && framesAllowNativeDriver(frames);
 
       const result = buildKeyframeInterpolations(
         animS.progress,
@@ -2567,7 +2538,7 @@ function applyAnimations(
           frames,
           desc.timingFunction,
           baseValues,
-          framesAllowNativeDriver(frames),
+          !isWindows && framesAllowNativeDriver(frames),
           desc.durationMs,
           desc.composition
         );
@@ -2577,14 +2548,8 @@ function applyAnimations(
         if (result.transformKinds) animS.transformKinds = result.transformKinds;
       }
 
-      // Same animation name: check play-state changes
       if (animS.prevPlayState !== desc.playState) {
         if (desc.playState === 'paused' && animS.handle) {
-          // Derive the current iteration from wall-clock elapsed time
-          // so multi-iteration animations resume from the right cycle.
-          // Alternate directions pair two iterations into one round
-          // trip; we divide by the round-trip duration to keep parity
-          // information implicit in the index.
           if (animS.startedAt !== undefined && desc.durationMs > 0) {
             const elapsedMs = nowMs() - animS.startedAt - (animS.delayMs ?? 0);
             if (elapsedMs > 0) {
@@ -2593,17 +2558,12 @@ function applyAnimations(
               animS.pausedIterIndex = 0;
             }
           }
-          // Stop the composite timing first so native-driven progress
-          // is quiescent. Reading `__getValue()` before stop (or
-          // without a native flush) leaves the JS mirror stale while
-          // the native driver runs; resume then restarts from the
-          // wrong phase (pause must freeze actual progress).
           animS.handle.stop();
           scratch.running.delete(animS.handle);
           animS.handle = null;
           const pv = animS.progress as {
-            stopAnimation?: (cb?: (value: number) => void) => void;
             __getValue?: () => number;
+            stopAnimation?: (cb?: (value: number) => void) => void;
           };
           if (typeof pv.stopAnimation === 'function') {
             pv.stopAnimation((value: number) => {
@@ -2613,24 +2573,16 @@ function applyAnimations(
             try {
               const v = pv.__getValue();
               if (Number.isFinite(v)) animS.pausedAt = Math.min(1, Math.max(0, v));
-            } catch {
-              /* resume restarts fresh if we can't read */
-            }
+            } catch {}
           }
         } else if (desc.playState === 'running' && !animS.handle && !animS.finished) {
-          // Resume from current progress
-          const canNative = framesAllowNativeDriver(frames);
+          const canNative = !isWindows && framesAllowNativeDriver(frames);
           startKeyframeAnimation(scratch, animS, desc, canNative, onAnimationEnd);
         }
         animS.prevPlayState = desc.playState;
       }
     }
 
-    // Merge overrides per fill-mode rules.
-    //  - `none`: no override before start or after end.
-    //  - `forwards`: override after end; nothing during delay.
-    //  - `backwards`: override during delay; cleared after end.
-    //  - `both`: override during delay AND after end.
     if (animS.finished && (desc.fillMode === 'none' || desc.fillMode === 'backwards')) continue;
     const inDelay =
       animS.startedAt !== undefined &&
@@ -2647,7 +2599,6 @@ function applyAnimations(
     }
   }
 
-  // Trim excess scratch entries
   if (scratch.anims.length > animations.length) {
     for (const removed of scratch.anims.splice(animations.length)) {
       if (removed.handle) {

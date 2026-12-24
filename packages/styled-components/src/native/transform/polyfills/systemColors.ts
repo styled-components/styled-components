@@ -1,9 +1,7 @@
-// CSS Color 4 system keywords → RN PlatformColor.
-
 import { getReactNativePlatformOS } from '../dev';
 
 type PlatformColorFn = (...names: string[]) => unknown;
-type PlatformOS = 'ios' | 'android' | 'unknown';
+type PlatformOS = 'android' | 'ios' | 'unknown' | 'windows';
 
 let platformColor: PlatformColorFn | null | undefined;
 
@@ -20,17 +18,17 @@ function getPlatformColor(): PlatformColorFn | null {
 
 function getPlatformOS(): PlatformOS {
   const os = getReactNativePlatformOS();
-  return os === 'ios' || os === 'android' ? os : 'unknown';
+  return os === 'ios' || os === 'android' || os === 'windows' ? os : 'unknown';
 }
 
 const SYSTEM_COLOR_LITERAL: Record<string, string> = {
-  highlighttext: 'light-dark(#000000, #ffffff)',
   accentcolortext: '#ffffff',
+  highlighttext: 'light-dark(#000000, #ffffff)',
 };
 
 const IOS_SYSTEM_COLOR_LITERAL: Record<string, string> = {
-  selecteditemtext: '#ffffff',
   marktext: '#000000',
+  selecteditemtext: '#ffffff',
 };
 
 const ANDROID_SYSTEM_COLOR_LITERAL: Record<string, string> = {
@@ -38,31 +36,19 @@ const ANDROID_SYSTEM_COLOR_LITERAL: Record<string, string> = {
 };
 
 const SYSTEM_COLOR_PLATFORM: Record<string, readonly string[]> = {
-  // Page background.
-  canvas: ['systemBackground', '?attr/colorBackground'],
-  // Default foreground text on the page background.
-  canvastext: ['label', '?attr/colorForeground'],
-  // Form field background.
-  field: ['secondarySystemBackground', '?attr/colorBackgroundFloating', '?attr/colorBackground'],
-  // Form field foreground.
-  fieldtext: ['label', '?attr/colorForeground'],
-  // Disabled / unfocused text.
-  graytext: ['secondaryLabel', '?attr/textColorSecondary', '?attr/colorForeground'],
-  // Transient highlight / hover fill (menus, table rows, etc.).
-  highlight: ['quaternarySystemFill', '?attr/colorControlHighlight'],
-  // Unvisited hyperlink foreground.
-  linktext: ['link', '?attr/textColorLink'],
-  // Visited hyperlink foreground.
-  visitedtext: ['systemPurple', '@android:color/holo_purple'],
-  // Active (currently being clicked) link foreground.
+  accentcolor: ['systemBlue', '?attr/colorAccent', '?attr/colorControlActivated'],
   activetext: ['systemRed', '?attr/colorAccent', '@android:color/holo_red_dark'],
-  // Default button background surface.
-  buttonface: ['systemFill', '?attr/colorButtonNormal'],
-  // Default button label foreground.
-  buttontext: ['label', '?attr/colorForeground'],
-  // Button border.
   buttonborder: ['separator', '?attr/colorControlNormal'],
-  // Selected-item background (lists, tree views, etc.).
+  buttonface: ['systemFill', '?attr/colorButtonNormal'],
+  buttontext: ['label', '?attr/colorForeground'],
+  canvas: ['systemBackground', '?attr/colorBackground'],
+  canvastext: ['label', '?attr/colorForeground'],
+  field: ['secondarySystemBackground', '?attr/colorBackgroundFloating', '?attr/colorBackground'],
+  fieldtext: ['label', '?attr/colorForeground'],
+  graytext: ['secondaryLabel', '?attr/textColorSecondary', '?attr/colorForeground'],
+  highlight: ['quaternarySystemFill', '?attr/colorControlHighlight'],
+  linktext: ['link', '?attr/textColorLink'],
+  mark: ['systemYellow', '@android:color/holo_orange_light'],
   selecteditem: [
     'AccentColor',
     'systemBlue',
@@ -70,10 +56,7 @@ const SYSTEM_COLOR_PLATFORM: Record<string, readonly string[]> = {
     '?attr/colorControlActivated',
     '?attr/colorAccent',
   ],
-  // Highlighted text background (`<mark>`, search hits).
-  mark: ['systemYellow', '@android:color/holo_orange_light'],
-  // Accent surface: drives controls, toggles, focus rings.
-  accentcolor: ['systemBlue', '?attr/colorAccent', '?attr/colorControlActivated'],
+  visitedtext: ['systemPurple', '@android:color/holo_purple'],
 };
 
 const IOS_SYSTEM_COLOR_PLATFORM: Record<string, readonly string[]> = {
@@ -83,6 +66,28 @@ const IOS_SYSTEM_COLOR_PLATFORM: Record<string, readonly string[]> = {
 const ANDROID_SYSTEM_COLOR_PLATFORM: Record<string, readonly string[]> = {
   marktext: ['@android:color/black'],
   selecteditemtext: ['?attr/colorForeground', '@android:color/black'],
+};
+
+const WINDOWS_SYSTEM_COLOR_PLATFORM: Record<string, readonly string[]> = {
+  accentcolor: ['Accent'],
+  accentcolortext: ['TextContrastWithHigh', 'HighlightText'],
+  activetext: ['AccentDark1', 'Hotlight'],
+  buttonborder: ['NonTextMedium', 'Foreground'],
+  buttonface: ['Background', 'ButtonFace'],
+  buttontext: ['Foreground', 'ButtonText'],
+  canvas: ['Background', 'Window'],
+  canvastext: ['Foreground', 'WindowText'],
+  field: ['Background', 'PageBackground'],
+  fieldtext: ['Foreground', 'WindowText'],
+  graytext: ['GrayText', 'TextMedium'],
+  highlight: ['Highlight', 'Accent'],
+  highlighttext: ['HighlightText', 'TextContrastWithHigh'],
+  linktext: ['Hotlight', 'Accent'],
+  mark: ['AccentLight2', 'Highlight'],
+  marktext: ['TextHigh', 'Foreground'],
+  selecteditem: ['Highlight', 'Accent'],
+  selecteditemtext: ['HighlightText', 'TextContrastWithHigh'],
+  visitedtext: ['AccentDark2', 'Hotlight'],
 };
 
 const DEPRECATED_SYSTEM_COLOR_ALIAS: Record<string, string> = {
@@ -111,31 +116,41 @@ const DEPRECATED_SYSTEM_COLOR_ALIAS: Record<string, string> = {
   windowtext: 'canvastext',
 };
 
-const hasOwn = Object.prototype.hasOwnProperty;
+const SYSTEM_COLOR_KEYS = new Set<string>([
+  ...Object.keys(SYSTEM_COLOR_PLATFORM),
+  ...Object.keys(DEPRECATED_SYSTEM_COLOR_ALIAS),
+  ...Object.keys(SYSTEM_COLOR_LITERAL),
+  ...Object.keys(IOS_SYSTEM_COLOR_LITERAL),
+  ...Object.keys(ANDROID_SYSTEM_COLOR_LITERAL),
+  ...Object.keys(IOS_SYSTEM_COLOR_PLATFORM),
+  ...Object.keys(ANDROID_SYSTEM_COLOR_PLATFORM),
+  ...Object.keys(WINDOWS_SYSTEM_COLOR_PLATFORM),
+]);
 
 function isSystemColorKey(key: string): boolean {
-  return (
-    hasOwn.call(SYSTEM_COLOR_PLATFORM, key) ||
-    hasOwn.call(DEPRECATED_SYSTEM_COLOR_ALIAS, key) ||
-    hasOwn.call(SYSTEM_COLOR_LITERAL, key) ||
-    hasOwn.call(IOS_SYSTEM_COLOR_LITERAL, key) ||
-    hasOwn.call(ANDROID_SYSTEM_COLOR_LITERAL, key) ||
-    hasOwn.call(IOS_SYSTEM_COLOR_PLATFORM, key) ||
-    hasOwn.call(ANDROID_SYSTEM_COLOR_PLATFORM, key)
-  );
+  return SYSTEM_COLOR_KEYS.has(key);
 }
 
-/** True for CSS system color identifiers and deprecated Appendix A aliases (ASCII case-insensitive). */
+/** True for CSS system color identifiers and deprecated aliases (ASCII case-insensitive). */
 export function isCssSystemColorKeyword(ident: string): boolean {
   return isSystemColorKey(ident.toLowerCase());
 }
 
+/** Resolves a CSS system color keyword to the host platform's `PlatformColor` or literal fallback. */
 export function getSystemColorPlatformColor(keyword: string): unknown | null {
   const key = keyword.toLowerCase();
   if (!isSystemColorKey(key)) return null;
   const alias = DEPRECATED_SYSTEM_COLOR_ALIAS[key];
   const canonical = alias ?? key;
   const os = getPlatformOS();
+  if (os === 'windows') {
+    const winNames = WINDOWS_SYSTEM_COLOR_PLATFORM[canonical];
+    if (winNames !== undefined) {
+      const PlatformColor = getPlatformColor();
+      return PlatformColor === null ? null : PlatformColor(...winNames);
+    }
+    return SYSTEM_COLOR_LITERAL[canonical] ?? null;
+  }
   const literal =
     (os === 'ios'
       ? IOS_SYSTEM_COLOR_LITERAL[canonical]

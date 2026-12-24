@@ -124,6 +124,61 @@ describe('Animated adapter;transitions', () => {
     expect(config.easing(0.5)).toBe(0.5);
   });
 
+  // CSS Transitions 1, 2.3: "The transition-timing-function property
+  // describes how the intermediate values used during a transition will be
+  // calculated." When the timing curve is already sampled into the
+  // interpolation outputRange, the progress timeline must stay linear so
+  // Windows transitions apply E(t) once, not E(E(t)).
+  it('uses the JS driver on Windows without double-easing transitions or mid-flight reversals', () => {
+    const rn = require('react-native');
+    const prevOS = rn.Platform.OS;
+    rn.Platform.OS = 'windows';
+    const interpSpy = jest.spyOn(Animated.Value.prototype, 'interpolate');
+    try {
+      const Box = styled.View<{ $opacity: number }>`
+        opacity: ${p => p.$opacity};
+        transition: opacity 200ms ease-in;
+      `;
+      let renderer!: TestRenderer.ReactTestRenderer;
+      act(() => {
+        renderer = track(TestRenderer.create(<Box $opacity={0} />));
+      });
+      interpSpy.mockClear();
+      act(() => {
+        renderer.update(<Box $opacity={1} />);
+      });
+      expect(timingSpy).toHaveBeenCalledTimes(1);
+      const cfg = timingSpy.mock.calls[0][1];
+      expect(cfg.useNativeDriver).toBe(false);
+      // Progress timeline must stay linear (0.5 -> 0.5) because outputRange
+      // already samples ease-in (cubic-bezier(0.42, 0, 1, 1) at 0.5 ~= 0.315).
+      expect(cfg.easing(0.5)).toBe(0.5);
+      const interpCfg = interpSpy.mock.calls[0][0] as {
+        inputRange: number[];
+        outputRange: number[];
+      };
+      const midIdx = interpCfg.inputRange.indexOf(0.5);
+      expect(midIdx).toBeGreaterThan(0);
+      expect(interpCfg.outputRange[midIdx]).toBeCloseTo(0.315, 2);
+
+      // Interrupt at linear progress = 0.5: captured start value must be
+      // E(0.5) ~= 0.315, not E(E(0.5)) ~= 0.12.
+      const progressVal = interpSpy.mock.instances[0] as { setValue: (n: number) => void };
+      act(() => {
+        progressVal.setValue(0.5);
+      });
+      interpSpy.mockClear();
+      act(() => {
+        renderer.update(<Box $opacity={0} />);
+      });
+      const reversalCfg = interpSpy.mock.calls[0][0] as { outputRange: number[] };
+      expect(reversalCfg.outputRange[0]).toBeCloseTo(0.315, 2);
+    } finally {
+      interpSpy.mockRestore();
+      rn.Platform.OS = prevOS;
+    }
+  });
+
   it('falls back to JS for ALL props when any starting prop is ineligible', () => {
     // opacity (eligible) + width (layout, not eligible) start in the
     // same cycle. RN's AnimatedStyle.__makeNative recursively makes
@@ -902,6 +957,51 @@ describe('Animated adapter;@keyframes', () => {
     const config = timingSpy.mock.calls[0][1];
     expect(config.duration).toBe(500);
     expect(config.toValue).toBe(1);
+  });
+
+  it('uses useNativeDriver: false for @keyframes animations on Windows (including empty keyframes)', () => {
+    timingSpy.mockImplementation(
+      () =>
+        ({
+          reset: jest.fn(),
+          start: jest.fn(),
+          stop: jest.fn(),
+        }) as any
+    );
+    const rn = require('react-native');
+    const prevOS = rn.Platform.OS;
+    rn.Platform.OS = 'windows';
+    try {
+      const Box = styled.View`
+        animation:
+          fade 400ms ease-in-out,
+          noopAnim 400ms linear;
+        @keyframes fade {
+          from {
+            opacity: 0;
+            transform: translateX(0px);
+          }
+          to {
+            opacity: 1;
+            transform: translateX(24px);
+          }
+        }
+        @keyframes noopAnim {
+          from {
+          }
+          to {
+          }
+        }
+      `;
+      act(() => {
+        track(TestRenderer.create(<Box />));
+      });
+      expect(timingSpy).toHaveBeenCalledTimes(2);
+      expect(timingSpy.mock.calls[0][1].useNativeDriver).toBe(false);
+      expect(timingSpy.mock.calls[1][1].useNativeDriver).toBe(false);
+    } finally {
+      rn.Platform.OS = prevOS;
+    }
   });
 
   it('uses Animated.loop for infinite iteration', () => {
