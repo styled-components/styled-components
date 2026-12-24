@@ -7,6 +7,7 @@ import {
   getAnimationAdapter,
   NOOP_ADAPTER,
   type AnimatedStyleInput,
+  type AnimatedStyleOutput,
 } from '../native/animation/types';
 import {
   ContainerContextValue,
@@ -35,6 +36,7 @@ import {
   useAnchorNamePublisher,
 } from '../native/anchorRegistry';
 import {
+  ensureFeatureLoaded,
   getElementPolyfillPack,
   getGridPack,
   runElementPolyfill,
@@ -427,6 +429,7 @@ const TEXT_ONLY_KEYS: ReadonlyArray<string> = [
 ];
 
 interface ScannedNativeStyle {
+  usesAnimations?: boolean;
   usesFixedPosition?: boolean;
   usesFocusWithin?: boolean;
   usesKeyboardInsets?: boolean;
@@ -1235,6 +1238,32 @@ function useStaticImpl<Props extends StyledComponentImplProps>(
  * children, then none. A target that clones its single child gets no layers and
  * no slot: its child stays the one element it expects.
  */
+function hasPaintPolyfillTrigger(style: unknown): boolean {
+  if (style === null || style === undefined || typeof style === 'function') {
+    return false;
+  }
+  if (Array.isArray(style)) {
+    for (let i = 0; i < style.length; i++) {
+      if (hasPaintPolyfillTrigger(style[i])) return true;
+    }
+    return false;
+  }
+  if (typeof style !== 'object') return false;
+  const s = style as Record<string, unknown>;
+  if (s.backgroundBlendMode !== undefined) return true;
+  const bg =
+    typeof s.experimental_backgroundImage === 'string'
+      ? s.experimental_backgroundImage
+      : typeof s.backgroundImage === 'string'
+        ? s.backgroundImage
+        : null;
+  if (bg !== null) {
+    const lower = bg.toLowerCase();
+    if (lower.includes('url(') || lower.includes('image-set(')) return true;
+  }
+  return false;
+}
+
 function applyPolyfillsWithLayerSlot(
   cache: ParentPublishCache,
   compiled: NativeStyles,
@@ -1242,6 +1271,9 @@ function applyPolyfillsWithLayerSlot(
   host: string | undefined
 ): Dict<unknown> {
   if (host !== undefined && SINGLE_CHILD_CLONING_TARGETS.has(host)) {
+    if (!hasPaintPolyfillTrigger(elementProps.style)) {
+      return elementProps;
+    }
     const pack = getElementPolyfillPack();
     if (pack === undefined || !pack.hasBackgroundBlendMode(elementProps.style)) {
       return elementProps;
@@ -1256,6 +1288,9 @@ function applyPolyfillsWithLayerSlot(
     return pack.withoutBackgroundBlendMode(elementProps);
   }
   const layerSlot = cache.blendLayerSlot || compiled.blendLayerSlot === true;
+  if (!layerSlot && !hasPaintPolyfillTrigger(elementProps.style)) {
+    return elementProps;
+  }
   const out = runElementPolyfill(elementProps, layerSlot);
   cache.blendLayerSlot = layerSlot || out !== elementProps;
   return out;
@@ -1645,7 +1680,6 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
     });
   }
 
-  const animationAdapter = getAnimationAdapter() ?? NOOP_ADAPTER;
   const userProps = props as Props & {
     onAnimationEnd?: AnimatedStyleInput['onAnimationEnd'];
     onTransitionEnd?: AnimatedStyleInput['onTransitionEnd'];
@@ -1657,17 +1691,40 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
   const isViewSubject = animationsUseViewTimeline(compiled.animations);
   const [viewSubjectLayout, withViewSubjectLayout] = useViewTimelineSubject(isViewSubject);
   const sticky = useStickyPosition(compiled.sticky === true, compiled.stickyTop);
-  const animInput: AnimatedStyleInput = {
-    compiled,
-    resolved: composedStyle,
-    target: elementToBeCreated,
-    env: resolveEnv,
-  };
-  if (isViewSubject) animInput.viewSubject = viewSubjectLayout;
-  if (userProps.onAnimationEnd !== undefined) animInput.onAnimationEnd = userProps.onAnimationEnd;
-  if (userProps.onTransitionEnd !== undefined)
-    animInput.onTransitionEnd = userProps.onTransitionEnd;
-  const animOut = animationAdapter.useAnimatedStyle(animInput);
+  let animOut: AnimatedStyleOutput;
+  if (scanned.usesAnimations === true) {
+    if (getAnimationAdapter() === undefined) ensureFeatureLoaded('animations');
+    const animationAdapter = getAnimationAdapter() ?? NOOP_ADAPTER;
+    const animInput: AnimatedStyleInput = {
+      compiled,
+      resolved: composedStyle,
+      target: elementToBeCreated,
+      env: resolveEnv,
+    };
+    if (isViewSubject) animInput.viewSubject = viewSubjectLayout;
+    if (userProps.onAnimationEnd !== undefined) animInput.onAnimationEnd = userProps.onAnimationEnd;
+    if (userProps.onTransitionEnd !== undefined)
+      animInput.onTransitionEnd = userProps.onTransitionEnd;
+    // biome-ignore lint/correctness/useHookAtTopLevel: scanned.usesAnimations is fixed at component construction from static rule text
+    animOut = animationAdapter.useAnimatedStyle(animInput);
+  } else {
+    if (
+      __DEV__ &&
+      (compiled.animations !== undefined ||
+        compiled.transitions !== undefined ||
+        compiled.startingStyle !== undefined)
+    ) {
+      warnOnce(
+        'native-dynamic-animation-declaration',
+        'an `animation`, `transition`, or `@starting-style` declaration was produced dynamically on a component whose static template did not declare one. Declare the animation or transition property statically in the styled template so React hook order stays stable across renders.',
+        forwardedComponent.displayName ?? 'StyledNativeComponent'
+      );
+    }
+    animOut = {
+      elementType: elementToBeCreated,
+      style: composedStyle,
+    };
+  }
 
   // Sticky elements append the crossover fade-out and need an
   // Animated-capable host to consume the UI-thread opacity node. The

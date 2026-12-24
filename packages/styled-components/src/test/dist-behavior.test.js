@@ -1125,4 +1125,100 @@ describe('native core and feature packs cross-bundle registration (minified)', (
       expect(typeof shorthandsSlot?.registry?.cornerShape).toBe('function');
     });
   });
+
+  it('lazy-loads each feature pack from styled-components.native.js only when first used', () => {
+    jest.isolateModules(() => {
+      const React = require('react');
+      const TestRenderer = require('react-test-renderer');
+      jest.doMock('react-native', createMockRN, { virtual: true });
+
+      const nativeMod = require(path.join(bridgeDir, 'styled-components.native.js'));
+      const styled = nativeMod.default;
+      expect(typeof styled).toBe('function');
+
+      const adapterSym = Symbol.for('styled-components.native.adapter');
+      const featuresSym = Symbol.for('styled-components.native.features');
+      const shorthandsSym = Symbol.for('styled-components.native.shorthands');
+
+      const pending = () => Object.keys(globalThis[featuresSym]?.loaders ?? {}).sort();
+
+      // Immediately after importing the root native entry, all 6 feature packs are deferred.
+      expect(pending()).toEqual(['anchor', 'animations', 'color-math', 'grid', 'paint', 'scroll']);
+      expect(globalThis[adapterSym]?.activeAdapter).toBeUndefined();
+      expect(globalThis[featuresSym]?.colorMathPack).toBeUndefined();
+      expect(globalThis[featuresSym]?.gridPack).toBeUndefined();
+      expect(globalThis[featuresSym]?.anchorPack).toBeUndefined();
+      expect(globalThis[featuresSym]?.elementPolyfillFn).toBeUndefined();
+      expect(globalThis[shorthandsSym]?.registry?.animation).toBeUndefined();
+
+      let renderer;
+      const render = el => {
+        React.act(() => {
+          if (renderer) renderer.update(el);
+          else renderer = TestRenderer.create(el);
+        });
+      };
+
+      // Plain component with standard RN styles triggers ZERO feature packs.
+      const PlainBox = styled.View`
+        background-color: rgba(10, 20, 30, 0.5);
+        display: flex;
+        padding: 8px;
+      `;
+      render(React.createElement(PlainBox));
+      expect(pending()).toEqual(['anchor', 'animations', 'color-math', 'grid', 'paint', 'scroll']);
+
+      // Modern color math loads only `color-math`.
+      const OklchBox = styled.View`
+        background-color: oklch(0.6 0.15 240);
+      `;
+      render(React.createElement(OklchBox));
+      expect(pending()).toEqual(['anchor', 'animations', 'grid', 'paint', 'scroll']);
+      expect(globalThis[featuresSym]?.colorMathPack).toBeDefined();
+
+      // Grid layout loads only `grid`.
+      const GridBox = styled.View`
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+      `;
+      render(React.createElement(GridBox));
+      expect(pending()).toEqual(['anchor', 'animations', 'paint', 'scroll']);
+      expect(globalThis[featuresSym]?.gridPack).toBeDefined();
+
+      // Scroll snap loads only `scroll`.
+      const ScrollBox = styled.View`
+        scroll-snap-type: x mandatory;
+      `;
+      render(React.createElement(ScrollBox));
+      expect(pending()).toEqual(['anchor', 'animations', 'paint']);
+      expect(typeof globalThis[shorthandsSym]?.registry?.scrollSnapType).toBe('function');
+
+      // Visibility loads only `paint`.
+      const PaintBox = styled.View`
+        visibility: hidden;
+      `;
+      render(React.createElement(PaintBox));
+      expect(pending()).toEqual(['anchor', 'animations']);
+      expect(globalThis[featuresSym]?.elementPolyfillFn).toBeDefined();
+
+      // Anchor positioning loads only `anchor`.
+      const AnchorBox = styled.View`
+        position-area: top center;
+      `;
+      render(React.createElement(AnchorBox));
+      expect(pending()).toEqual(['animations']);
+      expect(globalThis[featuresSym]?.anchorPack).toBeDefined();
+
+      // Transitions/animations load `animations`.
+      const AnimatedBox = styled.View`
+        opacity: 1;
+        transition: opacity 200ms ease;
+      `;
+      render(React.createElement(AnimatedBox));
+      expect(pending()).toEqual([]);
+      expect(globalThis[adapterSym]?.activeAdapter?.id).toBe('animated');
+
+      React.act(() => renderer.unmount());
+    });
+  });
 });

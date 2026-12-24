@@ -332,11 +332,16 @@ describe('native build isolation', () => {
   });
 
   it('exports createTheme via the native-only path (no DOM/GlobalStyle import)', () => {
-    // The native entry imports from `createTheme.native.ts`, which
-    // emits sentinel leaves resolved by the runtime resolver layer ;
-    // no `document.*` calls, no `createGlobalStyle` transitively.
-    expect(nativeCJS).toContain('createTheme');
-    expect(nativeESM).toContain('createTheme');
+    // The native entry delegates to `./core.native.js`, which imports from
+    // `createTheme.native.ts` and emits sentinel leaves resolved by the
+    // runtime resolver layer; no `document.*` calls, no `createGlobalStyle`
+    // transitively.
+    const coreCJS = readNative('core.native.js');
+    const coreESM = readNative('core.native.esm.js');
+    expect(coreCJS).toContain('createTheme');
+    expect(coreESM).toContain('createTheme');
+    expect(nativeCJS).toContain('./core.native.js');
+    expect(nativeESM).toContain('./core.native.esm.js');
   });
 
   it('eliminates IS_RSC createContext check', () => {
@@ -367,10 +372,10 @@ describe('rn-web bridge build', () => {
     bridgeESM = readNative('styled-components.web.esm.js');
   });
 
-  it('exists and is meaningfully smaller than the Hermes native bundle', () => {
-    const hermesCJS = readNative('styled-components.native.js');
+  it('exists and is meaningfully smaller than the Hermes native core bundle', () => {
+    const hermesCoreCJS = readNative('core.native.js');
     expect(bridgeCJS.length).toBeGreaterThan(0);
-    expect(bridgeCJS.length).toBeLessThan(hermesCJS.length);
+    expect(bridgeCJS.length).toBeLessThan(hermesCoreCJS.length);
   });
 
   it('eliminates the native CSS engine (compileNative, native polyfills, color math)', () => {
@@ -468,9 +473,11 @@ describe('Hermes native build keeps the Animated-bridge adapter', () => {
     nativeESM = readNative('styled-components.native.esm.js');
   });
 
-  it('contains createAnimatedComponent', () => {
-    expect(nativeCJS).toContain('createAnimatedComponent');
-    expect(nativeESM).toContain('createAnimatedComponent');
+  it('lazy-loads animations instead of inlining createAnimatedComponent into the root entry', () => {
+    expect(nativeCJS).not.toContain('createAnimatedComponent');
+    expect(nativeESM).not.toContain('createAnimatedComponent');
+    expect(nativeCJS).toContain('./features/animations.native.js');
+    expect(nativeESM).toContain('./features/animations.native.js');
   });
 
   it('keeps the animation and reanimated adapters in their standalone bundles', () => {
@@ -512,9 +519,10 @@ describe('native subpath platform-extension entries', () => {
     expect(nativePkg.module).toBe('./dist/styled-components.web.esm.js');
   });
 
-  it('the .native.js entry is the Hermes engine, not the bridge', () => {
+  it('the .native.js entry is the Hermes engine dispatcher, not the bridge', () => {
     const nativeJS = readNative('styled-components.native.js');
-    expect(nativeJS).toContain('createAnimatedComponent');
+    expect(nativeJS).toContain('./core.native.js');
+    expect(nativeJS).toContain('./features/animations.native.js');
     expect(nativeJS).not.toContain('$$css');
   });
 
@@ -915,8 +923,8 @@ describe('built bundles reach only declared packages', () => {
     'native/features/scroll.web.esm.js': [],
     'native/features/scroll.web.js': [],
     'native/styled-components.js': [],
-    'native/styled-components.native.esm.js': ['react', 'react-native'],
-    'native/styled-components.native.js': ['react', 'react-native'],
+    'native/styled-components.native.esm.js': [],
+    'native/styled-components.native.js': [],
     'native/styled-components.native.reanimated.cjs.js': ['react', 'react-native-reanimated'],
     'native/styled-components.native.reanimated.esm.js': ['react', 'react-native-reanimated'],
     'native/styled-components.web.esm.js': ['react', 'react-native', 'react-native-web'],

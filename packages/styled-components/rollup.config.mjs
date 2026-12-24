@@ -320,26 +320,64 @@ const nativeBasePlugins = [
 // rn-web bridge onto iOS/Android. Platform extensions resolve at the file layer
 // per platform, so Metro picks the Hermes engine natively and the bridge on web
 // with no map. `native/package.json` `main` points at the extensionless base.
+const NATIVE_FEATURE_REQUIRE_REWRITES = {
+  "'./features/anchor'": "'./features/anchor.native.js'",
+  "'./features/animations'": "'./features/animations.native.js'",
+  "'./features/color-math'": "'./features/color-math.native.js'",
+  "'./features/grid'": "'./features/grid.native.js'",
+  "'./features/paint'": "'./features/paint.native.js'",
+  "'./features/scroll'": "'./features/scroll.native.js'",
+};
+
+const NATIVE_EXTERNAL_RELATIVE_IDS = new Set([
+  './core',
+  './features/anchor',
+  './features/animations',
+  './features/color-math',
+  './features/grid',
+  './features/paint',
+  './features/scroll',
+]);
+
 const nativeConfig = {
   ...configBase,
   input: './src/native/index.ts',
+  external: id =>
+    NATIVE_EXTERNAL_RELATIVE_IDS.has(id) ||
+    (!id.startsWith('\0') && !id.startsWith('.') && !id.startsWith('/')),
   output: [
     getCJS({
       file: 'native/dist/styled-components.native.js',
+      interop: 'esModule',
+      paths: id => (id === './core' || id.endsWith('/src/native/core') ? './core.native.js' : id),
     }),
     getESM({
       file: 'native/dist/styled-components.native.esm.js',
+      paths: id =>
+        id === './core' || id.endsWith('/src/native/core') ? './core.native.esm.js' : id,
     }),
   ],
   // Declarations for all native entries are emitted once into `dist/native/` by
   // `defaultTypescriptPlugin`; `nativeTypescriptPlugin` skips declaration emit.
   plugins: [
-    ...nativeBasePlugins,
+    nativeTypescriptPlugin,
+    sourceMaps(),
+    json(),
+    nodeResolve(),
     replace({
+      delimiters: ['', ''],
+      ...NATIVE_FEATURE_REQUIRE_REWRITES,
+    }),
+    replace({
+      __VERSION__: JSON.stringify(pkg.version),
       __SERVER__: JSON.stringify(false),
       __NATIVE__: JSON.stringify(true),
       __NATIVE_WEB__: JSON.stringify(false),
       __DEV__: DEFERRED_DEV,
+    }),
+    replace({
+      delimiters: ['', ''],
+      "typeof React.createContext === 'undefined'": JSON.stringify(false),
     }),
     minifierPlugin,
   ],
@@ -392,7 +430,7 @@ const nativeCoreConfig = {
 
 const nativeFeatureExports = {
   anchor: { noop: ['registerAnchor'] },
-  animations: { noop: ['registerAnimations'] },
+  animations: { noop: ['registerAnimations', 'setAnimationDebug'] },
   'color-math': { noop: ['registerColorMath'] },
   grid: { noop: ['registerGrid'] },
   index: {

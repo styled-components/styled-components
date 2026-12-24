@@ -50,6 +50,7 @@ export default function makeNativeStyleClass<Props extends object>(styleSheet: S
     staticEligible = false;
     staticCompiled: NativeStyles | null = null;
     usesAnchorFunctions = false;
+    usesAnimations = false;
     usesFixedPosition = false;
     usesFocusWithin = false;
     usesKeyboardInsets = false;
@@ -63,6 +64,7 @@ export default function makeNativeStyleClass<Props extends object>(styleSheet: S
       const scan: RuleScan = {
         allStatic: true,
         anchor: false,
+        animations: false,
         fixed: false,
         fn: false,
         focusWithin: false,
@@ -75,15 +77,10 @@ export default function makeNativeStyleClass<Props extends object>(styleSheet: S
       scanRules(rules, scan);
       this.staticCSS = scan.allStatic ? scan.plain : null;
       const hasFn = scan.fn;
-      // Gates the anchor-registry subscription in the dynamic render
-      // path; lifetime-constant so the hook branch is stable. Function
-      // interpolations are opaque at construction time and may return an
-      // anchor() value, so they conservatively enable the subscription;
-      // otherwise such a component would never re-resolve when an anchor
-      // rect moves.
       if (scan.anchor || hasFn) {
         this.usesAnchorFunctions = true;
       }
+      this.usesAnimations = scan.animations;
       // Gates the SafeAreaProvider subscription for env(safe-area-inset-*).
       // Same lifetime-constant rule as usesAnchorFunctions: opaque function
       // interpolations may emit env(), so they opt in conservatively.
@@ -324,6 +321,8 @@ interface RuleScan {
   allStatic: boolean;
   /** Whether any string rule holds an `anchor()` or `anchor-size()` call. */
   anchor: boolean;
+  /** Whether any rule declares CSS animations, transitions, `@keyframes`, or `@starting-style`. */
+  animations: boolean;
   /** Whether any string or object rule declares `position: fixed`. */
   fixed: boolean;
   /** Whether any function interpolation is present. */
@@ -346,6 +345,15 @@ function scanObjectRule(obj: Record<string, unknown>, out: RuleScan): void {
   for (const k in obj) {
     const v = obj[k];
     if (!out.anchor && k === 'positionArea') out.anchor = true;
+    if (
+      !out.animations &&
+      (k === 'animation' ||
+        k === 'transition' ||
+        k.startsWith('animation') ||
+        k.startsWith('transition'))
+    ) {
+      out.animations = true;
+    }
     if (!out.fixed && k === 'position' && v === 'fixed') out.fixed = true;
     if (!out.focusWithin && FOCUS_WITHIN_RE.test(k)) out.focusWithin = true;
     if (!out.snapped && SNAPPED_RE.test(k)) out.snapped = true;
@@ -369,6 +377,7 @@ function scanRules(rules: ReadonlyArray<unknown>, out: RuleScan): void {
     if (typeof r === 'string') {
       if (out.allStatic) out.plain += r;
       if (!out.anchor && ANCHOR_FN_RE.test(r)) out.anchor = true;
+      if (!out.animations && ANIMATION_PROP_RE.test(r)) out.animations = true;
       if (!out.fixed && FIXED_RE.test(r)) out.fixed = true;
       if (!out.focusWithin && FOCUS_WITHIN_RE.test(r)) out.focusWithin = true;
       if (!out.keyboardInsets && KEYBOARD_INSET_RE.test(r)) out.keyboardInsets = true;
@@ -399,6 +408,8 @@ function scanRules(rules: ReadonlyArray<unknown>, out: RuleScan): void {
 // polyfill so NativeStyle, which the web path also loads, pulls in no
 // polyfill module for a one-line regex.
 const ANCHOR_FN_RE = /\b(?:anchor(?:-size)?\(|position-area\s*:)/;
+const ANIMATION_PROP_RE =
+  /\b(?:animation|transition)(?:-[a-z]+)?\s*:|@keyframes\b|@starting-style\b/i;
 const FIXED_RE = /position\s*:\s*fixed\b/;
 const FOCUS_WITHIN_RE = /:focus-within\b/;
 const KEYBOARD_INSET_RE = /keyboard-inset-/;

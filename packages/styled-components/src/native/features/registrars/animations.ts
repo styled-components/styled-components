@@ -1,4 +1,5 @@
-import { animatedAdapter } from '../../animation';
+import { animatedAdapter, setAnimationDebug } from '../../animation';
+export { setAnimationDebug };
 import {
   animationCompositionLonghand,
   animationDelayLonghand,

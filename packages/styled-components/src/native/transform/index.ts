@@ -14,7 +14,7 @@ import {
   normalizeBackgroundPositionValue,
   substituteBackgroundSizeKeywordsForNative,
 } from './passthrough';
-import { getColorMathPack } from '../features/registry';
+import { ensureFeatureLoaded, getColorMathPack } from '../features/registry';
 import {
   clampNumericResult,
   mathRangeOf,
@@ -254,6 +254,13 @@ function transformValue(prop: string, rawValue: string): Dict<unknown> {
   // color polyfill checks below. Tokenize once; reuse across paths.
   let tokens: Token[] | null = null;
 
+  if (camel === 'display') {
+    const lowerDisplay = rawValue.trim().toLowerCase();
+    if (lowerDisplay === 'grid' || lowerDisplay === 'inline-grid') {
+      ensureFeatureLoaded('grid');
+    }
+  }
+
   const shorthand = getShorthand(camel);
   if (shorthand !== undefined) {
     tokens = tokenize(rawValue);
@@ -485,19 +492,34 @@ function mightBeModernColor(v: string): boolean {
       haystack.startsWith('contrast-color(')
     );
   if (c0 === 0x72 /* r */) {
-    const colorMath = getColorMathPack();
-    if (colorMath === undefined) return false;
-    if (haystack.startsWith('rgb(')) return colorMath.hasRelativeFromPrefix(v, 3);
-    if (haystack.startsWith('rgba(')) return colorMath.hasRelativeFromPrefix(v, 4);
+    if (haystack.startsWith('rgb(')) return hasRelativeFromPrefixLocal(v, 3);
+    if (haystack.startsWith('rgba(')) return hasRelativeFromPrefixLocal(v, 4);
     return false;
   }
   if (c0 === 0x68 /* h */) {
-    const colorMath = getColorMathPack();
-    if (colorMath === undefined) return false;
     if (haystack.startsWith('hsl(') || haystack.startsWith('hwb('))
-      return colorMath.hasRelativeFromPrefix(v, 3);
-    if (haystack.startsWith('hsla(')) return colorMath.hasRelativeFromPrefix(v, 4);
+      return hasRelativeFromPrefixLocal(v, 3);
+    if (haystack.startsWith('hsla(')) return hasRelativeFromPrefixLocal(v, 4);
     return false;
   }
   return false;
+}
+
+function hasRelativeFromPrefixLocal(value: string, openParenIdx: number): boolean {
+  let i = openParenIdx + 1;
+  const n = value.length;
+  while (i < n) {
+    const c = value.charCodeAt(i);
+    if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d || c === 0x0c) i++;
+    else break;
+  }
+  if (i + 4 >= n) return false;
+  const f = value.charCodeAt(i);
+  const r = value.charCodeAt(i + 1);
+  const o = value.charCodeAt(i + 2);
+  const m = value.charCodeAt(i + 3);
+  if ((f !== 0x66 && f !== 0x46) || (r !== 0x72 && r !== 0x52)) return false;
+  if ((o !== 0x6f && o !== 0x4f) || (m !== 0x6d && m !== 0x4d)) return false;
+  const after = value.charCodeAt(i + 4);
+  return after === 0x20 || after === 0x09 || after === 0x0a || after === 0x0d || after === 0x0c;
 }

@@ -254,9 +254,9 @@ export function buildResolver(value: unknown, prop?: string): Resolver | null {
     if (lower.startsWith('round(') || lower.startsWith('rem(')) return resolveMathFn(value, prop);
     if (lower.startsWith('random-item(')) return randomItemResolver(value, prop);
     if (lower.startsWith('random(')) return randomResolver(value, prop);
-    if (lower.startsWith('rgb(') && getColorMathPack()?.hasRelativeFromPrefix(value, 3))
+    if (lower.startsWith('rgb(') && hasRelativeFromPrefixInline(value, 3))
       return colorFnResolver(value);
-    if (lower.startsWith('rgba(') && getColorMathPack()?.hasRelativeFromPrefix(value, 4))
+    if (lower.startsWith('rgba(') && hasRelativeFromPrefixInline(value, 4))
       return colorFnResolver(value);
   }
 
@@ -266,11 +266,11 @@ export function buildResolver(value: unknown, prop?: string): Resolver | null {
     if (lower.startsWith('hypot(')) return resolveMathFn(value, prop);
     if (
       (lower.startsWith('hsl(') || lower.startsWith('hwb(')) &&
-      getColorMathPack()?.hasRelativeFromPrefix(value, 3)
+      hasRelativeFromPrefixInline(value, 3)
     ) {
       return colorFnResolver(value);
     }
-    if (lower.startsWith('hsla(') && getColorMathPack()?.hasRelativeFromPrefix(value, 4))
+    if (lower.startsWith('hsla(') && hasRelativeFromPrefixInline(value, 4))
       return colorFnResolver(value);
   }
 
@@ -3106,4 +3106,23 @@ export function indexOfUnquotedSubstring(value: string, needle: string, from: nu
     i++;
   }
   return -1;
+}
+
+function hasRelativeFromPrefixInline(value: string, openParenIdx: number): boolean {
+  let i = openParenIdx + 1;
+  const n = value.length;
+  while (i < n) {
+    const c = value.charCodeAt(i);
+    if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d || c === 0x0c) i++;
+    else break;
+  }
+  if (i + 4 >= n) return false;
+  const f = value.charCodeAt(i);
+  const r = value.charCodeAt(i + 1);
+  const o = value.charCodeAt(i + 2);
+  const m = value.charCodeAt(i + 3);
+  if ((f !== 0x66 && f !== 0x46) || (r !== 0x72 && r !== 0x52)) return false;
+  if ((o !== 0x6f && o !== 0x4f) || (m !== 0x6d && m !== 0x4d)) return false;
+  const after = value.charCodeAt(i + 4);
+  return after === 0x20 || after === 0x09 || after === 0x0a || after === 0x0d || after === 0x0c;
 }

@@ -56,12 +56,22 @@ export interface GridPack {
 
 export type SupportsMatcher = (condition: string) => boolean;
 
+/** Identifiers for the six opt-in / lazy-loaded React Native feature packs. */
+export type NativeFeatureName =
+  | 'anchor'
+  | 'animations'
+  | 'color-math'
+  | 'grid'
+  | 'paint'
+  | 'scroll';
+
 interface NativeFeatureRegistryState {
   anchorPack: AnchorPack | undefined;
   colorMathPack: ColorMathPack | undefined;
   elementPolyfillFn: ElementPolyfillFn | undefined;
   elementPolyfillPack: ElementPolyfillPack | undefined;
   gridPack: GridPack | undefined;
+  loaders: Partial<Record<NativeFeatureName, () => void>>;
   supportsMatcher: SupportsMatcher | undefined;
 }
 
@@ -77,11 +87,42 @@ function getRegistryState(): NativeFeatureRegistryState {
       elementPolyfillFn: undefined,
       elementPolyfillPack: undefined,
       gridPack: undefined,
+      loaders: Object.create(null),
       supportsMatcher: undefined,
     };
     g[REGISTRY_SYMBOL] = state;
+  } else if (state.loaders === undefined) {
+    state.loaders = Object.create(null);
   }
   return state;
+}
+
+/**
+ * Register a deferred one-shot loader for a feature pack. The loader runs on
+ * first demand (for example via a deferred `require()` in Metro/Hermes) and
+ * is cleared before invocation so it executes at most once.
+ */
+export function registerFeatureLoader(name: NativeFeatureName, loader: () => void): void {
+  getRegistryState().loaders[name] = loader;
+}
+
+/** Invoke and consume the deferred loader for `name`, if one is pending. */
+export function ensureFeatureLoaded(name: NativeFeatureName): void {
+  const { loaders } = getRegistryState();
+  const loader = loaders[name];
+  if (loader === undefined) return;
+  delete loaders[name];
+  loader();
+}
+
+/** Return true if a deferred loader is still pending for `name` (not yet triggered). */
+export function hasPendingFeatureLoader(name: NativeFeatureName): boolean {
+  return getRegistryState().loaders[name] !== undefined;
+}
+
+/** Clear all pending deferred feature loaders (primarily for test isolation). */
+export function clearFeatureLoaders(): void {
+  getRegistryState().loaders = Object.create(null);
 }
 
 /**
@@ -108,12 +149,16 @@ export function registerElementPolyfill(
 
 /** Return the currently registered element-level polyfill function, if any. */
 export function getElementPolyfill(): ElementPolyfillFn | undefined {
-  return getRegistryState().elementPolyfillFn;
+  const state = getRegistryState();
+  if (state.elementPolyfillFn === undefined) ensureFeatureLoaded('paint');
+  return state.elementPolyfillFn;
 }
 
 /** Return the currently registered full element polyfill pack, if any. */
 export function getElementPolyfillPack(): ElementPolyfillPack | undefined {
-  return getRegistryState().elementPolyfillPack;
+  const state = getRegistryState();
+  if (state.elementPolyfillPack === undefined) ensureFeatureLoaded('paint');
+  return state.elementPolyfillPack;
 }
 
 /**
@@ -124,7 +169,7 @@ export function runElementPolyfill(
   elementProps: Record<string, unknown>,
   layerSlot = false
 ): Record<string, unknown> {
-  const fn = getRegistryState().elementPolyfillFn;
+  const fn = getElementPolyfill();
   if (fn === undefined) return elementProps;
   return fn(elementProps, layerSlot);
 }
@@ -136,7 +181,9 @@ export function registerColorMathPack(pack: ColorMathPack | undefined): void {
 
 /** Return the currently registered color-math pack, if any. */
 export function getColorMathPack(): ColorMathPack | undefined {
-  return getRegistryState().colorMathPack;
+  const state = getRegistryState();
+  if (state.colorMathPack === undefined) ensureFeatureLoaded('color-math');
+  return state.colorMathPack;
 }
 
 /** Register the optional anchor-positioning feature pack. Pass `undefined` to clear. */
@@ -146,7 +193,9 @@ export function registerAnchorPack(pack: AnchorPack | undefined): void {
 
 /** Return the currently registered anchor-positioning pack, if any. */
 export function getAnchorPack(): AnchorPack | undefined {
-  return getRegistryState().anchorPack;
+  const state = getRegistryState();
+  if (state.anchorPack === undefined) ensureFeatureLoaded('anchor');
+  return state.anchorPack;
 }
 
 /** Register the optional grid layout feature pack. Pass `undefined` to clear. */
@@ -156,7 +205,9 @@ export function registerGridPack(pack: GridPack | undefined): void {
 
 /** Return the currently registered grid layout pack, if any. */
 export function getGridPack(): GridPack | undefined {
-  return getRegistryState().gridPack;
+  const state = getRegistryState();
+  if (state.gridPack === undefined) ensureFeatureLoaded('grid');
+  return state.gridPack;
 }
 
 /** Register the `@supports` matcher so resolvers do not pull `compileNative` into sub-bundles. */
