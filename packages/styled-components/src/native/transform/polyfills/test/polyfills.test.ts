@@ -6,8 +6,9 @@ import { TokenKind } from '../../tokens';
 import { staticColorFunctionToHex } from '../colorMath';
 import { CORNER_SQUARE_SENTINEL_KEY } from '../cornerShape';
 import { parseLinearEasing } from '../linearEasing';
-import { resolveStaticMathFunction } from '../mathFns';
+import { expandBareParens, resolveStaticMathFunction } from '../mathFns';
 import { buildResolver } from '../resolvers';
+import { coerceRawValue } from '../../units';
 import {
   __resetGenericFamilyCacheForTest,
   isGenericFamily,
@@ -48,29 +49,29 @@ describe('logical properties spec compliance (CSS Logical Properties Level 1 §4
 
     it('margin-inline single value applies to both edges', () => {
       expect(transformDecl('margin-inline', '10px')).toEqual({
-        marginStart: 10,
-        marginEnd: 10,
+        marginInlineStart: 10,
+        marginInlineEnd: 10,
       });
     });
 
     it('margin-inline two values: start, end', () => {
       expect(transformDecl('margin-inline', '10px 20px')).toEqual({
-        marginStart: 10,
-        marginEnd: 20,
+        marginInlineStart: 10,
+        marginInlineEnd: 20,
       });
     });
 
     it('margin-block single value applies to both edges', () => {
       expect(transformDecl('margin-block', '8px')).toEqual({
-        marginTop: 8,
-        marginBottom: 8,
+        marginBlockStart: 8,
+        marginBlockEnd: 8,
       });
     });
 
     it('margin-block two values: start, end', () => {
       expect(transformDecl('margin-block', '8px 12px')).toEqual({
-        marginTop: 8,
-        marginBottom: 12,
+        marginBlockStart: 8,
+        marginBlockEnd: 12,
       });
     });
   });
@@ -78,29 +79,29 @@ describe('logical properties spec compliance (CSS Logical Properties Level 1 §4
   describe('§4.4 padding-block / padding-inline shorthands', () => {
     it('padding-inline single value', () => {
       expect(transformDecl('padding-inline', '5%')).toEqual({
-        paddingStart: '5%',
-        paddingEnd: '5%',
+        paddingInlineStart: '5%',
+        paddingInlineEnd: '5%',
       });
     });
 
     it('padding-inline two values', () => {
       expect(transformDecl('padding-inline', '5% 10%')).toEqual({
-        paddingStart: '5%',
-        paddingEnd: '10%',
+        paddingInlineStart: '5%',
+        paddingInlineEnd: '10%',
       });
     });
 
     it('padding-block single value', () => {
       expect(transformDecl('padding-block', '4px')).toEqual({
-        paddingTop: 4,
-        paddingBottom: 4,
+        paddingBlockStart: 4,
+        paddingBlockEnd: 4,
       });
     });
 
     it('padding-block two values', () => {
       expect(transformDecl('padding-block', '4px 8px')).toEqual({
-        paddingTop: 4,
-        paddingBottom: 8,
+        paddingBlockStart: 4,
+        paddingBlockEnd: 8,
       });
     });
   });
@@ -2310,17 +2311,12 @@ describe('text-wrap spec compliance (CSS Text Module Level 4 §5.5)', () => {
 
   describe('§5.5 grammar + RN mapping', () => {
     it('mode alone: wrap', () => {
-      expect(transformDecl('text-wrap', 'wrap')).toEqual({ textWrap: 'wrap' });
+      expect(transformDecl('text-wrap', 'wrap')).toEqual({});
       expect(warnSpy).not.toHaveBeenCalled();
     });
 
     it('mode alone: nowrap maps to numberOfLines: 1 + ellipsizeMode: clip (CSS Text 4 §5.4 overflow approximation)', () => {
-      // Spec `nowrap` overflows horizontally; RN cannot truly overflow,
-      // so the polyfill silently applies the closest approximation
-      // (`numberOfLines: 1` + `ellipsizeMode: 'clip'`). No warn; the
-      // workaround matches the spec intent.
       expect(transformDecl('text-wrap', 'nowrap')).toEqual({
-        textWrap: 'nowrap',
         numberOfLines: 1,
         ellipsizeMode: 'clip',
       });
@@ -2328,13 +2324,12 @@ describe('text-wrap spec compliance (CSS Text Module Level 4 §5.5)', () => {
     });
 
     it('style alone: auto', () => {
-      expect(transformDecl('text-wrap', 'auto')).toEqual({ textWrap: 'auto' });
+      expect(transformDecl('text-wrap', 'auto')).toEqual({});
       expect(warnSpy).not.toHaveBeenCalled();
     });
 
     it('style alone: balance maps to textBreakStrategy (Android)', () => {
       expect(transformDecl('text-wrap', 'balance')).toEqual({
-        textWrap: 'balance',
         textBreakStrategy: 'balanced',
       });
       expect(warnSpy).toHaveBeenCalledTimes(1);
@@ -2344,7 +2339,6 @@ describe('text-wrap spec compliance (CSS Text Module Level 4 §5.5)', () => {
 
     it('style alone: pretty maps to textBreakStrategy (Android)', () => {
       expect(transformDecl('text-wrap', 'pretty')).toEqual({
-        textWrap: 'pretty',
         textBreakStrategy: 'highQuality',
       });
       expect(warnSpy).toHaveBeenCalledTimes(1);
@@ -2352,14 +2346,13 @@ describe('text-wrap spec compliance (CSS Text Module Level 4 §5.5)', () => {
     });
 
     it('style alone: stable warns (no RN equivalent)', () => {
-      expect(transformDecl('text-wrap', 'stable')).toEqual({ textWrap: 'stable' });
+      expect(transformDecl('text-wrap', 'stable')).toEqual({});
       expect(warnSpy).toHaveBeenCalledTimes(1);
       expect(warnSpy.mock.calls[0][0]).toMatch(/text-wrap: stable/);
     });
 
     it('combined: nowrap balance (mode + style both translated; nowrap adds ellipsizeMode: clip)', () => {
       expect(transformDecl('text-wrap', 'nowrap balance')).toEqual({
-        textWrap: 'nowrap balance',
         numberOfLines: 1,
         ellipsizeMode: 'clip',
         textBreakStrategy: 'balanced',
@@ -2368,7 +2361,6 @@ describe('text-wrap spec compliance (CSS Text Module Level 4 §5.5)', () => {
 
     it('combined: order independent per `||` grammar', () => {
       expect(transformDecl('text-wrap', 'balance wrap')).toEqual({
-        textWrap: 'wrap balance',
         textBreakStrategy: 'balanced',
       });
     });
@@ -2418,15 +2410,12 @@ describe('text-wrap spec compliance (CSS Text Module Level 4 §5.5)', () => {
   // same RN-effective props.
   describe('§5.4 / §5.5 longhand registration', () => {
     it('text-wrap-mode: wrap is a no-op (initial value)', () => {
-      expect(transformDecl('text-wrap-mode', 'wrap')).toEqual({ textWrapMode: 'wrap' });
+      expect(transformDecl('text-wrap-mode', 'wrap')).toEqual({});
       expect(warnSpy).not.toHaveBeenCalled();
     });
 
     it('text-wrap-mode: nowrap maps to numberOfLines: 1 + ellipsizeMode: clip (CSS Text 4 §5.4 overflow approximation)', () => {
-      // Workaround applied silently (no horizontal overflow surface on
-      // RN, so we clip; matches spec intent).
       expect(transformDecl('text-wrap-mode', 'nowrap')).toEqual({
-        textWrapMode: 'nowrap',
         numberOfLines: 1,
         ellipsizeMode: 'clip',
       });
@@ -2434,13 +2423,12 @@ describe('text-wrap spec compliance (CSS Text Module Level 4 §5.5)', () => {
     });
 
     it('text-wrap-style: auto is a no-op (initial value)', () => {
-      expect(transformDecl('text-wrap-style', 'auto')).toEqual({ textWrapStyle: 'auto' });
+      expect(transformDecl('text-wrap-style', 'auto')).toEqual({});
       expect(warnSpy).not.toHaveBeenCalled();
     });
 
     it('text-wrap-style: balance maps to textBreakStrategy + iOS warn', () => {
       expect(transformDecl('text-wrap-style', 'balance')).toEqual({
-        textWrapStyle: 'balance',
         textBreakStrategy: 'balanced',
       });
       expect(warnSpy).toHaveBeenCalledTimes(1);
@@ -2448,14 +2436,13 @@ describe('text-wrap spec compliance (CSS Text Module Level 4 §5.5)', () => {
 
     it('text-wrap-style: pretty maps to textBreakStrategy + iOS warn', () => {
       expect(transformDecl('text-wrap-style', 'pretty')).toEqual({
-        textWrapStyle: 'pretty',
         textBreakStrategy: 'highQuality',
       });
       expect(warnSpy).toHaveBeenCalledTimes(1);
     });
 
-    it('text-wrap-style: stable warns + emits the original key', () => {
-      expect(transformDecl('text-wrap-style', 'stable')).toEqual({ textWrapStyle: 'stable' });
+    it('text-wrap-style: stable warns and returns empty object', () => {
+      expect(transformDecl('text-wrap-style', 'stable')).toEqual({});
       expect(warnSpy).toHaveBeenCalledTimes(1);
     });
 
@@ -2499,31 +2486,20 @@ describe('hyphens spec compliance (CSS Text Module Level 4 §6.3.1)', () => {
     // the word explicitly define hyphenation opportunities."
     it('hyphens: none → android_hyphenationFrequency: "none"', () => {
       expect(transformDecl('hyphens', 'none')).toEqual({
-        hyphens: 'none',
         android_hyphenationFrequency: 'none',
       });
       expect(warnSpy).not.toHaveBeenCalled();
     });
 
-    // Spec verbatim: "Words are only hyphenated where there are characters
-    // inside the word that explicitly suggest hyphenation opportunities."
-    // Mapped to android `'none'` because Android's text engine honors
-    // explicit U+00AD soft-hyphens irrespective of the frequency setting.
     it('hyphens: manual → android_hyphenationFrequency: "none" (soft-hyphens still honored)', () => {
       expect(transformDecl('hyphens', 'manual')).toEqual({
-        hyphens: 'manual',
         android_hyphenationFrequency: 'none',
       });
       expect(warnSpy).not.toHaveBeenCalled();
     });
 
-    // Spec verbatim: "Words may be broken at hyphenation opportunities
-    // determined automatically by a language-appropriate hyphenation
-    // resource in addition to those indicated explicitly by a conditional
-    // hyphen."
     it('hyphens: auto → android_hyphenationFrequency: "normal" + iOS warn', () => {
       expect(transformDecl('hyphens', 'auto')).toEqual({
-        hyphens: 'auto',
         android_hyphenationFrequency: 'normal',
       });
       expect(warnSpy).toHaveBeenCalledTimes(1);
@@ -2543,7 +2519,6 @@ describe('hyphens spec compliance (CSS Text Module Level 4 §6.3.1)', () => {
 
     it('hyphens: auto maps without the iOS-only dev warn', () => {
       expect(transformDecl('hyphens', 'auto')).toEqual({
-        hyphens: 'auto',
         android_hyphenationFrequency: 'normal',
       });
       expect(warnSpy).not.toHaveBeenCalled();
@@ -2559,13 +2534,8 @@ describe('hyphens spec compliance (CSS Text Module Level 4 §6.3.1)', () => {
       Object.defineProperty(Platform, 'OS', { configurable: true, value: realOS });
     });
 
-    // CSS Text 4, 6.3.1: "Words may be broken at hyphenation opportunities
-    // determined automatically by a language-appropriate hyphenation
-    // resource in addition to those indicated explicitly by a conditional
-    // hyphen."
     it('hyphens: auto warns on Windows where automatic hyphenation is unavailable', () => {
       expect(transformDecl('hyphens', 'auto')).toEqual({
-        hyphens: 'auto',
         android_hyphenationFrequency: 'normal',
       });
       expect(warnSpy).toHaveBeenCalledTimes(1);
@@ -3040,19 +3010,13 @@ describe('caret-color spec compliance (CSS UI 4 §5.2.1)', () => {
     // Spec verbatim: "User agents should use currentColor." auto matches
     // RN's default behavior on every platform. We emit only the style
     // key so native UAs keep their default caret.
-    it('caret-color: auto → caretColor style only, no cursorColor lift', () => {
-      expect(transformDecl('caret-color', 'auto')).toEqual({ caretColor: 'auto' });
+    it('caret-color: auto → empty object, no cursorColor lift', () => {
+      expect(transformDecl('caret-color', 'auto')).toEqual({});
       expect(warnSpy).not.toHaveBeenCalled();
     });
 
-    // Spec verbatim: "The caret is colored with the specified color."
-    // Named color form. iOS lifts `selectionColor` as the only available
-    // caret tint surface; the test runs under jest's RN preset which
-    // defaults Platform.OS to 'ios', so we assert the three-key emit
-    // here.
-    it('caret-color: red → caretColor + cursorColor + selectionColor + iOS deviation warn', () => {
+    it('caret-color: red → cursorColor + selectionColor + iOS deviation warn', () => {
       expect(transformDecl('caret-color', 'red')).toEqual({
-        caretColor: 'red',
         cursorColor: 'red',
         selectionColor: 'red',
       });
@@ -3061,29 +3025,22 @@ describe('caret-color spec compliance (CSS UI 4 §5.2.1)', () => {
       expect(warnSpy.mock.calls[0][0]).toMatch(/iOS/);
     });
 
-    it('caret-color: #00aacc → hex color emits the three keys on iOS', () => {
+    it('caret-color: #00aacc → hex color emits cursorColor + selectionColor on iOS', () => {
       expect(transformDecl('caret-color', '#00aacc')).toEqual({
-        caretColor: '#00aacc',
         cursorColor: '#00aacc',
         selectionColor: '#00aacc',
       });
     });
 
-    it('caret-color: rgb(0 170 204) → function color emits the three keys on iOS', () => {
+    it('caret-color: rgb(0 170 204) → function color emits cursorColor + selectionColor on iOS', () => {
       expect(transformDecl('caret-color', 'rgb(0 170 204)')).toEqual({
-        caretColor: 'rgb(0 170 204)',
         cursorColor: 'rgb(0 170 204)',
         selectionColor: 'rgb(0 170 204)',
       });
     });
 
-    it('caret-color: currentColor → ident color emits the three keys on iOS', () => {
-      // currentColor is a <color> per CSS Color 4. Native RN's normalizeColor
-      // doesn't resolve it, so the lift would be ignored in this case. We
-      // still emit it so the value reaches the native side; RN handles
-      // "unknown color" by leaving the default in place.
+    it('caret-color: currentColor → ident color emits cursorColor + selectionColor on iOS', () => {
       expect(transformDecl('caret-color', 'currentColor')).toEqual({
-        caretColor: 'currentColor',
         cursorColor: 'currentColor',
         selectionColor: 'currentColor',
       });
@@ -3091,22 +3048,11 @@ describe('caret-color spec compliance (CSS UI 4 §5.2.1)', () => {
   });
 
   describe('§5.2.1 two-value form', () => {
-    // Spec verbatim: "If caret-shape is block, or auto behaving as block,
-    // then it determines the color of the text overlapping the caret.
-    // If the second value is omitted, the behavior is the same as if
-    // auto had been specified."
-    //
-    // RN has no block-caret rendering, so the second value has no effect
-    // anywhere our polyfill emits. We accept the grammar and apply only
-    // the first value with a warnOnce documenting the limitation.
-
     it('caret-color: red auto → first value drives all keys + block-caret warn', () => {
       expect(transformDecl('caret-color', 'red auto')).toEqual({
-        caretColor: 'red',
         cursorColor: 'red',
         selectionColor: 'red',
       });
-      // One warn for the iOS deviation, one for the block-caret second value.
       expect(warnSpy).toHaveBeenCalledTimes(2);
       const messages = warnSpy.mock.calls.map(c => c[0]).join('\n');
       expect(messages).toMatch(/iOS/);
@@ -3115,16 +3061,15 @@ describe('caret-color spec compliance (CSS UI 4 §5.2.1)', () => {
 
     it('caret-color: Highlight auto folds system color (multi-token skips decl-level fold)', () => {
       const out = transformDecl('caret-color', 'Highlight auto');
-      expect(out.caretColor).toEqual({
+      expect(out.cursorColor).toEqual({
         semantic: expect.arrayContaining(['quaternarySystemFill', '?attr/colorControlHighlight']),
       });
-      expect(out.cursorColor).toEqual(out.caretColor);
-      expect(out.selectionColor).toEqual(out.caretColor);
+      expect(out.selectionColor).toEqual(out.cursorColor);
       expect(warnSpy).toHaveBeenCalledTimes(2);
     });
 
     it('caret-color: auto blue → first auto, no cursorColor lift, block-caret warn', () => {
-      expect(transformDecl('caret-color', 'auto blue')).toEqual({ caretColor: 'auto' });
+      expect(transformDecl('caret-color', 'auto blue')).toEqual({});
       expect(warnSpy).toHaveBeenCalledTimes(1);
       expect(warnSpy.mock.calls[0][0]).toMatch(/second value|block/);
     });
@@ -4022,7 +3967,7 @@ describe('system color spec compliance (CSS Color Module Level 4 §6.2)', () => 
 
     it('caret-color: Highlight folds', () => {
       const out = transformDecl('caret-color', 'Highlight');
-      expect(out.caretColor).toEqual({
+      expect(out.cursorColor).toEqual({
         semantic: expect.arrayContaining(['quaternarySystemFill', '?attr/colorControlHighlight']),
       });
     });
@@ -4293,6 +4238,76 @@ describe('system color spec compliance (CSS Color Module Level 4 §6.2)', () => 
         expect(transformDecl('background-color', 'Window').backgroundColor).toEqual({
           semantic: ['Background', 'Window'],
         });
+      });
+    });
+
+    // CSS Color 4 §6.2 (https://drafts.csswg.org/css-color-4/#css-system-colors):
+    // "In general, the <system-color> keywords reflect default color choices made by the user,
+    // the browser, or the OS. ... To maintain legibility, the <system-color> keywords also
+    // respond to the element color scheme."
+    describe('on macOS', () => {
+      const realOS = Platform.OS;
+      beforeAll(() => {
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'macos' });
+      });
+      afterAll(() => {
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: realOS });
+      });
+
+      it('maps CSS system colors to AppKit NSColor PlatformColor tokens and legible literals', () => {
+        expect(transformDecl('background-color', 'Canvas').backgroundColor).toEqual({
+          semantic: ['windowBackgroundColor'],
+        });
+        expect(transformDecl('color', 'CanvasText').color).toEqual({
+          semantic: ['labelColor'],
+        });
+        expect(transformDecl('background-color', 'Field').backgroundColor).toEqual({
+          semantic: ['textBackgroundColor'],
+        });
+        expect(transformDecl('color', 'FieldText').color).toEqual({
+          semantic: ['textColor'],
+        });
+        expect(transformDecl('color', 'GrayText').color).toEqual({
+          semantic: ['disabledControlTextColor', 'secondaryLabelColor'],
+        });
+        expect(transformDecl('background-color', 'Highlight').backgroundColor).toEqual({
+          semantic: ['selectedTextBackgroundColor'],
+        });
+        expect(transformDecl('color', 'HighlightText').color).toEqual({
+          semantic: ['selectedTextColor'],
+        });
+        expect(transformDecl('color', 'LinkText').color).toEqual({
+          semantic: ['linkColor'],
+        });
+        expect(transformDecl('color', 'VisitedText').color).toEqual({
+          semantic: ['systemPurpleColor'],
+        });
+        expect(transformDecl('color', 'ActiveText').color).toEqual({
+          semantic: ['systemRedColor'],
+        });
+        expect(transformDecl('background-color', 'ButtonFace').backgroundColor).toEqual({
+          semantic: ['controlColor'],
+        });
+        expect(transformDecl('color', 'ButtonText').color).toEqual({
+          semantic: ['controlTextColor'],
+        });
+        expect(transformDecl('border-color', 'ButtonBorder').borderColor).toEqual({
+          semantic: ['separatorColor'],
+        });
+        expect(transformDecl('background-color', 'SelectedItem').backgroundColor).toEqual({
+          semantic: ['selectedContentBackgroundColor', 'controlAccentColor'],
+        });
+        expect(transformDecl('color', 'SelectedItemText').color).toEqual({
+          semantic: ['alternateSelectedControlTextColor'],
+        });
+        expect(transformDecl('background-color', 'Mark').backgroundColor).toEqual({
+          semantic: ['findHighlightColor', 'systemYellowColor'],
+        });
+        expect(transformDecl('color', 'MarkText').color).toBe('#000000');
+        expect(transformDecl('background-color', 'AccentColor').backgroundColor).toEqual({
+          semantic: ['controlAccentColor', 'systemBlueColor'],
+        });
+        expect(transformDecl('color', 'AccentColorText').color).toBe('#ffffff');
       });
     });
   });
@@ -4688,6 +4703,33 @@ describe('generic font-family resolution (CSS Fonts 4 §3.1.1)', () => {
         expect(resolveGenericFamily('fantasy')).toBe('Impact');
         expect(resolveGenericFamily('emoji')).toBe('Segoe UI Emoji');
         expect(resolveGenericFamily('math')).toBe('Cambria Math');
+      } finally {
+        Platform.OS = prevOS;
+        __resetGenericFamilyCacheForTest();
+      }
+    });
+
+    // CSS Fonts 4 §2.1.5 (https://drafts.csswg.org/css-fonts-4/#generic-font-families):
+    // "A generic font family is a font family which has a standard name (as defined by CSS),
+    // but which is an alias for an existing installed font family present on the system."
+    it('maps CSS generic families to installed macOS CoreText faces on macos', () => {
+      const { Platform } = require('react-native');
+      const prevOS = Platform.OS;
+      Platform.OS = 'macos';
+      __resetGenericFamilyCacheForTest();
+      try {
+        expect(resolveGenericFamily('system-ui')).toBe('System');
+        expect(resolveGenericFamily('sans-serif')).toBe('System');
+        expect(resolveGenericFamily('serif')).toBe('Times New Roman');
+        expect(resolveGenericFamily('ui-serif')).toBe('Times New Roman');
+        expect(resolveGenericFamily('monospace')).toBe('Menlo');
+        expect(resolveGenericFamily('ui-monospace')).toBe('Menlo');
+        expect(resolveGenericFamily('ui-rounded')).toBe('SF Pro Rounded');
+        expect(resolveGenericFamily('cursive')).toBe('Snell Roundhand');
+        expect(resolveGenericFamily('fantasy')).toBe('Papyrus');
+        expect(resolveGenericFamily('emoji')).toBe('Apple Color Emoji');
+        expect(resolveGenericFamily('math')).toBe('System');
+        expect(resolveGenericFamily('fangsong')).toBe('PingFang SC');
       } finally {
         Platform.OS = prevOS;
         __resetGenericFamilyCacheForTest();
@@ -5971,5 +6013,99 @@ describe('aspect-ratio spec compliance (CSS Box Sizing 4 §4.1)', () => {
   it('plain ratio still emits the number', () => {
     expect(transformDecl('aspect-ratio', '4/3')).toEqual({ aspectRatio: 4 / 3 });
     expect(transformDecl('aspect-ratio', '1.5')).toEqual({ aspectRatio: 1.5 });
+  });
+});
+
+describe('transform simplify correctness regressions', () => {
+  it('supports all 148 CSS named colors in color-mix()', () => {
+    expect(transformDecl('color', 'color-mix(in srgb, coral 100%, white)')).toEqual({
+      color: '#ff7f50',
+    });
+    expect(transformDecl('color', 'color-mix(in srgb, rebeccapurple 100%, black)')).toEqual({
+      color: '#663399',
+    });
+  });
+
+  it('drops unresolvable modern color functions instead of emitting raw strings', () => {
+    const { output, warnings } = transformWithWarnings(
+      'color',
+      'color-mix(in unknownspace, red, blue)'
+    );
+    expect(output).toEqual({});
+    expect(warnings.length).toBeGreaterThan(0);
+  });
+
+  it('does not emit false native-relative-color-currentcolor warning when buildResolver resolves oklch(from currentColor ...)', () => {
+    const { output, warnings } = transformWithWarnings('color', 'oklch(from currentColor l c h)');
+    expect(output).toEqual({ color: 'oklch(from currentColor l c h)' });
+    expect(warnings).toEqual([]);
+  });
+
+  it('preserves none carry-forward in color-mix() on relative oklch(from ...) operands', () => {
+    const plain = transformDecl(
+      'color',
+      'color-mix(in oklch, oklch(0.627955 0.257683 none), oklch(0.452 0.313 264.05))'
+    );
+    const relative = transformDecl(
+      'color',
+      'color-mix(in oklch, oklch(from #ff0000 l c none), oklch(0.452 0.313 264.05))'
+    );
+    expect(relative).toEqual(plain);
+  });
+
+  it('supports CSS absolute length units (in, pt, pc, cm, mm, q) in static math functions', () => {
+    expect(transformDecl('width', 'calc(1in + 10px)')).toEqual({ width: 106 });
+    expect(transformDecl('width', 'min(72pt, 100px)')).toEqual({ width: 96 });
+    expect(transformDecl('width', 'abs(-1pc)')).toEqual({ width: 16 });
+  });
+
+  it('converts pt using 96/72 in scroll-padding and rejects non-CSS dp unit', () => {
+    expect(transformDecl('scroll-padding-top', '12pt')).toEqual({
+      __scScrollPadding: { top: 16 },
+    });
+    expect(transformDecl('scroll-padding-top', '1in')).toEqual({
+      __scScrollPadding: { top: 96 },
+    });
+    expect(transformDecl('scroll-padding-top', '12dp')).toEqual({});
+  });
+
+  it('does not rewrite parentheses inside quoted strings in expandBareParens', () => {
+    expect(expandBareParens('attr(data-x, "(foo)")')).toBe('attr(data-x, "(foo)")');
+  });
+
+  it('omits maxWidth/maxHeight on initial and includes fontFamily/lineHeight/colorScheme in all: inherit', () => {
+    expect(transformDecl('max-width', 'initial')).toEqual({});
+    expect(transformDecl('max-height', 'initial')).toEqual({});
+    const allInherit = transformDecl('all', 'inherit');
+    expect(allInherit.fontFamily).toBe('\0inh:fontFamily');
+    expect(allInherit.lineHeight).toBe('\0inh:lineHeight');
+    expect(allInherit.colorScheme).toBe('\0inh:colorScheme');
+  });
+
+  it('does not coerce true/false/null custom idents in coerceRawValue', () => {
+    expect(coerceRawValue('animationName', 'true')).toBe('true');
+    expect(coerceRawValue('animationName', 'false')).toBe('false');
+    expect(coerceRawValue('animationName', 'null')).toBe('null');
+  });
+
+  it('does not substitute system color keywords inside unquoted url() in background-image', () => {
+    expect(transformDecl('background-image', 'url(https://example.com/MarkText.png)')).toEqual({
+      backgroundImage: 'url(https://example.com/MarkText.png)',
+      experimental_backgroundImage: 'url(https://example.com/MarkText.png)',
+    });
+  });
+
+  it('resolves light-dark() system color strings inside object-array gradients and box-shadows', () => {
+    const grad = transformDecl('background-image', 'linear-gradient(Highlight, HighlightText)');
+    expect(Array.isArray(grad.experimental_backgroundImage)).toBe(true);
+    const stops = (
+      grad.experimental_backgroundImage as Array<{ colorStops: Array<{ color: unknown }> }>
+    )[0].colorStops;
+    expect(stops[1].color).toBe('#000000');
+
+    const shadow = transformDecl('box-shadow', '0 2px 4px Canvas, 0 4px 8px HighlightText');
+    expect(Array.isArray(shadow.boxShadow)).toBe(true);
+    const layers = shadow.boxShadow as Array<{ color: unknown }>;
+    expect(layers[1].color).toBe('#000000');
   });
 });

@@ -5,6 +5,7 @@ import {
   Pressable,
   ScrollView,
   Switch,
+  Text,
   TextInput,
   TouchableHighlight,
   TouchableOpacity,
@@ -1075,6 +1076,275 @@ describe('modern CSS on React Native', () => {
           `;
           expect(modeOf(<Dropped editable />)).toBe('ro');
         });
+      });
+    });
+
+    // Selectors Level 4 §9.1 (https://drafts.csswg.org/selectors-4/#the-hover-pseudo) &
+    // §9.3 (https://drafts.csswg.org/selectors-4/#the-focus-pseudo):
+    // Native Pressable only passes `{ pressed }` to its `style(state)` callback, so
+    // styled-components wires `onHoverIn`/`onHoverOut` and `onFocus`/`onBlur` to drive
+    // `:hover`, `:focus`, and `:focus-visible` at runtime while preserving user handlers.
+    describe('runtime :hover, :focus, and :focus-visible event wiring', () => {
+      it('drives :hover on styled.Pressable via onHoverIn/onHoverOut when Pressable only passes { pressed }', () => {
+        const userHoverIn = jest.fn();
+        const userHoverOut = jest.fn();
+        const Btn = styled.Pressable`
+          opacity: 1;
+          &:hover {
+            opacity: 0.7;
+          }
+        `;
+        const tree = TestRenderer.create(<Btn onHoverIn={userHoverIn} onHoverOut={userHoverOut} />);
+        const findPressable = () => tree.root.findAll(n => typeof n.props.style === 'function')[0];
+        expect(flatOf(findPressable().props.style({ pressed: false })).opacity).toBe(1);
+
+        TestRenderer.act(() => {
+          findPressable().props.onHoverIn({ nativeEvent: {} });
+        });
+        expect(userHoverIn).toHaveBeenCalledTimes(1);
+        expect(flatOf(findPressable().props.style({ pressed: false })).opacity).toBe(0.7);
+
+        TestRenderer.act(() => {
+          findPressable().props.onHoverOut({ nativeEvent: {} });
+        });
+        expect(userHoverOut).toHaveBeenCalledTimes(1);
+        expect(flatOf(findPressable().props.style({ pressed: false })).opacity).toBe(1);
+      });
+
+      it('drives :focus and :focus-visible on styled.Pressable via onFocus/onBlur', () => {
+        const userFocus = jest.fn();
+        const userBlur = jest.fn();
+        const Btn = styled.Pressable`
+          border-width: 1px;
+          &:focus {
+            border-width: 2px;
+          }
+          &:focus-visible {
+            opacity: 0.8;
+          }
+        `;
+        const tree = TestRenderer.create(<Btn onFocus={userFocus} onBlur={userBlur} />);
+        const findPressable = () => tree.root.findAll(n => typeof n.props.style === 'function')[0];
+        expect(flatOf(findPressable().props.style({ pressed: false })).borderWidth).toBe(1);
+
+        TestRenderer.act(() => {
+          findPressable().props.onFocus({ nativeEvent: {} });
+        });
+        expect(userFocus).toHaveBeenCalledTimes(1);
+        const focusedStyle = flatOf(findPressable().props.style({ pressed: false }));
+        expect(focusedStyle.borderWidth).toBe(2);
+        expect(focusedStyle.opacity).toBe(0.8);
+
+        TestRenderer.act(() => {
+          findPressable().props.onBlur({ nativeEvent: {} });
+        });
+        expect(userBlur).toHaveBeenCalledTimes(1);
+        expect(flatOf(findPressable().props.style({ pressed: false })).borderWidth).toBe(1);
+      });
+
+      it('drives :focus and :focus-visible on styled.TextInput without warning or function style', () => {
+        const userFocus = jest.fn();
+        const userBlur = jest.fn();
+        const Input = styled.TextInput`
+          border-color: #333333;
+          &:focus {
+            border-color: #007aff;
+          }
+        `;
+        const tree = TestRenderer.create(<Input onFocus={userFocus} onBlur={userBlur} />);
+        expect(warnSpy).not.toHaveBeenCalled();
+        const input = tree.root.findByType(TextInput);
+        expect(typeof input.props.style).not.toBe('function');
+        expect(flatOf(input.props.style).borderColor).toBe('#333333');
+
+        TestRenderer.act(() => {
+          input.props.onFocus({ nativeEvent: {} });
+        });
+        expect(userFocus).toHaveBeenCalledTimes(1);
+        expect(flatOf(tree.root.findByType(TextInput).props.style).borderColor).toBe('#007aff');
+
+        TestRenderer.act(() => {
+          tree.root.findByType(TextInput).props.onBlur({ nativeEvent: {} });
+        });
+        expect(userBlur).toHaveBeenCalledTimes(1);
+        expect(flatOf(tree.root.findByType(TextInput).props.style).borderColor).toBe('#333333');
+      });
+
+      it('evaluates Pressable function style to a plain style under transition and tracks onPressIn/onPressOut', () => {
+        const userPressIn = jest.fn();
+        const userPressOut = jest.fn();
+        const AnimatedBtn = styled.Pressable`
+          opacity: 1;
+          transition: opacity 200ms;
+          &:active {
+            opacity: 0.4;
+          }
+        `;
+        const tree = TestRenderer.create(
+          <AnimatedBtn onPressIn={userPressIn} onPressOut={userPressOut} />
+        );
+        const host = tree.root.findAll(
+          n => n.props.onPressIn !== undefined && n.props.style !== undefined
+        )[0];
+        expect(typeof host.props.style).not.toBe('function');
+        expect(flatOf(host.props.style).opacity).toBe(1);
+
+        TestRenderer.act(() => {
+          host.props.onPressIn({ nativeEvent: {} });
+        });
+        expect(userPressIn).toHaveBeenCalledTimes(1);
+        const pressedHost = tree.root.findAll(
+          n => n.props.onPressIn !== undefined && n.props.style !== undefined
+        )[0];
+        expect(typeof pressedHost.props.style).not.toBe('function');
+
+        TestRenderer.act(() => {
+          pressedHost.props.onPressOut({ nativeEvent: {} });
+        });
+        expect(userPressOut).toHaveBeenCalledTimes(1);
+      });
+
+      it('evaluates Pressable function style to a plain style under position: sticky and tracks onPressIn/onPressOut', () => {
+        const StickyBtn = styled.Pressable`
+          position: sticky;
+          top: 0px;
+          opacity: 1;
+          &:active {
+            opacity: 0.5;
+          }
+        `;
+        const tree = TestRenderer.create(<StickyBtn />);
+        const host = tree.root.findAll(
+          n => n.props.onPressIn !== undefined && n.props.style !== undefined
+        )[0];
+        expect(typeof host.props.style).not.toBe('function');
+        expect(flatOf(host.props.style).opacity).toBe(1);
+
+        TestRenderer.act(() => {
+          host.props.onPressIn({ nativeEvent: {} });
+        });
+        const pressedHost = tree.root.findAll(
+          n => n.props.onPressIn !== undefined && n.props.style !== undefined
+        )[0];
+        expect(flatOf(pressedHost.props.style).opacity).toBe(0.5);
+      });
+
+      it('collects conditional specialCases for &:not(:focus) at rest and &:focus when focused', () => {
+        const Clamped = styled.Text`
+          &:not(:focus) {
+            line-clamp: 1;
+          }
+        `;
+        const tTree = TestRenderer.create(<Clamped>hello</Clamped>);
+        expect(tTree.root.findByType(Text).props.numberOfLines).toBe(1);
+
+        const Input = styled.TextInput`
+          &:focus {
+            caret-color: #007aff;
+          }
+        `;
+        const iTree = TestRenderer.create(<Input />);
+        expect(iTree.root.findByType(TextInput).props.cursorColor).toBeUndefined();
+
+        TestRenderer.act(() => {
+          iTree.root.findByType(TextInput).props.onFocus({ nativeEvent: {} });
+        });
+        expect(iTree.root.findByType(TextInput).props.cursorColor).toBe('#007aff');
+
+        TestRenderer.act(() => {
+          iTree.root.findByType(TextInput).props.onBlur({ nativeEvent: {} });
+        });
+        expect(iTree.root.findByType(TextInput).props.cursorColor).toBeUndefined();
+      });
+
+      it('wires onPressIn/onPressOut on Pressable for &:active conditional specialCases without animation or sticky', () => {
+        const Btn = styled.Pressable`
+          &:active {
+            isolation: isolate;
+          }
+        `;
+        const tree = TestRenderer.create(<Btn />);
+        const host = tree.root.findAll(n => n.props.onPressIn !== undefined)[0];
+        expect(host).toBeDefined();
+        expect(host.props.renderToHardwareTextureAndroid).toBeUndefined();
+
+        TestRenderer.act(() => {
+          host.props.onPressIn({ nativeEvent: {} });
+        });
+        expect(
+          tree.root.findAll(n => n.props.onPressIn !== undefined)[0].props
+            .renderToHardwareTextureAndroid
+        ).toBe(true);
+
+        TestRenderer.act(() => {
+          tree.root
+            .findAll(n => n.props.onPressIn !== undefined)[0]
+            .props.onPressOut({
+              nativeEvent: {},
+            });
+        });
+        expect(
+          tree.root.findAll(n => n.props.onPressIn !== undefined)[0].props
+            .renderToHardwareTextureAndroid
+        ).toBeUndefined();
+      });
+
+      it('passes customProperties to warnInertPseudoStates from assembleFinalStyle', () => {
+        const Parent = styled.View<{ $capable: string }>`
+          --hover-capable: ${p => p.$capable};
+        `;
+        const Child = styled.View`
+          @container style(--hover-capable: yes) {
+            &:hover {
+              opacity: 0.5;
+            }
+          }
+        `;
+        TestRenderer.create(
+          <Parent $capable="no">
+            <Child />
+          </Parent>
+        );
+        expect(warnSpy).not.toHaveBeenCalled();
+
+        TestRenderer.create(
+          <Parent $capable="yes">
+            <Child />
+          </Parent>
+        );
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+      });
+
+      it('matches :has(:placeholder-shown) on Reanimated(TextInput) and AnimatedComponent(TextInput)', () => {
+        const ReanimatedInput = (props: Record<string, unknown>) => <TextInput {...props} />;
+        ReanimatedInput.displayName = 'Reanimated(TextInput)';
+        const AnimatedCompInput = (props: Record<string, unknown>) => <TextInput {...props} />;
+        AnimatedCompInput.displayName = 'AnimatedComponent(TextInput)';
+
+        const Box = styled.View`
+          opacity: 1;
+          &:has(:placeholder-shown) {
+            opacity: 0.3;
+          }
+        `;
+        expect(
+          flatOf(
+            styleOf(
+              <Box>
+                <ReanimatedInput placeholder="Search" />
+              </Box>
+            )
+          ).opacity
+        ).toBe(0.3);
+        expect(
+          flatOf(
+            styleOf(
+              <Box>
+                <AnimatedCompInput placeholder="Search" />
+              </Box>
+            )
+          ).opacity
+        ).toBe(0.3);
       });
     });
   });

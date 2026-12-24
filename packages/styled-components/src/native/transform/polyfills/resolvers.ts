@@ -1,4 +1,3 @@
-import type { Dict } from '../../../types';
 import type { KeyboardInsets, ResolveEnv, Resolver, SafeAreaInsets } from '../../resolverTypes';
 import * as $ from '../../../utils/charCodes';
 import { warnOnce } from '../dev';
@@ -12,10 +11,12 @@ import { matchMedia } from '../../responsive';
 import {
   evalBoolCondition,
   findMatchingParen,
+  skipQuotedString,
   startsWithBoolKeyword,
   type Tri,
 } from '../../boolCondition';
 import { getAnchorPack, getColorMathPack, getSupportsMatcher } from '../../features/registry';
+import { ABSOLUTE_LENGTH_PX_PER_UNIT } from '../units';
 import { hasRelativeFromPrefix } from './relativeColorPrefix';
 import { isSingleTokenColorArg } from '../shorthandHelpers';
 import { INHERIT_SENTINEL_PREFIX } from './cssWideKeywords';
@@ -327,7 +328,7 @@ export function buildResolver(value: unknown, prop?: string): Resolver | null {
   // The top-level dispatchers above only fire when the call IS the whole
   // value; here we substitute each call in place so the assembled string
   // reaches the layout / paint engine with concrete colors.
-  if (value.indexOf('light-dark(') !== -1) {
+  if (value.toLowerCase().indexOf('light-dark(') !== -1) {
     const r = embeddedLightDarkResolver(value);
     if (r !== null) return r;
   }
@@ -477,40 +478,15 @@ function hasUpperInPrefix(v: string, endExclusive: number): boolean {
   return false;
 }
 
-function findMatchingClose(s: string, openIdx: number): number {
-  let depth = 0;
-  for (let i = openIdx; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c === 0x22 || c === 0x27) {
-      i = skipString(s, i, c);
-      continue;
-    }
-    if (c === $.OPEN_PAREN) depth++;
-    else if (c === $.CLOSE_PAREN) {
-      depth--;
-      if (depth === 0) return i;
-    }
+function startsWithAsciiLower(value: string, lowerNeedle: string, pos: number): boolean {
+  const nLen = lowerNeedle.length;
+  if (pos + nLen > value.length) return false;
+  for (let k = 0; k < nLen; k++) {
+    let c = value.charCodeAt(pos + k);
+    if (c >= 0x41 && c <= 0x5a) c |= 0x20;
+    if (c !== lowerNeedle.charCodeAt(k)) return false;
   }
-  return -1;
-}
-
-/** Advance past a `'…'` / `"…"` string literal that begins at `i`,
- *  returning the index of the closing quote (`i` if unterminated, in
- *  which case the caller naturally walks to end-of-string). Honors
- *  `\<x>` CSS string escapes. */
-function skipString(s: string, i: number, quote: number): number {
-  const len = s.length;
-  let j = i + 1;
-  while (j < len) {
-    const c = s.charCodeAt(j);
-    if (c === 0x5c) {
-      j += 2;
-      continue;
-    }
-    if (c === quote) return j;
-    j++;
-  }
-  return j;
+  return true;
 }
 
 const NATIVE_MATH_OPTS: BuildOpts = {
@@ -706,7 +682,7 @@ function containerResolver(n: number, unit: string): Resolver {
  * branch validation reject 0 / 1 / 3+ args and empty branches.
  */
 function lightDarkResolver(value: string, prop?: string): Resolver | null {
-  if (findMatchingClose(value, 'light-dark('.length - 1) !== value.length - 1) return null;
+  if (findMatchingParen(value, 'light-dark('.length - 1) !== value.length - 1) return null;
   const inner = value.slice('light-dark('.length, -1).trim();
   const commaIdx = singleTopLevelCommaIdx(inner);
   if (commaIdx === -1) return null;
@@ -741,20 +717,21 @@ function lightDarkResolver(value: string, prop?: string): Resolver | null {
  * rendering in that edge case is preferable to false rejections.
  */
 function isImageBranch(s: string): boolean {
-  if (s === 'none') return true;
+  const lower = s.toLowerCase();
+  if (lower === 'none') return true;
   return (
-    s.startsWith('url(') ||
-    s.startsWith('linear-gradient(') ||
-    s.startsWith('radial-gradient(') ||
-    s.startsWith('conic-gradient(') ||
-    s.startsWith('repeating-linear-gradient(') ||
-    s.startsWith('repeating-radial-gradient(') ||
-    s.startsWith('repeating-conic-gradient(') ||
-    s.startsWith('image-set(') ||
-    s.startsWith('image(') ||
-    s.startsWith('cross-fade(') ||
-    s.startsWith('element(') ||
-    s.startsWith('paint(')
+    lower.startsWith('url(') ||
+    lower.startsWith('linear-gradient(') ||
+    lower.startsWith('radial-gradient(') ||
+    lower.startsWith('conic-gradient(') ||
+    lower.startsWith('repeating-linear-gradient(') ||
+    lower.startsWith('repeating-radial-gradient(') ||
+    lower.startsWith('repeating-conic-gradient(') ||
+    lower.startsWith('image-set(') ||
+    lower.startsWith('image(') ||
+    lower.startsWith('cross-fade(') ||
+    lower.startsWith('element(') ||
+    lower.startsWith('paint(')
   );
 }
 
@@ -778,26 +755,24 @@ function embeddedLightDarkResolver(value: string): Resolver | null {
   const NEEDLE = 'light-dark(';
   let cursor = 0;
   while (cursor < value.length) {
-    const idx = value.indexOf(NEEDLE, cursor);
+    const idx = indexOfUnquotedSubstring(value, NEEDLE, cursor);
     if (idx === -1) break;
     if (idx > 0) {
       const prev = value.charCodeAt(idx - 1);
       const isBoundary =
-        prev === 0x20 || // space
-        prev === 0x09 || // tab
-        prev === 0x0a || // \n
-        prev === 0x0d || // \r
-        prev === 0x2c || // ,
-        prev === 0x28 || // (
-        prev === 0x2f; //   /
+        prev === 0x20 ||
+        prev === 0x09 ||
+        prev === 0x0a ||
+        prev === 0x0d ||
+        prev === 0x2c ||
+        prev === 0x28 ||
+        prev === 0x2f;
       if (!isBoundary) {
         cursor = idx + 1;
         continue;
       }
     }
-    // Find the matching close paren, respecting nested parens inside
-    // the call's body (e.g. `light-dark(rgba(...), rgba(...))`).
-    const endIdx = findMatchingClose(value, idx + NEEDLE.length - 1);
+    const endIdx = findMatchingParen(value, idx + NEEDLE.length - 1);
     if (endIdx === -1) return null;
     const callStr = value.substring(idx, endIdx + 1);
     const r = lightDarkResolver(callStr);
@@ -1396,7 +1371,7 @@ function topLevelCommaIdx(s: string): number {
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
     if (c === 0x22 || c === 0x27) {
-      i = skipString(s, i, c);
+      i = skipQuotedString(s, i, c);
       continue;
     }
     if (c === $.OPEN_PAREN) depth++;
@@ -1406,12 +1381,15 @@ function topLevelCommaIdx(s: string): number {
   return -1;
 }
 
-/** Return the comma index iff exactly one top-level comma exists; -1 otherwise. */
 function singleTopLevelCommaIdx(s: string): number {
   let depth = 0;
   let found = -1;
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
+    if (c === 0x22 || c === 0x27) {
+      i = skipQuotedString(s, i, c);
+      continue;
+    }
     if (c === $.OPEN_PAREN) depth++;
     else if (c === $.CLOSE_PAREN) depth--;
     else if (c === $.COMMA && depth === 0) {
@@ -2099,9 +2077,11 @@ function buildOperand(
     if (unit === 'px' || unit === '') {
       return () => ({ value: v, unit });
     }
-    // Viewport / container unit;defer to buildResolver, which produces
-    // a number at render time. Inherit the original unit on the result so
-    // outer arithmetic reports a coherent unit.
+    const absRatio = ABSOLUTE_LENGTH_PX_PER_UNIT[unit];
+    if (absRatio !== undefined) {
+      const px = v * absRatio;
+      return () => ({ value: px, unit: 'px' });
+    }
     const r = buildResolver(t.raw);
     if (r === null) return null;
     return env => valueToNumeric(r(env), 'px');
@@ -2263,72 +2243,91 @@ function numericToCss(r: NumericResult): number | string {
   return `${r.value}${r.unit}`;
 }
 
-/** Function heads whose results are spliced into a color string at render time. */
 function matchColorMathHead(
   value: string,
   i: number
 ): 'math' | 'resolver' | 'sibling' | 'var' | null {
-  const c = value.charCodeAt(i);
-  if (c === 0x63 /* c */) {
+  const rawC = value.charCodeAt(i);
+  const c = rawC >= 0x41 && rawC <= 0x5a ? rawC | 0x20 : rawC;
+  if (c === 0x63) {
     if (
-      value.startsWith('calc(', i) ||
-      value.startsWith('clamp(', i) ||
-      value.startsWith('cos(', i)
+      startsWithAsciiLower(value, 'calc(', i) ||
+      startsWithAsciiLower(value, 'clamp(', i) ||
+      startsWithAsciiLower(value, 'cos(', i)
     )
       return 'math';
     return null;
   }
-  if (c === 0x6d /* m */) {
-    if (value.startsWith('min(', i) || value.startsWith('max(', i) || value.startsWith('mod(', i))
+  if (c === 0x6d) {
+    if (
+      startsWithAsciiLower(value, 'min(', i) ||
+      startsWithAsciiLower(value, 'max(', i) ||
+      startsWithAsciiLower(value, 'mod(', i)
+    )
       return 'math';
     return null;
   }
-  if (c === 0x73 /* s */) {
-    if (value.startsWith('sibling-index()', i) || value.startsWith('sibling-count()', i)) {
+  if (c === 0x73) {
+    if (
+      startsWithAsciiLower(value, 'sibling-index()', i) ||
+      startsWithAsciiLower(value, 'sibling-count()', i)
+    ) {
       return 'sibling';
     }
-    if (value.startsWith('sin(', i) || value.startsWith('sqrt(', i) || value.startsWith('sign(', i))
+    if (
+      startsWithAsciiLower(value, 'sin(', i) ||
+      startsWithAsciiLower(value, 'sqrt(', i) ||
+      startsWithAsciiLower(value, 'sign(', i)
+    )
       return 'math';
     return null;
   }
-  if (c === 0x6c /* l */) {
-    if (value.startsWith('light-dark(', i)) return 'resolver';
-    if (value.startsWith('log(', i)) return 'math';
+  if (c === 0x6c) {
+    if (startsWithAsciiLower(value, 'light-dark(', i)) return 'resolver';
+    if (startsWithAsciiLower(value, 'log(', i)) return 'math';
     return null;
   }
-  if (c === 0x76 /* v */ && value.startsWith('var(', i)) return 'var';
-  if (c === 0x69 /* i */ && (value.startsWith('inherit(', i) || value.startsWith('if(', i))) {
+  if (c === 0x76 && startsWithAsciiLower(value, 'var(', i)) return 'var';
+  if (
+    c === 0x69 &&
+    (startsWithAsciiLower(value, 'inherit(', i) || startsWithAsciiLower(value, 'if(', i))
+  ) {
     return 'resolver';
   }
-  if (c === 0x65 /* e */) {
-    if (value.startsWith('env(', i)) return 'resolver';
-    if (value.startsWith('exp(', i)) return 'math';
+  if (c === 0x65) {
+    if (startsWithAsciiLower(value, 'env(', i)) return 'resolver';
+    if (startsWithAsciiLower(value, 'exp(', i)) return 'math';
     return null;
   }
-  if (c === 0x61 /* a */) {
-    if (value.startsWith('attr(', i)) return 'resolver';
+  if (c === 0x61) {
+    if (startsWithAsciiLower(value, 'attr(', i)) return 'resolver';
     if (
-      value.startsWith('abs(', i) ||
-      value.startsWith('asin(', i) ||
-      value.startsWith('acos(', i) ||
-      value.startsWith('atan(', i) ||
-      value.startsWith('atan2(', i)
+      startsWithAsciiLower(value, 'abs(', i) ||
+      startsWithAsciiLower(value, 'asin(', i) ||
+      startsWithAsciiLower(value, 'acos(', i) ||
+      startsWithAsciiLower(value, 'atan(', i) ||
+      startsWithAsciiLower(value, 'atan2(', i)
     ) {
       return 'math';
     }
     return null;
   }
-  if (c === 0x72 /* r */) {
-    if (value.startsWith('random-item(', i) || value.startsWith('random(', i)) return 'resolver';
-    if (value.startsWith('round(', i) || value.startsWith('rem(', i)) return 'math';
+  if (c === 0x72) {
+    if (startsWithAsciiLower(value, 'random-item(', i) || startsWithAsciiLower(value, 'random(', i))
+      return 'resolver';
+    if (startsWithAsciiLower(value, 'round(', i) || startsWithAsciiLower(value, 'rem(', i))
+      return 'math';
     return null;
   }
-  if (c === 0x66 /* f */ && value.startsWith('first-valid(', i)) return 'resolver';
-  if (c === 0x70 /* p */ && (value.startsWith('pow(', i) || value.startsWith('progress(', i))) {
+  if (c === 0x66 && startsWithAsciiLower(value, 'first-valid(', i)) return 'resolver';
+  if (
+    c === 0x70 &&
+    (startsWithAsciiLower(value, 'pow(', i) || startsWithAsciiLower(value, 'progress(', i))
+  ) {
     return 'math';
   }
-  if (c === 0x68 /* h */ && value.startsWith('hypot(', i)) return 'math';
-  if (c === 0x74 /* t */ && value.startsWith('tan(', i)) return 'math';
+  if (c === 0x68 && startsWithAsciiLower(value, 'hypot(', i)) return 'math';
+  if (c === 0x74 && startsWithAsciiLower(value, 'tan(', i)) return 'math';
   return null;
 }
 
@@ -2373,7 +2372,7 @@ function colorFnResolver(value: string): Resolver | null {
       const head = isBoundary ? matchColorMathHead(value, i) : null;
       if (head !== null) {
         const open = value.indexOf('(', i);
-        const close = findMatchingClose(value, open);
+        const close = findMatchingParen(value, open);
         if (close !== -1) {
           const seg = value.substring(i, close + 1);
           const r: Resolver | null =
@@ -2430,7 +2429,7 @@ function splitTopLevelByChar(s: string, sepCode: number): string[] {
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
     if (c === 0x22 || c === 0x27) {
-      i = skipString(s, i, c);
+      i = skipQuotedString(s, i, c);
       continue;
     }
     if (c === $.OPEN_PAREN) depth++;
@@ -2449,7 +2448,7 @@ function indexOfTopLevelChar(s: string, targetCode: number): number {
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
     if (c === 0x22 || c === 0x27) {
-      i = skipString(s, i, c);
+      i = skipQuotedString(s, i, c);
       continue;
     }
     if (c === $.OPEN_PAREN) depth++;
@@ -2929,52 +2928,7 @@ function randomItemResolver(value: string, prop?: string): Resolver | null {
   };
 }
 
-/**
- * Apply resolvers onto a style object in-place at render time. Returns
- * a NEW object (preserves the cached `base` object's identity).
- *
- * Hot path (no resolvers) is kept tiny so V8 inlines the call at the
- * many `applyResolvers(_, [], _)` use sites. The cached slow path
- * lives in {@link applyResolversWithCache} where a single-slot
- * identity cache on (resolvers, base, env) returns the previously
- * built output object when the inputs are reference-stable across
- * renders.
- */
-export function applyResolvers(
-  base: Dict<unknown>,
-  resolvers: Array<[string, Resolver]>,
-  env: ResolveEnv
-): Dict<unknown> {
-  if (resolvers.length === 0) return base;
-  return applyResolversWithCache(base, resolvers, env);
-}
-
-const APPLY_CACHE: unique symbol = Symbol('sc-apply-cache');
-
-interface ResolversWithCache extends Array<[string, Resolver]> {
-  [APPLY_CACHE]?: { base: unknown; env: unknown; result: Dict<unknown> };
-}
-
-function applyResolversWithCache(
-  base: Dict<unknown>,
-  resolvers: Array<[string, Resolver]>,
-  env: ResolveEnv
-): Dict<unknown> {
-  const stashed = (resolvers as ResolversWithCache)[APPLY_CACHE];
-  if (stashed !== undefined && stashed.base === base && stashed.env === env) {
-    return stashed.result;
-  }
-  const out = { ...base };
-  for (let i = 0; i < resolvers.length; i++) {
-    const pair = resolvers[i];
-    const key = pair[0];
-    const v = pair[1](env);
-    if (v === null) delete out[key];
-    else out[key] = v;
-  }
-  (resolvers as ResolversWithCache)[APPLY_CACHE] = { base, env, result: out };
-  return out;
-}
+export { applyResolvers } from './applyResolvers';
 
 /**
  * Replace `var(--name, fallback?)` occurrences against the cascade-
@@ -3001,7 +2955,7 @@ export function substituteVars(
       break;
     }
     out += value.substring(i, idx);
-    const callEnd = findMatchingClose(value, idx + 3);
+    const callEnd = findMatchingParen(value, idx + 3);
     if (callEnd === -1) return null;
     const args = value.substring(idx + 4, callEnd);
     const commaIdx = topLevelCommaIdx(args);
@@ -3063,41 +3017,76 @@ export function substituteVars(
   return out;
 }
 
+function isCssIdentChar(c: number): boolean {
+  return (
+    (c >= 0x41 && c <= 0x5a) ||
+    (c >= 0x61 && c <= 0x7a) ||
+    (c >= 0x30 && c <= 0x39) ||
+    c === 0x5f ||
+    c === 0x2d ||
+    c >= 0x80
+  );
+}
+
+function skipUrlSpan(value: string, openParenIdx: number): number {
+  const len = value.length;
+  let depth = 1;
+  let i = openParenIdx + 1;
+  while (i < len && depth > 0) {
+    const c = value.charCodeAt(i);
+    if (c === 0x5c) {
+      i += 2;
+      continue;
+    }
+    if (c === 0x22 || c === 0x27) {
+      i = skipQuotedString(value, i, c) + 1;
+      continue;
+    }
+    if (c === 0x28) depth++;
+    else if (c === 0x29) depth--;
+    i++;
+  }
+  return i;
+}
+
 /**
- * Quote-aware substring finder. Skips matches inside `"…"` / `'…'`
- * string literals (treating `\<x>` inside as an escape). Used to find
- * unquoted `var(--` (compile-time defer gate) and unquoted `var(`
- * (runtime walk that also catches `var(var(--name))` wrappers).
+ * Quote-aware ASCII case-insensitive substring finder. Skips matches inside
+ * `"…"` / `'…'` string literals (treating `\<x>` inside as an escape) and
+ * unquoted `url(...)` spans, and requires a non-ident boundary before function
+ * needles ending in `(`.
  */
 export function indexOfUnquotedSubstring(value: string, needle: string, from: number): number {
-  const firstHit = value.indexOf(needle, from);
-  if (firstHit === -1) return -1;
-  // No quotes between `from` and the first hit ⇒ definitely unquoted.
-  if (value.lastIndexOf('"', firstHit) < from && value.lastIndexOf("'", firstHit) < from) {
-    return firstHit;
-  }
+  const nLen = needle.length;
+  if (nLen === 0) return from;
+  const lowerNeedle = needle.toLowerCase();
+  const firstLower = lowerNeedle.charCodeAt(0);
+  const firstUpper = firstLower >= 0x61 && firstLower <= 0x7a ? firstLower - 0x20 : firstLower;
+  const isFnNeedle = lowerNeedle.charCodeAt(nLen - 1) === 0x28;
+  const skipUrls = lowerNeedle !== 'url(';
   const len = value.length;
   let i = from;
   while (i < len) {
     const c = value.charCodeAt(i);
     if (c === 0x22 || c === 0x27) {
-      const quote = c;
-      i++;
-      while (i < len) {
-        const d = value.charCodeAt(i);
-        if (d === 0x5c) {
-          i += 2;
-          continue;
-        }
-        if (d === quote) {
-          i++;
-          break;
-        }
-        i++;
-      }
+      i = skipQuotedString(value, i, c) + 1;
       continue;
     }
-    if (value.startsWith(needle, i)) return i;
+    if (
+      skipUrls &&
+      (c === 0x75 || c === 0x55) &&
+      (i === 0 || !isCssIdentChar(value.charCodeAt(i - 1))) &&
+      startsWithAsciiLower(value, 'url(', i)
+    ) {
+      i = skipUrlSpan(value, i + 3);
+      continue;
+    }
+    if (
+      (c === firstLower || c === firstUpper) &&
+      (!isFnNeedle || i === 0 || !isCssIdentChar(value.charCodeAt(i - 1))) &&
+      startsWithAsciiLower(value, lowerNeedle, i)
+    ) {
+      return i;
+    }
     i++;
   }
   return -1;

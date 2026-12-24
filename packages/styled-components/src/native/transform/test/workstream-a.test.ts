@@ -443,7 +443,7 @@ describe('spec aliases & shorthands', () => {
     it('extracts caret-color and warns on unsupported caret-shape', () => {
       Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' });
       const { result, warnings } = captureWarnings(() => transformDecl('caret', '#00aacc bar'));
-      expect(result).toEqual({ caretColor: '#00aacc', cursorColor: '#00aacc' });
+      expect(result).toEqual({ cursorColor: '#00aacc' });
       expect(warnings.length).toBe(1);
       expect(warnings[0]).toMatch(/caret-shape/);
     });
@@ -451,12 +451,9 @@ describe('spec aliases & shorthands', () => {
     it('accepts caret-shape before caret-color and bare caret-color', () => {
       Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' });
       expect(captureWarnings(() => transformDecl('caret', 'block red')).result).toEqual({
-        caretColor: 'red',
         cursorColor: 'red',
       });
-      expect(captureWarnings(() => transformDecl('caret', 'auto')).result).toEqual({
-        caretColor: 'auto',
-      });
+      expect(captureWarnings(() => transformDecl('caret', 'auto')).result).toEqual({});
     });
   });
 

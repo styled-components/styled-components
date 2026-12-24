@@ -32,13 +32,15 @@ export function buildPublishedParentValue(
   cache: ParentPublishCache,
   parent: ParentContextValue,
   styledComponentId: string,
-  elementType: NativeTarget
+  elementType: NativeTarget,
+  onDescendantFocusChange?: (focused: boolean) => void
 ): ParentContextValue {
   const cached = cache.publishedValue;
   if (
     cached !== null &&
     cache.publishedKeyParentCtx === parent &&
-    cache.publishedKeyElementType === elementType
+    cache.publishedKeyElementType === elementType &&
+    cache.publishedKeyFocusCallback === onDescendantFocusChange
   ) {
     return cached;
   }
@@ -51,25 +53,26 @@ export function buildPublishedParentValue(
         ? [parentId]
         : inherited.concat(parentId);
   const value: ParentContextValue = {
+    ancestors,
     parentId: styledComponentId,
     parentTarget: elementType,
-    ancestors,
-    siblingIndex: -1,
-    totalSiblings: 0,
     prevSiblingId: null,
-    prevSiblingTarget: null,
     prevSiblings: EMPTY_PREV_SIBLINGS,
     prevSiblingsCount: 0,
+    prevSiblingTarget: null,
+    siblingIndex: -1,
     siblingIndexOfType: -1,
-    totalSiblingsOfType: 0,
     siblings: EMPTY_SIBLINGS,
+    totalSiblings: 0,
+    totalSiblingsOfType: 0,
   };
+  if (onDescendantFocusChange !== undefined) {
+    value.onDescendantFocusChange = onDescendantFocusChange;
+  }
   cache.publishedKeyParentCtx = parent;
   cache.publishedKeyElementType = elementType;
+  cache.publishedKeyFocusCallback = onDescendantFocusChange;
   cache.publishedValue = value;
-  // Per-child cache entries reference the prior published value via
-  // `parentValue`; let `indexStyledChildren` invalidate them lazily
-  // when its entry-by-entry compare mismatches.
   return value;
 }
 
@@ -95,10 +98,11 @@ export interface ParentPublishCache extends CascadeHolder {
    * appearing or leaving never moves them.
    */
   blendLayerSlot: boolean;
-  publishedKeyParentCtx: ParentContextValue | null;
-  publishedKeyElementType: NativeTarget | null;
-  publishedValue: ParentContextValue | null;
   perChild: Array<PerChildCacheEntry | null>;
+  publishedKeyElementType: NativeTarget | null;
+  publishedKeyFocusCallback: ((focused: boolean) => void) | undefined;
+  publishedKeyParentCtx: ParentContextValue | null;
+  publishedValue: ParentContextValue | null;
   /** Stable SiblingsList wrapper; `entries` is mutated each render. */
   siblingsList: SiblingsList | null;
   /** The `Pressable` state wrap's own slot holder, so its rest and pressed values never replace the body's cached ones. */
@@ -109,10 +113,11 @@ export function createParentPublishCache(): ParentPublishCache {
   return {
     blendLayerSlot: false,
     cascadeSlot: null,
-    publishedKeyParentCtx: null,
-    publishedKeyElementType: null,
-    publishedValue: null,
     perChild: [],
+    publishedKeyElementType: null,
+    publishedKeyFocusCallback: undefined,
+    publishedKeyParentCtx: null,
+    publishedValue: null,
     siblingsList: null,
     stateHolder: null,
   };

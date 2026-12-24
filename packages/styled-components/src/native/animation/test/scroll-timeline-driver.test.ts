@@ -14,6 +14,7 @@ import {
   buildScrollProgressNode,
   createScrollTimelineEntry,
   resolveNativeViewTag,
+  scrollTimelineKey,
 } from '../../scrollTimeline';
 import type { AnimationDescriptor } from '../types';
 
@@ -93,4 +94,38 @@ it('the native pair shadow tracks setValue (echo path observability)', () => {
   const node = buildScrollProgressNode(scrollDescriptor(), entry, 'block', null, true);
   (entry.offsetYNative as Animated.Value).setValue(200);
   expect((node as any).__getValue()).toBeCloseTo(0.5, 5);
+});
+
+it('keeps inputRange monotonically non-decreasing for tiny fractional trailing iterations', () => {
+  const entry = createScrollTimelineEntry('block')!;
+  entry.extentY = 400;
+  const desc: AnimationDescriptor = {
+    ...scrollDescriptor(),
+    timingFunction: { kind: 'linear' },
+    iterationCount: 1.0000005,
+  };
+  expect(() => buildScrollProgressNode(desc, entry, 'block', null, true)).not.toThrow();
+});
+
+it('scrollTimelineKey varies by entry identity and view scrollPadding', () => {
+  const a = createScrollTimelineEntry('block')!;
+  const b = createScrollTimelineEntry('block')!;
+  a.extentY = 400;
+  b.extentY = 400;
+  const desc = scrollDescriptor();
+  expect(scrollTimelineKey(desc, a, 'block', null, true)).not.toBe(
+    scrollTimelineKey(desc, b, 'block', null, true)
+  );
+
+  const viewDesc: AnimationDescriptor = {
+    ...desc,
+    timeline: { kind: 'view', axis: 'block', inset: 'auto' },
+  };
+  const subject = { x: 0, y: 100, width: 200, height: 50 };
+  a.viewportH = 400;
+  a.scrollPadding = { top: 0, right: 0, bottom: 0, left: 0 };
+  const k1 = scrollTimelineKey(viewDesc, a, 'block', subject, true);
+  a.scrollPadding = { top: 20, right: 0, bottom: 0, left: 0 };
+  const k2 = scrollTimelineKey(viewDesc, a, 'block', subject, true);
+  expect(k1).not.toBe(k2);
 });

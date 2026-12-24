@@ -74,6 +74,25 @@ describe('@supports spec compliance (CSS Conditional 3 §6)', () => {
       expect(matchSupports('(corner-shape: scoop)')).toBe(false);
       expect(warnSpy).not.toHaveBeenCalled();
     });
+
+    it('accepts uppercase keywords, var(), and dynamic functions on RN enum properties', () => {
+      expect(matchSupports('(display: FLEX)')).toBe(true);
+      expect(matchSupports('(display: var(--d))')).toBe(true);
+      expect(matchSupports('(flex-direction: if(style(--row: 1): row; else: column))')).toBe(true);
+      expect(matchSupports('(display: block)')).toBe(false);
+    });
+
+    it('accepts valid no-op lowering declarations that emit empty partials without warning', () => {
+      expect(matchSupports('(caret-color: auto)')).toBe(true);
+      expect(matchSupports('(text-wrap: wrap)')).toBe(true);
+      expect(matchSupports('(text-wrap: auto)')).toBe(true);
+      expect(matchSupports('(text-wrap-mode: wrap)')).toBe(true);
+      expect(matchSupports('(text-wrap-style: auto)')).toBe(true);
+      expect(matchSupports('(max-width: initial)')).toBe(true);
+      expect(matchSupports('(max-height: initial)')).toBe(true);
+      expect(matchSupports('(white-space: normal)')).toBe(true);
+      expect(matchSupports('(text-wrap: garbage)')).toBe(false);
+    });
   });
 
   describe('boolean algebra', () => {

@@ -159,6 +159,24 @@ describe('parseEasing', () => {
     expect(parseEasing('not-a-thing')).toBeNull();
     expect(parseEasing('')).toBeNull();
   });
+
+  it('parses keywords and function names case-insensitively', () => {
+    expect(parseEasing('LINEAR')).toEqual({ kind: 'linear' });
+    expect(parseEasing('EASE-IN')).toEqual({ kind: 'cubic-bezier', p: [0.42, 0, 1, 1] });
+    expect(parseEasing('CUBIC-BEZIER(0.1, 0.2, 0.3, 0.4)')).toEqual({
+      kind: 'cubic-bezier',
+      p: [0.1, 0.2, 0.3, 0.4],
+    });
+    expect(parseEasing('STEPS(4, JUMP-END)')).toEqual({ kind: 'steps', n: 4, jump: 'jump-end' });
+    expect(parseEasing('LINEAR(0, 0.5 50%, 1)')).toEqual({
+      kind: 'linear-stops',
+      stops: [
+        [0, 0],
+        [0.5, 0.5],
+        [1, 1],
+      ],
+    });
+  });
 });
 
 describe('evaluateCubicBezier', () => {
@@ -171,6 +189,13 @@ describe('evaluateCubicBezier', () => {
     // Symmetric curve: midpoint should be 0.5.
     const mid = evaluateCubicBezier(0.42, 0, 0.58, 1, 0.5);
     expect(mid).toBeCloseTo(0.5, 2);
+  });
+
+  it('falls back to bisection when Newton derivative nears zero or overshoots', () => {
+    // cubic-bezier(1, 0, 0, 1) has dx/dt = 0 at t = 0.5. At x = 0.49,
+    // Newton seeded at t = 0.49 overshoots outside [0, 1]; true t ≈ 0.3646, y ≈ 0.3014.
+    const y = evaluateCubicBezier(1, 0, 0, 1, 0.49);
+    expect(y).toBeCloseTo(0.3014, 3);
   });
 });
 

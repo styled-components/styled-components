@@ -3,10 +3,12 @@ import {
   getReactNativePlatformOS,
   getUserCallSite,
   resetWarningsForTest,
+  runWithWarningsSuppressed,
   warnIfAndroidSkew,
   warnIfIosGatedFilter,
   warnIfNativeCssVar,
   warnIfUnsupportedVerticalAlign,
+  warnOnce,
 } from '../dev';
 
 describe('warnIfAndroidSkew', () => {
@@ -23,7 +25,7 @@ describe('warnIfAndroidSkew', () => {
     Object.defineProperty(Platform, 'OS', { value: realOS, configurable: true });
   });
 
-  function setPlatform(os: 'ios' | 'android' | 'web' | 'windows'): void {
+  function setPlatform(os: 'ios' | 'android' | 'web' | 'windows' | 'macos'): void {
     Object.defineProperty(Platform, 'OS', { value: os, configurable: true });
   }
 
@@ -104,7 +106,7 @@ describe('warnIfUnsupportedVerticalAlign', () => {
     Object.defineProperty(Platform, 'OS', { value: realOS, configurable: true });
   });
 
-  function setPlatform(os: 'ios' | 'android' | 'web' | 'windows'): void {
+  function setPlatform(os: 'ios' | 'android' | 'web' | 'windows' | 'macos'): void {
     Object.defineProperty(Platform, 'OS', { value: os, configurable: true });
   }
 
@@ -144,6 +146,13 @@ describe('warnIfUnsupportedVerticalAlign', () => {
     expect(warnSpy.mock.calls[0][0]).toMatch(/`vertical-align: middle` has no effect on Windows/);
   });
 
+  it('warns when middle is set on macOS', () => {
+    setPlatform('macos');
+    warnIfUnsupportedVerticalAlign('middle');
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0][0]).toMatch(/`vertical-align: middle` has no effect on macOS/);
+  });
+
   it('does NOT warn on web', () => {
     setPlatform('web');
     warnIfUnsupportedVerticalAlign('middle');
@@ -174,18 +183,23 @@ describe('warnIfIosGatedFilter and getReactNativePlatformOS', () => {
     Object.defineProperty(Platform, 'OS', { value: realOS, configurable: true });
   });
 
-  function setPlatform(os: 'ios' | 'android' | 'web' | 'windows'): void {
+  function setPlatform(os: 'ios' | 'android' | 'web' | 'windows' | 'macos'): void {
     Object.defineProperty(Platform, 'OS', { value: os, configurable: true });
   }
 
   // Filter Effects 1, 5: "Name: filter / Value: none | <filter-value-list> /
-  // Initial: none". iOS gates non-brightness/opacity functions behind the
-  // experimental release level; Windows does not render filter chains yet.
-  it('warns on gated filter functions on iOS, but not brightness() or opacity()', () => {
+  // Initial: none". iOS and macOS gate non-brightness/opacity functions behind
+  // the experimental release level; Windows does not render filter chains yet.
+  it('warns on gated filter functions on iOS and macOS, but not brightness() or opacity()', () => {
     setPlatform('ios');
     warnIfIosGatedFilter('blur(4px)');
     expect(warnSpy).toHaveBeenCalledTimes(1);
     expect(warnSpy.mock.calls[0][0]).toMatch(/iOS does not render/);
+
+    setPlatform('macos');
+    warnIfIosGatedFilter('blur(4px)');
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+    expect(warnSpy.mock.calls[1][0]).toMatch(/macOS does not render/);
 
     warnSpy.mockClear();
     warnIfIosGatedFilter('brightness(1.2) opacity(0.8)');
@@ -361,5 +375,33 @@ describe('warning call-site picker', () => {
       '    at userComponent (/Users/me/bundles/app/Card.tsx:5:1)',
     ].join('\n');
     expect(getUserCallSite(stack)).toBe('at userComponent (/Users/me/bundles/app/Card.tsx:5:1)');
+  });
+});
+
+describe('cross-bundle warnSuppressed singleton', () => {
+  it('stores suppression state on globalThis via Symbol.for', () => {
+    const sym = Symbol.for('styled-components.native.warnSuppressed');
+    const g = globalThis as Record<symbol, boolean | undefined>;
+    expect(g[sym]).toBeFalsy();
+    runWithWarningsSuppressed(() => {
+      expect(g[sym]).toBe(true);
+    });
+    expect(g[sym]).toBe(false);
+  });
+
+  it('honors external globalThis suppression when warnOnce runs', () => {
+    resetWarningsForTest();
+    const sym = Symbol.for('styled-components.native.warnSuppressed');
+    const g = globalThis as Record<symbol, boolean | undefined>;
+    const spy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const prev = g[sym];
+    g[sym] = true;
+    try {
+      warnOnce('test-cross-bundle-suppressed', 'should not print');
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      g[sym] = prev;
+      spy.mockRestore();
+    }
   });
 });

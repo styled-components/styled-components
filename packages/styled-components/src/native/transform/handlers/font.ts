@@ -60,7 +60,7 @@ const SYSTEM_FONT_KEYWORDS = new Set([
   'status-bar',
 ]);
 
-function warnFontUnsupported(reason: 'width' | 'relative' | 'system', value: string): void {
+function warnFontUnsupported(reason: 'width' | 'system', value: string): void {
   if (!__DEV__) return;
   if (reason === 'width') {
     warnOnce(
@@ -68,16 +68,6 @@ function warnFontUnsupported(reason: 'width' | 'relative' | 'system', value: str
       '`font: ' +
         value +
         '` uses a font-width / font-stretch keyword. React Native does not control glyph width; the declaration is ignored. rn-web keeps the authored value. Remove the keyword and pick a font family that has the width you want.',
-      value
-    );
-    return;
-  }
-  if (reason === 'relative') {
-    warnOnce(
-      'native-font-relative-size-unsupported',
-      '`font: ' +
-        value +
-        '` uses a relative-size keyword (smaller / larger), which React Native does not support. Use a specific length such as `14px`.',
       value
     );
     return;

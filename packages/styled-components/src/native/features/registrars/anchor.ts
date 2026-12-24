@@ -4,7 +4,6 @@ import { registerAnchorPack } from '../registry';
 
 const ANCHOR_PACK = {
   buildAnchorResolver,
-  positionAreaHandler,
 };
 
 /**

@@ -1,12 +1,7 @@
-import {
-  hasRelativeFromPrefix,
-  isStaticColorToken,
-  staticColorFunctionToHex,
-} from '../../transform/polyfills/colorMath';
+import { isStaticColorToken, staticColorFunctionToHex } from '../../transform/polyfills/colorMath';
 import { registerColorMathPack } from '../registry';
 
 const COLOR_MATH_PACK = {
-  hasRelativeFromPrefix,
   isStaticColorToken,
   staticColorFunctionToHex,
 };

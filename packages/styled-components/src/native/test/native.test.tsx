@@ -26,6 +26,8 @@ import {
 } from '../../test/nativeHarness';
 import hoistNonReactStatics from '../../utils/hoist';
 import { PARENT_SLOT_PROP, type ParentContextValue, useParentContext } from '../ParentContext';
+import { getAnimationAdapter, setAnimationAdapter } from '../animation/types';
+import { FixedPortalHost } from '../fixedPortal';
 import { resetWarningsForTest } from '../transform/dev';
 
 // NOTE: These tests are like the ones for Web but a "light-version" of them
@@ -2307,8 +2309,8 @@ describe('native', () => {
         borderTopWidth: style.borderTopWidth,
         borderWidth: style.borderWidth,
         padding: style.padding,
-        paddingBottom: style.paddingBottom,
-        paddingTop: style.paddingTop,
+        paddingBlockEnd: style.paddingBlockEnd,
+        paddingBlockStart: style.paddingBlockStart,
         rowGap: style.rowGap,
         width: style.width,
       }).toEqual({
@@ -2317,8 +2319,8 @@ describe('native', () => {
         borderTopWidth: 0,
         borderWidth: 0,
         padding: 0,
-        paddingBottom: 0,
-        paddingTop: 0,
+        paddingBlockEnd: 0,
+        paddingBlockStart: 0,
         rowGap: 0,
         width: 0,
       });
@@ -2420,10 +2422,10 @@ describe('native', () => {
     // memoization caches both the published value and the indexed
     // children across renders with stable inputs.
     it('publishes a reference-stable ParentContext value across re-renders', () => {
-      const { ParentContext } = require('../ParentContext');
+      const { useParentContext } = require('../ParentContext');
       const seen: unknown[] = [];
       function ContextSpy() {
-        const v = React.useContext(ParentContext);
+        const v = useParentContext();
         seen.push(v);
         return null;
       }
@@ -2451,10 +2453,10 @@ describe('native', () => {
     });
 
     it('per-child Provider values stay reference-stable when children are unchanged', () => {
-      const { ParentContext } = require('../ParentContext');
+      const { useParentContext } = require('../ParentContext');
       const seenByName: Record<string, unknown[]> = {};
       function ContextSpy({ name }: { name: string }) {
-        const v = React.useContext(ParentContext);
+        const v = useParentContext();
         (seenByName[name] = seenByName[name] || []).push(v);
         return null;
       }
@@ -3924,6 +3926,223 @@ describe('a styled child of a target that clones its only child', () => {
       expect(received.map(props => PARENT_SLOT_PROP in props)).toEqual([false]);
       // The position it carried was still read.
       expect(mergeStyle(received[0].style).color).toBe('red');
+    });
+  });
+
+  describe('runtime simplify fixes', () => {
+    it('shares NativeStyleContext and warnOnce deduplication across module reloads', () => {
+      let otherNativeStyleCtx: unknown;
+      let otherWarnOnce: typeof import('../../utils/warnOnce');
+
+      jest.isolateModules(() => {
+        otherNativeStyleCtx = require('../NativeStyleContext').NativeStyleContext;
+        otherWarnOnce = require('../../utils/warnOnce');
+      });
+
+      const currentNativeStyleCtx = require('../NativeStyleContext').NativeStyleContext;
+      expect(otherNativeStyleCtx).toBe(currentNativeStyleCtx);
+
+      const currentWarnOnce =
+        require('../../utils/warnOnce') as typeof import('../../utils/warnOnce');
+      currentWarnOnce.resetWarnOnce();
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        currentWarnOnce.warnOnce('cross-bundle-test-code', 'first');
+        otherWarnOnce!.warnOnce('cross-bundle-test-code', 'second');
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(otherWarnOnce!.hasWarned('cross-bundle-test-code')).toBe(true);
+        otherWarnOnce!.resetWarnOnce();
+        expect(currentWarnOnce.hasWarned('cross-bundle-test-code')).toBe(false);
+      } finally {
+        warnSpy.mockRestore();
+        currentWarnOnce.resetWarnOnce();
+      }
+    });
+
+    it('defines toString() returning .styledComponentId and excludes it from hoist', () => {
+      const TargetWithToString = Object.assign((props: ViewProps) => <View {...props} />, {
+        toString: () => 'custom-target-toString',
+      });
+      const Comp = styled(TargetWithToString)`
+        color: red;
+      `;
+      expect(Comp.toString()).toBe('.' + Comp.styledComponentId);
+      expect(`${Comp}`).toBe('.' + Comp.styledComponentId);
+    });
+
+    it('does not forward an own as: undefined prop when forwardedAs is undefined', () => {
+      let received: Record<string, unknown> = {};
+      const Probe = (props: Record<string, unknown>) => {
+        received = props;
+        return <View />;
+      };
+      const Comp = styled(Probe)`
+        padding-top: 4px;
+      `;
+      TestRenderer.create(<Comp forwardedAs={undefined} />);
+      expect('as' in received).toBe(false);
+    });
+
+    it('treats static primitives and styled component refs as static in scanRules without cross-contaminating flags', () => {
+      const GAP = 16;
+      const StaticWithPrimitives = styled.View`
+        padding-top: ${GAP}px;
+        ${false}
+        ${null}
+        ${undefined}
+      `;
+      expect(StaticWithPrimitives.nativeStyle.staticEligible).toBe(true);
+      const tree = TestRenderer.create(<StaticWithPrimitives />);
+      expect(mergeStyle(tree.root.findByType(View).props.style).paddingTop).toBe(16);
+
+      const ParentWithFlags = styled.View`
+        position: fixed;
+        top: env(safe-area-inset-top);
+      `;
+      const ChildReferencingParent = styled.View`
+        ${ParentWithFlags} & {
+          opacity: 0.5;
+        }
+      `;
+      expect(ChildReferencingParent.nativeStyle.usesAnchorFunctions).toBe(false);
+      expect(ChildReferencingParent.nativeStyle.usesSafeAreaInsets).toBe(false);
+      expect(ChildReferencingParent.nativeStyle.usesFixedPosition).toBe(false);
+    });
+
+    it('scans multi-hyphen animation longhands, uppercase CSS, and object @starting-style rules', () => {
+      const MultiHyphen = styled.View`
+        transition-timing-function: ease-in;
+      `;
+      expect((MultiHyphen.nativeStyle as any).usesAnimations).toBe(true);
+
+      const UpperFixed = styled.View`
+        POSITION: FIXED;
+      `;
+      expect((UpperFixed.nativeStyle as any).usesFixedPosition).toBe(true);
+
+      const UpperFocusWithin = styled.View`
+        &:FOCUS-WITHIN {
+          opacity: 0.5;
+        }
+      `;
+      expect((UpperFocusWithin.nativeStyle as any).usesFocusWithin).toBe(true);
+
+      const UpperSnapped = styled.View`
+        &:SNAPPED {
+          opacity: 1;
+        }
+      `;
+      expect((UpperSnapped.nativeStyle as any).usesSnapped).toBe(true);
+
+      const UpperAnchor = styled.View`
+        top: ANCHOR(--a bottom);
+      `;
+      expect(UpperAnchor.nativeStyle.usesAnchorFunctions).toBe(true);
+
+      const UpperSafeArea = styled.View`
+        padding-top: ENV(SAFE-AREA-INSET-TOP);
+      `;
+      expect(UpperSafeArea.nativeStyle.usesSafeAreaInsets).toBe(true);
+
+      const ObjStartingStyle = styled.View({
+        '@starting-style': { opacity: 0 },
+      } as any);
+      expect((ObjStartingStyle.nativeStyle as any).usesAnimations).toBe(true);
+    });
+
+    it('strips $$nativeStyle before attrs and interpolation functions see props', () => {
+      let sawInAttrs = false;
+      let sawInInterp = false;
+      const Comp = styled.View.attrs((p: Record<string, unknown>) => {
+        if ('$$nativeStyle' in p) sawInAttrs = true;
+        return {};
+      })`
+        opacity: ${(p: Record<string, unknown>) => {
+          if ('$$nativeStyle' in p) sawInInterp = true;
+          return 1;
+        }};
+      `;
+      TestRenderer.create(<Comp />);
+      expect(sawInAttrs).toBe(false);
+      expect(sawInInterp).toBe(false);
+    });
+
+    it('skips rendering FixedPortalOverlay View when no fixed portals are mounted and forwards ThemeContext when mounted', () => {
+      const emptyTree = TestRenderer.create(<FixedPortalHost />);
+      expect(emptyTree.root.findAllByType(View).length).toBe(0);
+
+      const FixedBox = styled.View`
+        position: fixed;
+        top: 0px;
+      `;
+      const ThemedText = styled.Text`
+        color: ${p => (p.theme as { accent?: string }).accent ?? 'black'};
+      `;
+      const tree = TestRenderer.create(
+        <FixedPortalHost>
+          <ThemeProvider theme={{ accent: '#ff00aa' }}>
+            <FixedBox>
+              <ThemedText>hello</ThemedText>
+            </FixedBox>
+          </ThemeProvider>
+        </FixedPortalHost>
+      );
+      const text = tree.root.findByType(Text);
+      expect(mergeStyle(text.props.style).color).toBe('#ff00aa');
+    });
+
+    it('warns once per invalid special-case prop on a component and resets via resetWarningsForTest', () => {
+      resetWarningsForTest();
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        const BadView = styled.View`
+          line-clamp: 2;
+          caret-color: red;
+        `;
+        TestRenderer.create(<BadView />);
+        const specialCaseMsgs = () =>
+          warnSpy.mock.calls.map(c => String(c[0])).filter(m => m.includes('only works on'));
+        expect(specialCaseMsgs()).toHaveLength(3);
+        expect(specialCaseMsgs().some(m => m.includes('line-clamp'))).toBe(true);
+        expect(specialCaseMsgs().some(m => m.includes('caret-color'))).toBe(true);
+
+        resetWarningsForTest();
+        TestRenderer.create(<BadView />);
+        expect(specialCaseMsgs()).toHaveLength(6);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('preserves animOut.isolate3d inside GridPublisher and ContainerPublisher', () => {
+      const prevAdapter = getAnimationAdapter();
+      setAnimationAdapter({
+        useAnimatedStyle: input => ({
+          elementType: input.target,
+          isolate3d: true,
+          style: input.resolved,
+        }),
+      });
+      try {
+        const ContainerBox = styled.View`
+          container-type: inline-size;
+          transition: transform 200ms;
+        `;
+        const cTree = TestRenderer.create(<ContainerBox testID="c-host" />);
+        const cWrappers = cTree.root.findAll(n => n.type === View && n.props.collapsable === false);
+        expect(cWrappers.length).toBe(1);
+
+        const GridBox = styled.View`
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          transition: transform 200ms;
+        `;
+        const gTree = TestRenderer.create(<GridBox testID="g-host" />);
+        const gWrappers = gTree.root.findAll(n => n.type === View && n.props.collapsable === false);
+        expect(gWrappers.length).toBe(1);
+      } finally {
+        setAnimationAdapter(prevAdapter);
+      }
     });
   });
 });

@@ -10,8 +10,8 @@ const STYLES = new Set(['auto', 'balance', 'stable', 'pretty']);
 function warnUnsupportedTextWrapStyle(style: string): void {
   if (!__DEV__) return;
   const os = getReactNativePlatformOS();
-  if (os !== 'ios' && os !== 'windows') return;
-  const platform = os === 'windows' ? 'Windows' : 'iOS';
+  if (os !== 'ios' && os !== 'windows' && os !== 'macos') return;
+  const platform = os === 'windows' ? 'Windows' : os === 'macos' ? 'macOS' : 'iOS';
   warnOnce(
     `native-text-wrap-${os}`,
     '`text-wrap: ' +
@@ -68,8 +68,7 @@ function textWrapShorthand(tokens: Token[]): Dict<unknown> | null {
   }
   if (mode === null && style === null) return null;
 
-  const value = mode !== null && style !== null ? mode + ' ' + style : mode !== null ? mode : style;
-  const out: Dict<unknown> = { textWrap: value };
+  const out: Dict<unknown> = {};
   if (mode === 'nowrap') applyTextWrapNowrap(out);
   applyTextWrapStyle(out, style);
   return out;
@@ -81,7 +80,7 @@ function textWrapModeLonghand(tokens: Token[]): Dict<unknown> | null {
   if (!t || t.kind !== TokenKind.Ident || !stream.eof()) return null;
   const name = t.name;
   if (!MODES.has(name)) return null;
-  const out: Dict<unknown> = { textWrapMode: name };
+  const out: Dict<unknown> = {};
   if (name === 'nowrap') applyTextWrapNowrap(out);
   return out;
 }
@@ -92,7 +91,7 @@ function textWrapStyleLonghand(tokens: Token[]): Dict<unknown> | null {
   if (!t || t.kind !== TokenKind.Ident || !stream.eof()) return null;
   const name = t.name;
   if (!STYLES.has(name)) return null;
-  const out: Dict<unknown> = { textWrapStyle: name };
+  const out: Dict<unknown> = {};
   applyTextWrapStyle(out, name);
   return out;
 }

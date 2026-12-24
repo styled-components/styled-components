@@ -19,6 +19,7 @@ import { ensureAst, parse } from '../../parser/parser';
 import { parseSource } from '../../parser/source';
 import * as transform from '../../native/transform';
 import {
+  applyVarDeferred,
   astToNativeStyles,
   toNativeStyles,
   NativeStyles,
@@ -1407,5 +1408,127 @@ describe('compiling a filled AST', () => {
     expect(cond.conditional[0].styles.top).toBe(0);
     expect(warnSpy).toHaveBeenCalled();
     warnSpy.mockRestore();
+  });
+
+  it('folds box-shadow longhands before buildResolver so light-dark() produces a boxShadow resolver', () => {
+    const r = compile('box-shadow-offset: 2px 4px; box-shadow-color: light-dark(red, blue);');
+    expect(r.base.boxShadow).toBeUndefined();
+    expect(r.resolvers).toBeDefined();
+    const boxShadowEntry = r.resolvers!.find(([k]) => k === 'boxShadow');
+    expect(boxShadowEntry).toBeDefined();
+    expect(boxShadowEntry![1]({ colorScheme: 'dark' } as any)).toBe('2px 4px 0 0 blue');
+  });
+
+  it('runs finalizeLayerSentinels in applyVarDeferred for translate, overflow-x, corner-shape, box-shadow, and background-position-x', () => {
+    const customProps = new Map<string, string>([
+      ['--dx', '10px'],
+      ['--ox', 'hidden'],
+      ['--cs', 'square'],
+      ['--off', '2px 4px'],
+      ['--col', 'red'],
+      ['--px', '20px'],
+    ]);
+    const out = applyVarDeferred(
+      [
+        ['translate', 'var(--dx)', false],
+        ['overflow-x', 'var(--ox)', false],
+        ['corner-shape', 'var(--cs)', false],
+        ['box-shadow-offset', 'var(--off)', false],
+        ['box-shadow-color', 'var(--col)', false],
+        ['background-position-x', 'var(--px)', false],
+      ],
+      customProps
+    );
+    expect(out.normal).toBeDefined();
+    expect(out.normal!.transform).toBe('translateX(10px)');
+    expect(out.normal!.overflow).toBe('hidden');
+    expect(out.normal!.borderTopLeftRadius).toBe(0);
+    expect(out.normal!.boxShadow).toBe('2px 4px 0 0 red');
+    expect(out.normal!.backgroundPosition).toBe('20px 0%');
+    for (const k of Object.keys(out.normal!)) {
+      expect(k.startsWith('__sc')).toBe(false);
+    }
+  });
+
+  it('defers var( --x) and VAR(--x) case-insensitively and resolves them via applyVarDeferred', () => {
+    const r = compile('width: var( --w); height: VAR(--h);');
+    expect(r.base.width).toBeUndefined();
+    expect(r.base.height).toBeUndefined();
+    expect(r.varDeferred).toHaveLength(2);
+    const resolved = applyVarDeferred(
+      r.varDeferred!,
+      new Map([
+        ['--w', '120px'],
+        ['--h', '80px'],
+      ])
+    );
+    expect(resolved.normal).toEqual({ height: 80, width: 120 });
+  });
+
+  it('deletes base.top in extractSticky when stickyTop is extracted', () => {
+    const r = compile('position: sticky; top: 20px; height: 40px;');
+    expect(r.sticky).toBe(true);
+    expect(r.stickyTop).toBe(20);
+    expect(r.base.position).toBeUndefined();
+    expect(r.base.top).toBeUndefined();
+    expect(r.base.height).toBe(40);
+  });
+
+  it('preserves --token: fit-content and drops case-insensitive / !important fit-content on normal props', () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const custom = compile('--token: fit-content;');
+      expect(custom.customProperties?.get('--token')).toBe('fit-content');
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      const imp = compile('width: fit-content !important; height: FIT-CONTENT;');
+      expect(imp.base.width).toBeUndefined();
+      expect(imp.important?.width).toBeUndefined();
+      expect(imp.base.height).toBeUndefined();
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('reserves blendLayerSlot for conditional standalone background-image url() and image-set()', () => {
+    const urlCond = compile(
+      '@media (prefers-color-scheme: dark) { background-image: url(https://example.com/a.png); }'
+    );
+    expect(urlCond.blendLayerSlot).toBe(true);
+
+    const imageSetCond = compile(
+      '&:hover { background-image: image-set(url(https://example.com/a.png) 1x); }'
+    );
+    expect(imageSetCond.blendLayerSlot).toBe(true);
+
+    const gradCond = compile(
+      '@media (prefers-color-scheme: dark) { background-image: linear-gradient(red, blue); }'
+    );
+    expect(gradCond.blendLayerSlot).toBeUndefined();
+  });
+
+  it('does not misclassify var( inside ident-prefixed names or unquoted url() spans as var()', () => {
+    const r = compile('background-image: url(https://example.com/var(1).png);');
+    expect(r.varDeferred).toBeUndefined();
+    expect(r.base.backgroundImage).toBe('url(https://example.com/var(1).png)');
+
+    const r2 = compile('background-image: url(https://example.com/navar(1).png);');
+    expect(r2.varDeferred).toBeUndefined();
+    expect(r2.base.backgroundImage).toBe('url(https://example.com/navar(1).png)');
+  });
+
+  it('folds static sibling foldable longhands together with var() foldable longhands in applyVarDeferred', () => {
+    const shadow = compile('box-shadow-offset: 2px 4px; box-shadow-color: var(--col);');
+    expect(shadow.base.boxShadow).toBeUndefined();
+    expect(shadow.varDeferred).toBeDefined();
+    const resolvedShadow = applyVarDeferred(shadow.varDeferred!, new Map([['--col', 'red']]));
+    expect(resolvedShadow.normal?.boxShadow).toBe('2px 4px 0 0 red');
+
+    const transform = compile('rotate: 45deg; translate: var(--dx);');
+    expect(transform.base.transform).toBeUndefined();
+    expect(transform.varDeferred).toBeDefined();
+    const resolvedTransform = applyVarDeferred(transform.varDeferred!, new Map([['--dx', '10px']]));
+    expect(resolvedTransform.normal?.transform).toBe('translateX(10px) rotate(45deg)');
   });
 });

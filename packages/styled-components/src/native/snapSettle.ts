@@ -1,7 +1,7 @@
 import React from 'react';
-import { useComposedRef, type ElementProps } from './composeRef';
-import type { ScrollTimelineEntry } from './scrollTimeline';
 import type { GestureResponderEvent, NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
+import { type ElementProps, useComposedRef } from './composeRef';
+import { type ScrollTimelineEntry, updateSnappedState } from './scrollTimeline';
 
 /**
  * Quiet window after the last scroll-ish event before the rest position
@@ -103,6 +103,9 @@ export function useSnapSettle(
       if (r !== null && typeof r.scrollTo === 'function') {
         r.scrollTo(horizontal ? { animated: true, x: target } : { animated: true, y: target });
       }
+    }
+    if (entry.snapTargets.targets.size > 0) {
+      updateSnappedState(entry, horizontal ? 'x' : 'y', target, viewport, max);
     }
   };
   const schedule = () => {

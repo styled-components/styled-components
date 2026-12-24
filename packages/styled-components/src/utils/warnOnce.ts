@@ -1,4 +1,9 @@
-const warned: Set<string> = /* @__PURE__ */ new Set();
+const WARNED_KEY = Symbol.for('styled-components.warnOnce.warned');
+const globalWithWarned = globalThis as Record<symbol, unknown>;
+
+const warned: Set<string> =
+  (globalWithWarned[WARNED_KEY] as Set<string> | undefined) ??
+  ((globalWithWarned[WARNED_KEY] = /* @__PURE__ */ new Set<string>()) as Set<string>);
 
 /** Compute the dedupe key from `code` + optional `dedupeSuffix`. */
 export function warnKey(code: string, dedupeSuffix?: string): string {

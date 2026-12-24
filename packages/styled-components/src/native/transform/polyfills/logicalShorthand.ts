@@ -28,16 +28,16 @@ function twoValue(tokens: Token[], startKey: string, endKey: string): Dict<unkno
 }
 
 function marginInlineShorthand(tokens: Token[]) {
-  return twoValue(tokens, 'marginStart', 'marginEnd');
+  return twoValue(tokens, 'marginInlineStart', 'marginInlineEnd');
 }
 function marginBlockShorthand(tokens: Token[]) {
-  return twoValue(tokens, 'marginTop', 'marginBottom');
+  return twoValue(tokens, 'marginBlockStart', 'marginBlockEnd');
 }
 function paddingInlineShorthand(tokens: Token[]) {
-  return twoValue(tokens, 'paddingStart', 'paddingEnd');
+  return twoValue(tokens, 'paddingInlineStart', 'paddingInlineEnd');
 }
 function paddingBlockShorthand(tokens: Token[]) {
-  return twoValue(tokens, 'paddingTop', 'paddingBottom');
+  return twoValue(tokens, 'paddingBlockStart', 'paddingBlockEnd');
 }
 function insetInlineShorthand(tokens: Token[]) {
   return twoValue(tokens, 'insetInlineStart', 'insetInlineEnd');

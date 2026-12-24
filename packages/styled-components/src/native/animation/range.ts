@@ -95,7 +95,7 @@ export interface NamedRangeRect {
   endPx: number;
 }
 
-const PERCENT_IN_CALC_RE = /(-?\d*\.?\d+)%/g;
+const PERCENT_IN_CALC_RE = /(-?(?:\d+(?:\.\d+)?|\.\d+))%/g;
 
 /**
  * Resolve an attachment-range boundary to a fraction of its timeline.

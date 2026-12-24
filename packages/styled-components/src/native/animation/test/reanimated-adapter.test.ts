@@ -4,8 +4,13 @@
  * then restores the default Animated adapter for other suites.
  */
 import type { CompiledKeyframes } from '../../../models/compileNative';
-import type { AnimationDescriptor, TransitionDescriptor } from '../types';
+import {
+  mapDescriptorsToCSSLayer,
+  type ReanimatedCSSLayerHost,
+  type ReanimatedMapContext,
+} from '../../reanimated/mapDescriptorsToCSSLayer';
 import type { ResolveEnv } from '../../transform/polyfills/resolvers';
+import type { AnimationDescriptor, TransitionDescriptor } from '../types';
 
 const mockCubicBezier = jest.fn((a: number, b: number, c: number, d: number) => ({
   kind: 'mock-cubicBezier',
@@ -15,7 +20,14 @@ const mockCubicBezier = jest.fn((a: number, b: number, c: number, d: number) => 
   d,
 }));
 const mockSteps = jest.fn((n: number, j: string) => ({ kind: 'mock-steps', n, j }));
+const mockLinear = jest.fn((...stops: unknown[]) => ({ kind: 'mock-linear', stops }));
 const mockCreateAnimatedComponent = jest.fn((c: unknown) => c);
+
+const mockHost: ReanimatedCSSLayerHost = {
+  cubicBezier: mockCubicBezier,
+  linear: mockLinear,
+  steps: mockSteps,
+};
 
 const testResolveEnv: ResolveEnv = {
   media: {
@@ -69,14 +81,15 @@ function transDefaults(partial: Partial<TransitionDescriptor>): TransitionDescri
   };
 }
 
-let mapDescriptors: (
+function mapDescriptors(
   animations: AnimationDescriptor[] | undefined,
   transitions: TransitionDescriptor[] | undefined,
-  ctx?: { keyframes?: CompiledKeyframes[]; env?: ResolveEnv }
-) => Record<string, unknown>;
+  ctx?: ReanimatedMapContext
+): Record<string, unknown> {
+  return mapDescriptorsToCSSLayer(mockHost, animations, transitions, ctx);
+}
 
 beforeAll(() => {
-  jest.resetModules();
   jest.doMock(
     'react-native-reanimated',
     () => ({
@@ -86,13 +99,10 @@ beforeAll(() => {
       },
       cubicBezier: mockCubicBezier,
       steps: mockSteps,
-      linear: jest.fn((...stops: unknown[]) => ({ kind: 'mock-linear', stops })),
+      linear: mockLinear,
     }),
     { virtual: true }
   );
-  ({
-    __mapDescriptorsToCSSLayerForTests: mapDescriptors,
-  } = require('../../reanimated/mapDescriptorsToCSSLayerForTests'));
 });
 
 afterAll(() => {
@@ -419,5 +429,77 @@ describe('reanimated adapter rendered style layers', () => {
 
     expect(declared).toMatchObject({ flex: 1, opacity: 0.5, paddingTop: 10, zIndex: 2 });
     expect(Object.keys(declared).filter(key => /^\d+$/.test(key))).toEqual([]);
+  });
+
+  it('preserves Pressable function style with :active and transition', () => {
+    const { getAnimationAdapter } = require('../types') as typeof import('../types');
+    const adapter = getAnimationAdapter()!;
+    let result!: ReturnType<typeof adapter.useAnimatedStyle>;
+    function Harness() {
+      result = adapter.useAnimatedStyle({
+        compiled: {
+          base: { backgroundColor: 'blue' },
+          keyframes: [],
+          transitions: [
+            transDefaults({
+              durationMs: 200,
+              property: 'opacity',
+              timingFunction: { kind: 'linear' },
+            }),
+          ],
+        } as any,
+        env: testResolveEnv,
+        resolved: ({ pressed }: { pressed: boolean }) => ({
+          backgroundColor: 'blue',
+          opacity: pressed ? 0.5 : 1,
+        }),
+        target: View,
+      });
+      return null;
+    }
+    TestRenderer.act(() => {
+      TestRenderer.create(React.createElement(Harness));
+    });
+    expect(typeof result.style).toBe('function');
+    const fn = result.style as (state: { pressed: boolean }) => Record<string, unknown>;
+    expect(fn({ pressed: false })).toMatchObject({
+      backgroundColor: 'blue',
+      opacity: 1,
+      transitionDuration: 200,
+      transitionProperty: 'opacity',
+    });
+    expect(fn({ pressed: true })).toMatchObject({
+      backgroundColor: 'blue',
+      opacity: 0.5,
+      transitionDuration: 200,
+      transitionProperty: 'opacity',
+    });
+  });
+
+  it('registers animation and transition shorthands when loaded with native/core only', () => {
+    let transitions: unknown;
+    let animations: unknown;
+    jest.isolateModules(() => {
+      jest.doMock(
+        'react-native-reanimated',
+        () => ({
+          __esModule: true,
+          default: { createAnimatedComponent: mockCreateAnimatedComponent },
+          cubicBezier: mockCubicBezier,
+          steps: mockSteps,
+          linear: jest.fn((...stops: unknown[]) => ({ kind: 'mock-linear', stops })),
+        }),
+        { virtual: true }
+      );
+      require('../../core');
+      require('../../reanimated');
+      const { resetNativeStyleCache, toNativeStyles } = require('../../../models/compileNative');
+      resetNativeStyleCache();
+      const stub = { create: <T extends object>(s: T) => s };
+      transitions = toNativeStyles('transition: opacity 200ms linear;', stub).transitions;
+      animations = toNativeStyles('animation: fade 300ms linear;', stub).animations;
+    });
+    expect(transitions).toHaveLength(1);
+    expect(animations).toHaveLength(1);
   });
 });

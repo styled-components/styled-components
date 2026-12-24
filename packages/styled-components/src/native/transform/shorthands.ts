@@ -34,8 +34,6 @@ function getState(): ShorthandRegistryState {
       registry: Object.create(null),
     };
     g[SHORTHAND_SYMBOL] = state;
-  } else if (state.lazyLoaders === undefined) {
-    state.lazyLoaders = Object.create(null);
   }
   return state;
 }

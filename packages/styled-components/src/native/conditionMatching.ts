@@ -2,8 +2,9 @@ import React from 'react';
 import type { ConditionalAttr, ConditionalStyle, NthSpec } from '../models/compileNative';
 import { applyVarDeferred } from '../models/compileNative';
 import type { AncestorHop, HasInner, HasStep, NthOfBranch, PseudoTerm } from '../parser/ast';
-import type { Dict } from '../types';
+import type { BaseObject, Dict, IStyledStatics } from '../types';
 import { EMPTY_ARRAY, EMPTY_OBJECT } from '../utils/empties';
+import isStyledComponent from '../utils/isStyledComponent';
 import type { ContainerContextValue } from './NativeStyleContext';
 import type { ParentContextValue, SiblingInfo } from './ParentContext';
 import { PSEUDO_BIT } from './pseudoBits';
@@ -41,8 +42,7 @@ export function conditionMatches(
     const name = entry.containerName;
     const container = name ? containerCtx.named[name] : containerCtx.nearest;
     if (name && !container) return false;
-    const hasStyle = entry.condition.toLowerCase().indexOf('style(') !== -1;
-    if (!container && !hasStyle) return false;
+    if (!container && entry.condition.toLowerCase().indexOf('style(') === -1) return false;
     CONTAINER_ENV.width = container ? container.width : 0;
     CONTAINER_ENV.height = container ? container.height : 0;
     CONTAINER_ENV.hasContainerSize = container !== null && container !== undefined;
@@ -152,6 +152,15 @@ export function matchConditionals(
   return out;
 }
 
+function ancestorIdAt(
+  ancestors: ReadonlyArray<string>,
+  parentId: string | null,
+  pos: number
+): string {
+  if (parentId !== null && pos === ancestors.length) return parentId;
+  return ancestors[pos];
+}
+
 function matchAncestorChain(
   ancestors: ReadonlyArray<string>,
   parentId: string | null,
@@ -164,23 +173,17 @@ function matchAncestorChain(
   const isLast = stepIdx === chain.length - 1;
   const nextCombinator = step.combinator;
 
-  const idAt = (pos: number): string => {
-    if (parentId !== null && pos === ancestors.length) return parentId;
-    return ancestors[pos];
-  };
-
   if (nextCombinator === 'child') {
     const pos = isLast ? totalLen - 1 : maxPos;
     if (pos < 0 || pos >= totalLen) return false;
-    if (idAt(pos) !== step.id) return false;
+    if (ancestorIdAt(ancestors, parentId, pos) !== step.id) return false;
     if (stepIdx === 0) return true;
     return matchAncestorChain(ancestors, parentId, chain, stepIdx - 1, pos - 1);
   }
 
-  // Descendant: search backwards from maxPos down to 0.
   const start = isLast ? totalLen - 1 : maxPos;
   for (let pos = start; pos >= 0; pos--) {
-    if (idAt(pos) !== step.id) continue;
+    if (ancestorIdAt(ancestors, parentId, pos) !== step.id) continue;
     if (stepIdx === 0) return true;
     if (matchAncestorChain(ancestors, parentId, chain, stepIdx - 1, pos - 1)) return true;
   }
@@ -307,7 +310,7 @@ const STATELESS_PSEUDOS = {
   StatusBar: ENABLED_READ_ONLY,
   Switch: DISABLEABLE,
   Text: DISABLEABLE,
-  TextInput: DISABLEABLE | PSEUDO_BIT.readWrite | PSEUDO_BIT.placeholderShown,
+  TextInput: DISABLEABLE | PSEUDO_BIT.readWrite | PSEUDO_BIT.placeholderShown | PSEUDO_BIT.focus,
   TouchableHighlight: DISABLEABLE,
   // These two clone their one child and apply no `style`, so no state rule on them reaches a host.
   TouchableNativeFeedback: 0,
@@ -378,8 +381,36 @@ export function elementStates(host: string | undefined, forwarded: Dict<unknown>
   return readWrite ? PSEUDO_BIT.readWrite : 0;
 }
 
+/** The bottom of a `styled(styled(...))` chain: a host string, component constructor, or nothing. */
+export type LeafTarget = string | { displayName?: string; name?: string } | null | undefined;
+
+/** Walk down through styled-component wrappers to the innermost native leaf. */
+export function resolveLeafTarget(target: unknown): LeafTarget {
+  let cur: unknown = target;
+  while (cur && isStyledComponent(cur)) {
+    cur = (cur as unknown as IStyledStatics<'native', BaseObject>).target;
+  }
+  return cur as LeafTarget;
+}
+
+const ANIMATED_WRAPPER_NAME_RE = /^(?:Animated|AnimatedComponent|Reanimated)\((.+)\)$/;
+
+/** Resolved leaf display name, unwrapping Animated / Reanimated wrapper names. */
+export function leafName(leaf: LeafTarget): string | undefined {
+  if (typeof leaf === 'string') return leaf;
+  if (leaf == null) return undefined;
+  const name = leaf.displayName || leaf.name;
+  if (name !== undefined && name.charCodeAt(name.length - 1) === 41) {
+    const m = ANIMATED_WRAPPER_NAME_RE.exec(name);
+    if (m !== null) return m[1];
+  }
+  return name;
+}
+
 let reactNativeExports: Dict<unknown> | null | undefined;
-function getReactNativeExports(): Dict<unknown> | null {
+
+/** Cached `react-native` module exports, or `null` when unavailable. */
+export function getReactNativeExports(): Dict<unknown> | null {
   if (reactNativeExports !== undefined) return reactNativeExports;
   let loaded: Dict<unknown> | null;
   try {
@@ -391,7 +422,32 @@ function getReactNativeExports(): Dict<unknown> | null {
   return loaded;
 }
 
-const ANIMATED_WRAPPER_RE = /^Animated\(([^)]+)\)$/;
+const hostNames = new WeakMap<object, string | null>();
+
+/**
+ * The React Native built-in a leaf is, for element-state and function-style rules.
+ * Matches only the `react-native` export itself or an Animated/Reanimated wrapper named after one.
+ */
+export function hostName(leaf: LeafTarget): string | undefined {
+  if (typeof leaf === 'string') return leaf;
+  if (leaf == null) return undefined;
+
+  const cached = hostNames.get(leaf);
+  if (cached !== undefined) return cached === null ? undefined : cached;
+
+  const name = leaf.displayName || leaf.name;
+  let resolved: string | null = null;
+  if (name !== undefined) {
+    const wrapped = ANIMATED_WRAPPER_NAME_RE.exec(name);
+    if (wrapped !== null) {
+      resolved = wrapped[1];
+    } else if (name === PRESSABLE_TARGET || STATELESS_PSEUDO_MASKS.has(name)) {
+      resolved = getReactNativeExports()?.[name] === leaf ? name : null;
+    }
+  }
+  hostNames.set(leaf, resolved);
+  return resolved === null ? undefined : resolved;
+}
 
 /** True when a TextInput has a non-empty placeholder and no value or defaultValue. */
 export function isPlaceholderShown(host: string | undefined, props: Dict<unknown>): boolean {
@@ -407,29 +463,9 @@ export function isPlaceholderShown(host: string | undefined, props: Dict<unknown
   return true;
 }
 
-function elementHostName(el: React.ReactElement): string | undefined {
-  let type: unknown = el.type;
-  while (typeof type === 'function' || (typeof type === 'object' && type !== null)) {
-    const target = (type as { target?: unknown }).target;
-    if (target === undefined || target === type) break;
-    type = target;
-  }
-  if (typeof type === 'string') return type;
-  if (typeof type !== 'function' && (typeof type !== 'object' || type === null)) return undefined;
-  const t = type as { displayName?: string; name?: string };
-  const name = t.displayName || t.name;
-  if (name === undefined) return undefined;
-  const wrapped = ANIMATED_WRAPPER_RE.exec(name);
-  if (wrapped !== null) return wrapped[1];
-  if (name === PRESSABLE_TARGET || STATELESS_PSEUDO_MASKS.has(name)) {
-    return getReactNativeExports()?.[name] === type ? name : undefined;
-  }
-  return undefined;
-}
-
 function matchPseudoTermOnElement(el: React.ReactElement, term: PseudoTerm): boolean {
   const props = el.props as Dict<unknown>;
-  const host = elementHostName(el);
+  const host = hostName(resolveLeafTarget(el.type));
   let matched = false;
   switch (term.pseudo) {
     case 'checked':

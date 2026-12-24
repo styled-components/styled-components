@@ -546,7 +546,10 @@ describe('FixedPortalHost and FixedPortal', () => {
     act(() => {
       tree.update(<App show={false} />);
     });
-    expect(overlay.findAllByProps({ testID: 'modal' })).toHaveLength(0);
+    expect(tree.root.findAllByProps({ testID: 'modal' })).toHaveLength(0);
+    expect(
+      tree.root.findAll(node => node.type === View && node.props.pointerEvents === 'box-none')
+    ).toHaveLength(0);
   });
 
   it('updates portal content when FixedPortal children change', () => {
@@ -623,10 +626,10 @@ describe('FixedPortalHost and FixedPortal', () => {
       position: fixed;
       top: 0px;
     `;
-    const { ParentContext } = require('../ParentContext');
+    const { useParentContext } = require('../ParentContext');
     let seenParentId: string | null = null;
     function Probe() {
-      const ctx = React.useContext(ParentContext) as { parentId: string | null };
+      const ctx = useParentContext() as { parentId: string | null };
       seenParentId = ctx.parentId;
       return null;
     }

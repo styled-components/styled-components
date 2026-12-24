@@ -32,11 +32,7 @@ import styled, { FixedPortalHost, NativeStyleContext, useFixedPortalHost } from 
 import { DEFAULT_CASCADE, DEFAULT_NATIVE_STYLE } from '../NativeStyleContext';
 import { isPlaceholderShown } from '../conditionMatching';
 import { resetResponsiveCache } from '../responsive';
-import {
-  ScrollTimelineContext,
-  createScrollTimelineEntry,
-  setSnappedChild,
-} from '../scrollTimeline';
+import { createScrollTimelineEntry, setSnappedChild } from '../scrollTimeline';
 import { resetWarningsForTest } from '../transform/dev';
 import { pseudoStylesForState, warnInertPseudoStates } from '../pseudoState';
 
@@ -399,9 +395,11 @@ describe('Workstream E: Selectors, Pseudo-Elements & Wave 2 Runtime Glue', () =>
         }
       `;
       const renderer = renderWithHost(
-        <ScrollTimelineContext.Provider value={{ named: {}, nearest: entry }}>
+        <NativeStyleContext.Provider
+          value={{ ...DEFAULT_NATIVE_STYLE, scrollTimeline: { named: {}, nearest: entry } }}
+        >
           <Card testID="card-1" />
-        </ScrollTimelineContext.Provider>
+        </NativeStyleContext.Provider>
       );
       const getStyle = () => flatOf(renderer.root.findByType(View).props.style);
       expect(getStyle().opacity).toBe(0.5);
@@ -1146,10 +1144,12 @@ describe('Workstream E: Selectors, Pseudo-Elements & Wave 2 Runtime Glue', () =>
         }
       `;
       const renderer = renderWithHost(
-        <ScrollTimelineContext.Provider value={{ named: {}, nearest: entry }}>
+        <NativeStyleContext.Provider
+          value={{ ...DEFAULT_NATIVE_STYLE, scrollTimeline: { named: {}, nearest: entry } }}
+        >
           <Card />
           <Card />
-        </ScrollTimelineContext.Provider>
+        </NativeStyleContext.Provider>
       );
       const getOpacities = () =>
         renderer.root.findAllByType(View).map(v => flatOf(v.props.style).opacity);

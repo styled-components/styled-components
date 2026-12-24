@@ -128,7 +128,7 @@ describe('Animated adapter;transitions', () => {
   // describes how the intermediate values used during a transition will be
   // calculated." When the timing curve is already sampled into the
   // interpolation outputRange, the progress timeline must stay linear so
-  // Windows transitions apply E(t) once, not E(E(t)).
+  // Windows transitions apply E(t) once rather than E(E(t)).
   it('uses the JS driver on Windows without double-easing transitions or mid-flight reversals', () => {
     const rn = require('react-native');
     const prevOS = rn.Platform.OS;
@@ -175,6 +175,33 @@ describe('Animated adapter;transitions', () => {
       expect(reversalCfg.outputRange[0]).toBeCloseTo(0.315, 2);
     } finally {
       interpSpy.mockRestore();
+      rn.Platform.OS = prevOS;
+    }
+  });
+
+  // CSS Transitions 1 §2.3 (https://drafts.csswg.org/css-transitions-1/#transition-timing-function-property):
+  // "The transition-timing-function property describes how the intermediate values used during
+  // a transition will be calculated." On react-native-macos 0.83.2 Fabric, native-driver
+  // Animated.timing nodes never advance/complete, so macOS runs on the JS driver.
+  it('uses the JS driver on macOS so transitions and keyframes advance', () => {
+    const rn = require('react-native');
+    const prevOS = rn.Platform.OS;
+    rn.Platform.OS = 'macos';
+    try {
+      const Box = styled.View<{ $opacity: number }>`
+        opacity: ${p => p.$opacity};
+        transition: opacity 200ms ease-in;
+      `;
+      let renderer!: TestRenderer.ReactTestRenderer;
+      act(() => {
+        renderer = track(TestRenderer.create(<Box $opacity={0} />));
+      });
+      act(() => {
+        renderer.update(<Box $opacity={1} />);
+      });
+      expect(timingSpy).toHaveBeenCalledTimes(1);
+      expect(timingSpy.mock.calls[0][1].useNativeDriver).toBe(false);
+    } finally {
       rn.Platform.OS = prevOS;
     }
   });
@@ -2212,6 +2239,443 @@ describe('Animated adapter: lifecycle events (CSS Animations §5.1 / Transitions
     // Genuine unparseable: `currentColor` and gibberish.
     expect(__parseAnimColorForTests('currentColor')).toBeNull();
     expect(__parseAnimColorForTests('not-a-color')).toBeNull();
+  });
+
+  describe('Batch B regression guards', () => {
+    it('rejects malformed rgb() and non-hex # strings in parseAnimColor in linear time', () => {
+      expect(__parseAnimColorForTests('rgb(255)')).toBeNull();
+      expect(__parseAnimColorForTests('rgb(100 50)')).toBeNull();
+      expect(__parseAnimColorForTests('#zzzzzz')).toBeNull();
+      expect(__parseAnimColorForTests('#ggg')).toBeNull();
+      const attack = 'rgb(' + '1'.repeat(2000) + 'x)';
+      const t0 = Date.now();
+      expect(__parseAnimColorForTests(attack)).toBeNull();
+      expect(Date.now() - t0).toBeLessThan(50);
+    });
+
+    it('interpolates non-linear color transitions smoothly instead of snapping on sample 1', () => {
+      const interpSpy = jest.spyOn(Animated.Value.prototype, 'interpolate');
+      try {
+        const Box = styled.View<{ $bg: string }>`
+          background-color: ${p => p.$bg};
+          transition: background-color 300ms ease;
+        `;
+        let renderer!: TestRenderer.ReactTestRenderer;
+        act(() => {
+          renderer = track(TestRenderer.create(<Box $bg="red" />));
+        });
+        act(() => {
+          renderer.update(<Box $bg="blue" />);
+        });
+        expect(interpSpy).toHaveBeenCalled();
+        const cfg = interpSpy.mock.calls[0][0] as { outputRange: string[] };
+        expect(cfg.outputRange.length).toBeGreaterThan(2);
+        expect(cfg.outputRange[1]).not.toBe(cfg.outputRange[cfg.outputRange.length - 1]);
+      } finally {
+        interpSpy.mockRestore();
+      }
+    });
+
+    it('attaches delayed @keyframes animation after delayMs expires and detaches on fill-mode: none completion', () => {
+      jest.useFakeTimers();
+      let finishCb: ((res: { finished: boolean }) => void) | undefined;
+      const timingSpy = jest.spyOn(Animated, 'timing').mockImplementation(
+        () =>
+          ({
+            start: (cb?: (res: { finished: boolean }) => void) => {
+              finishCb = cb;
+            },
+            stop: jest.fn(),
+            reset: jest.fn(),
+          }) as any
+      );
+      try {
+        const Box = styled.View`
+          opacity: 1;
+          animation: fadeOut 200ms linear 100ms none;
+          @keyframes fadeOut {
+            from {
+              opacity: 0.2;
+            }
+            to {
+              opacity: 0;
+            }
+          }
+        `;
+        let renderer!: TestRenderer.ReactTestRenderer;
+        act(() => {
+          renderer = track(TestRenderer.create(<Box />));
+        });
+        const readOpacity = () => {
+          const json = renderer.toJSON() as { props?: { style?: unknown } };
+          const flat = (
+            Array.isArray(json.props?.style)
+              ? Object.assign({}, ...json.props.style.flat(Infinity).filter(Boolean))
+              : json.props?.style
+          ) as Record<string, unknown>;
+          return flat.opacity;
+        };
+        expect(timingSpy).toHaveBeenCalledTimes(1);
+        expect(timingSpy.mock.calls[0][1].delay).toBe(100);
+        expect(readOpacity()).toBe(1);
+
+        act(() => {
+          jest.advanceTimersByTime(110);
+        });
+        expect(readOpacity()).toBe(0.2);
+
+        act(() => {
+          finishCb?.({ finished: true });
+        });
+        expect(readOpacity()).toBe(1);
+      } finally {
+        timingSpy.mockRestore();
+        jest.useRealTimers();
+      }
+    });
+
+    it('uses JS driver for all concurrent multi-animations when any animation uses a non-native prop', () => {
+      const timingSpy = jest
+        .spyOn(Animated, 'timing')
+        .mockImplementation(() => ({ start: jest.fn(), stop: jest.fn(), reset: jest.fn() }) as any);
+      try {
+        const Box = styled.View`
+          opacity: 1;
+          width: 100px;
+          animation: fade 300ms linear, grow 300ms linear;
+          @keyframes fade {
+            from {
+              opacity: 0;
+            }
+            to {
+              opacity: 1;
+            }
+          }
+          @keyframes grow {
+            from {
+              width: 100px;
+            }
+            to {
+              width: 200px;
+            }
+          }
+        `;
+        act(() => {
+          track(TestRenderer.create(<Box />));
+        });
+        expect(timingSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+        for (const call of timingSpy.mock.calls) {
+          expect(call[1].useNativeDriver).toBe(false);
+        }
+      } finally {
+        timingSpy.mockRestore();
+      }
+    });
+
+    it('never mixes native and JS drivers across staggered transitions in the same overrides object', () => {
+      const timingSpy = jest
+        .spyOn(Animated, 'timing')
+        .mockImplementation(() => ({ start: jest.fn(), stop: jest.fn(), reset: jest.fn() }) as any);
+      try {
+        const Box = styled.View<{ $o: number; $w: number }>`
+          opacity: ${p => p.$o};
+          width: ${p => p.$w}px;
+          transition: opacity 500ms linear, width 500ms linear;
+        `;
+        let renderer!: TestRenderer.ReactTestRenderer;
+        act(() => {
+          renderer = track(TestRenderer.create(<Box $o={1} $w={100} />));
+        });
+        act(() => {
+          renderer.update(<Box $o={0.5} $w={100} />);
+        });
+        expect(timingSpy).toHaveBeenCalledTimes(1);
+        expect(timingSpy.mock.calls[0][1].useNativeDriver).toBe(true);
+
+        timingSpy.mockClear();
+        act(() => {
+          renderer.update(<Box $o={0.5} $w={200} />);
+        });
+        expect(timingSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+        for (const call of timingSpy.mock.calls) {
+          expect(call[1].useNativeDriver).toBe(false);
+        }
+      } finally {
+        timingSpy.mockRestore();
+      }
+    });
+
+    it('re-runs @keyframes animation after toggling animation off and back on', () => {
+      jest.useFakeTimers();
+      try {
+        const onAnimationEnd = jest.fn();
+        const Box = styled.View<{ $on: boolean }>`
+          opacity: 1;
+          ${p => (p.$on ? 'animation: pulse 100ms linear;' : '')}
+          @keyframes pulse {
+            from {
+              opacity: 0;
+            }
+            to {
+              opacity: 1;
+            }
+          }
+        `;
+        let renderer!: TestRenderer.ReactTestRenderer;
+        act(() => {
+          renderer = track(TestRenderer.create(<Box $on={true} onAnimationEnd={onAnimationEnd} />));
+        });
+        act(() => {
+          jest.advanceTimersByTime(150);
+        });
+        expect(onAnimationEnd).toHaveBeenCalledTimes(1);
+
+        act(() => {
+          renderer.update(<Box $on={false} onAnimationEnd={onAnimationEnd} />);
+        });
+        act(() => {
+          renderer.update(<Box $on={true} onAnimationEnd={onAnimationEnd} />);
+        });
+        act(() => {
+          jest.advanceTimersByTime(150);
+        });
+        expect(onAnimationEnd).toHaveBeenCalledTimes(2);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('captures wall-clock progress on native-driver pause instead of resetting to 0', () => {
+      let fakeNow = 1000;
+      const perfSpy = jest.spyOn(performance, 'now').mockImplementation(() => fakeNow);
+      const timingSpy = jest
+        .spyOn(Animated, 'timing')
+        .mockImplementation(() => ({ start: jest.fn(), stop: jest.fn(), reset: jest.fn() }) as any);
+      try {
+        const Box = styled.View<{ $paused: boolean }>`
+          opacity: 1;
+          animation: fade 1000ms linear;
+          animation-play-state: ${p => (p.$paused ? 'paused' : 'running')};
+          @keyframes fade {
+            from {
+              opacity: 0;
+            }
+            to {
+              opacity: 1;
+            }
+          }
+        `;
+        let renderer!: TestRenderer.ReactTestRenderer;
+        act(() => {
+          renderer = track(TestRenderer.create(<Box $paused={false} />));
+        });
+        expect(timingSpy).toHaveBeenCalledTimes(1);
+        expect(timingSpy.mock.calls[0][1].useNativeDriver).toBe(true);
+
+        fakeNow += 400;
+        act(() => {
+          renderer.update(<Box $paused={true} />);
+        });
+        act(() => {
+          renderer.update(<Box $paused={false} />);
+        });
+        expect(timingSpy).toHaveBeenCalledTimes(2);
+        const resumedDur = timingSpy.mock.calls[1][1].duration as number;
+        expect(resumedDur).toBeLessThan(700);
+        expect(resumedDur).toBeGreaterThan(500);
+      } finally {
+        timingSpy.mockRestore();
+        perfSpy.mockRestore();
+      }
+    });
+
+    it('tracks native-driver pause/resume accurately for reverse, negative delay, and repeated pauses', () => {
+      let fakeNow = 1000;
+      const perfSpy = jest.spyOn(performance, 'now').mockImplementation(() => fakeNow);
+      const timingSpy = jest
+        .spyOn(Animated, 'timing')
+        .mockImplementation(() => ({ start: jest.fn(), stop: jest.fn(), reset: jest.fn() }) as any);
+      try {
+        const RevBox = styled.View<{ $paused: boolean }>`
+          opacity: 1;
+          animation: fade 1000ms linear reverse;
+          animation-play-state: ${p => (p.$paused ? 'paused' : 'running')};
+          @keyframes fade {
+            from {
+              opacity: 0;
+            }
+            to {
+              opacity: 1;
+            }
+          }
+        `;
+        let revRenderer!: TestRenderer.ReactTestRenderer;
+        act(() => {
+          revRenderer = track(TestRenderer.create(<RevBox $paused={false} />));
+        });
+        fakeNow += 400;
+        act(() => {
+          revRenderer.update(<RevBox $paused={true} />);
+        });
+        act(() => {
+          revRenderer.update(<RevBox $paused={false} />);
+        });
+        expect(timingSpy).toHaveBeenCalledTimes(2);
+        expect(timingSpy.mock.calls[1][1].duration).toBeCloseTo(600, -1);
+
+        timingSpy.mockClear();
+        const MultiPauseBox = styled.View<{ $paused: boolean }>`
+          opacity: 1;
+          animation: fade 1000ms linear;
+          animation-play-state: ${p => (p.$paused ? 'paused' : 'running')};
+          @keyframes fade {
+            from {
+              opacity: 0;
+            }
+            to {
+              opacity: 1;
+            }
+          }
+        `;
+        let multiRenderer!: TestRenderer.ReactTestRenderer;
+        act(() => {
+          multiRenderer = track(TestRenderer.create(<MultiPauseBox $paused={false} />));
+        });
+        fakeNow += 400;
+        act(() => {
+          multiRenderer.update(<MultiPauseBox $paused={true} />);
+        });
+        act(() => {
+          multiRenderer.update(<MultiPauseBox $paused={false} />);
+        });
+        fakeNow += 300;
+        act(() => {
+          multiRenderer.update(<MultiPauseBox $paused={true} />);
+        });
+        act(() => {
+          multiRenderer.update(<MultiPauseBox $paused={false} />);
+        });
+        expect(timingSpy).toHaveBeenCalledTimes(3);
+        expect(timingSpy.mock.calls[2][1].duration).toBeCloseTo(300, -1);
+
+        timingSpy.mockClear();
+        const NegDelayBox = styled.View<{ $paused: boolean }>`
+          opacity: 1;
+          animation: fade 1000ms linear -300ms;
+          animation-play-state: ${p => (p.$paused ? 'paused' : 'running')};
+          @keyframes fade {
+            from {
+              opacity: 0;
+            }
+            to {
+              opacity: 1;
+            }
+          }
+        `;
+        let negRenderer!: TestRenderer.ReactTestRenderer;
+        act(() => {
+          negRenderer = track(TestRenderer.create(<NegDelayBox $paused={false} />));
+        });
+        fakeNow += 200;
+        act(() => {
+          negRenderer.update(<NegDelayBox $paused={true} />);
+        });
+        act(() => {
+          negRenderer.update(<NegDelayBox $paused={false} />);
+        });
+        expect(timingSpy).toHaveBeenCalledTimes(2);
+        expect(timingSpy.mock.calls[1][1].duration).toBeCloseTo(500, -1);
+      } finally {
+        timingSpy.mockRestore();
+        perfSpy.mockRestore();
+      }
+    });
+
+    it('preserves mid-flight transform progress, remaining delay, and total elapsedTime on native-to-JS demotion', () => {
+      let fakeNow = 1000;
+      const perfSpy = jest.spyOn(performance, 'now').mockImplementation(() => fakeNow);
+      const startCallbacks: Array<(res?: { finished: boolean }) => void> = [];
+      const timingSpy = jest.spyOn(Animated, 'timing').mockImplementation(
+        () =>
+          ({
+            start: jest.fn((cb?: (res?: { finished: boolean }) => void) => {
+              if (cb) startCallbacks.push(cb);
+            }),
+            stop: jest.fn(),
+            reset: jest.fn(),
+          }) as any
+      );
+      try {
+        const onTransitionEnd = jest.fn();
+        const Box = styled.View<{ $tx: number; $w: number }>`
+          transform: translateX(${p => p.$tx}px);
+          width: ${p => p.$w}px;
+          transition: transform 500ms linear, width 500ms linear;
+        `;
+        let renderer!: TestRenderer.ReactTestRenderer;
+        act(() => {
+          renderer = track(
+            TestRenderer.create(<Box $tx={0} $w={100} onTransitionEnd={onTransitionEnd} />)
+          );
+        });
+        act(() => {
+          renderer.update(<Box $tx={100} $w={100} onTransitionEnd={onTransitionEnd} />);
+        });
+        expect(timingSpy).toHaveBeenCalledTimes(1);
+        expect(timingSpy.mock.calls[0][1].useNativeDriver).toBe(true);
+
+        fakeNow += 400;
+        timingSpy.mockClear();
+        startCallbacks.length = 0;
+        act(() => {
+          renderer.update(<Box $tx={100} $w={200} onTransitionEnd={onTransitionEnd} />);
+        });
+        expect(timingSpy).toHaveBeenCalledTimes(2);
+        const demotedValue = timingSpy.mock.calls[0][0] as Animated.Value;
+        const demotedCfg = timingSpy.mock.calls[0][1];
+        expect(demotedCfg.useNativeDriver).toBe(false);
+        expect(demotedCfg.duration).toBeCloseTo(100, -1);
+        expect(demotedCfg.delay).toBe(0);
+        expect((demotedValue as any).__getValue()).toBeCloseTo(0.8, 2);
+
+        startCallbacks[0]({ finished: true });
+        expect(onTransitionEnd).toHaveBeenCalledWith({
+          elapsedTime: 0.5,
+          propertyName: 'transform',
+        });
+
+        timingSpy.mockClear();
+        startCallbacks.length = 0;
+        const DelayBox = styled.View<{ $o: number; $w: number }>`
+          opacity: ${p => p.$o};
+          width: ${p => p.$w}px;
+          transition: opacity 500ms linear 200ms, width 500ms linear;
+        `;
+        let delayRenderer!: TestRenderer.ReactTestRenderer;
+        act(() => {
+          delayRenderer = track(TestRenderer.create(<DelayBox $o={1} $w={100} />));
+        });
+        act(() => {
+          delayRenderer.update(<DelayBox $o={0} $w={100} />);
+        });
+        expect(timingSpy).toHaveBeenCalledTimes(1);
+        expect(timingSpy.mock.calls[0][1].useNativeDriver).toBe(true);
+
+        fakeNow += 50;
+        timingSpy.mockClear();
+        act(() => {
+          delayRenderer.update(<DelayBox $o={0} $w={200} />);
+        });
+        expect(timingSpy).toHaveBeenCalledTimes(2);
+        const demotedDelayCfg = timingSpy.mock.calls[0][1];
+        expect(demotedDelayCfg.useNativeDriver).toBe(false);
+        expect(demotedDelayCfg.delay).toBeCloseTo(150, -1);
+        expect(demotedDelayCfg.duration).toBeCloseTo(500, -1);
+      } finally {
+        timingSpy.mockRestore();
+        perfSpy.mockRestore();
+      }
+    });
   });
 
   describe('named colors under a strict dependency layout', () => {

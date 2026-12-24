@@ -1,4 +1,5 @@
 import { warnOnce } from '../dev';
+import { NAMED_COLOR_HEX } from '../shorthandHelpers';
 import { numberToken, Token, TokenKind } from '../tokens';
 import { tokenizeFunctionArgs } from '../tokenize';
 import { resolveStaticMathFunction } from './mathFns';
@@ -997,40 +998,11 @@ function carryPair(a: number, b: number): [number, number] {
  * defers). RN's own `@react-native/normalize-colors` has the full
  * list but it's a runtime facility; we need static strings here.
  */
-const NAMED_TO_HEX: Record<string, string> = {
-  black: '000000',
-  white: 'ffffff',
-  red: 'ff0000',
-  green: '008000',
-  blue: '0000ff',
-  yellow: 'ffff00',
-  cyan: '00ffff',
-  magenta: 'ff00ff',
-  orange: 'ffa500',
-  purple: '800080',
-  pink: 'ffc0cb',
-  brown: 'a52a2a',
-  gray: '808080',
-  grey: '808080',
-  silver: 'c0c0c0',
-  gold: 'ffd700',
-  maroon: '800000',
-  olive: '808000',
-  lime: '00ff00',
-  aqua: '00ffff',
-  teal: '008080',
-  navy: '000080',
-  fuchsia: 'ff00ff',
-  transparent: '00000000',
-};
-
-/** Precomputed RGB tuples for {@link NAMED_TO_HEX}. The mix path consults
- *  this directly instead of re-parsing the hex string on every operand,
- *  which was profiled at ~13% of total polyfill time. RGB objects are
- *  read-only by convention; mix helpers always construct new RGBs. */
 const NAMED_TO_RGB: Record<string, RGB> = (() => {
-  const out: Record<string, RGB> = {};
-  for (const k in NAMED_TO_HEX) out[k] = parseHex(NAMED_TO_HEX[k]);
+  const out: Record<string, RGB> = {
+    transparent: { a: 0, b: 0, g: 0, r: 0 },
+  };
+  for (const k in NAMED_COLOR_HEX) out[k] = parseHex(NAMED_COLOR_HEX[k]);
   return out;
 })();
 
@@ -1691,7 +1663,7 @@ function labFromRGBForMix(opTokens: Token[], rgb: RGB, useOklab: boolean): LabTr
   if (func !== null) {
     const name = func.name;
     if (useOklab && (name === 'oklab' || name === 'oklch')) {
-      const args = readChannels(func, name === 'oklab' ? OKLAB_SCALES : OKLCH_SCALES);
+      const args = readChannels(func, name === 'oklab' ? OKLAB_SCALES : OKLCH_SCALES, name);
       if (args !== null) {
         const [l, x, y, alpha] = args;
         if (name === 'oklab') return { L: l, a: x, b: y, alpha };
@@ -1699,7 +1671,7 @@ function labFromRGBForMix(opTokens: Token[], rgb: RGB, useOklab: boolean): LabTr
         return { L: l, a: x * Math.cos(hr), b: x * Math.sin(hr), alpha };
       }
     } else if (!useOklab && (name === 'lab' || name === 'lch')) {
-      const args = readChannels(func, name === 'lab' ? LAB_SCALES : LCH_SCALES);
+      const args = readChannels(func, name === 'lab' ? LAB_SCALES : LCH_SCALES, name);
       if (args !== null) {
         const [l, x, y, alpha] = args;
         if (name === 'lab') return { L: l, a: x, b: y, alpha };
@@ -1729,14 +1701,14 @@ function lchFromRGBForMix(opTokens: Token[], rgb: RGB, useOklch: boolean): LchTr
   if (func !== null) {
     const name = func.name;
     if (useOklch && (name === 'oklch' || name === 'oklab')) {
-      const args = readChannels(func, name === 'oklch' ? OKLCH_SCALES : OKLAB_SCALES);
+      const args = readChannels(func, name === 'oklch' ? OKLCH_SCALES : OKLAB_SCALES, name);
       if (args !== null) {
         const [l, x, y, alpha] = args;
         if (name === 'oklch') return { L: l, C: x, h: y, alpha };
         return labABToLch(l, x, y, alpha);
       }
     } else if (!useOklch && (name === 'lch' || name === 'lab')) {
-      const args = readChannels(func, name === 'lch' ? LCH_SCALES : LAB_SCALES);
+      const args = readChannels(func, name === 'lch' ? LCH_SCALES : LAB_SCALES, name);
       if (args !== null) {
         const [l, x, y, alpha] = args;
         if (name === 'lch') return { L: l, C: x, h: y, alpha };
@@ -1978,8 +1950,6 @@ function parseRelativeFrom(
     rgb = parseHex(baseTok.name);
   } else if (baseTok.kind === TokenKind.Ident) {
     const name = baseTok.name;
-    // `currentColor` origin needs cascade visibility; the static fold has
-    // none, so warn and drop.
     if (name === 'currentcolor') {
       if (__DEV__) {
         warnOnce(

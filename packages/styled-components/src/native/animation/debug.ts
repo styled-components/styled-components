@@ -4,12 +4,14 @@
  * read it without importing `animation/index.ts` (which imports
  * scrollTimeline; a direct import would be circular).
  */
-let enabled = false;
+const ANIM_DEBUG_KEY = Symbol.for('styled-components.native.animDebug');
+
+const globalStore = globalThis as Record<symbol, unknown>;
 
 export function setDebugEnabled(on: boolean): void {
-  enabled = on;
+  globalStore[ANIM_DEBUG_KEY] = on;
 }
 
 export function isDebugEnabled(): boolean {
-  return enabled;
+  return globalStore[ANIM_DEBUG_KEY] === true;
 }

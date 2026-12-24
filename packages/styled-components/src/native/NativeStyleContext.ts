@@ -31,26 +31,57 @@
  * not React-tree state.
  */
 import React from 'react';
+import type { FixedPortalHostStore } from './fixedPortal';
+import type { ParentContextValue, SiblingInfo, SiblingsList } from './ParentContext';
+import type { ScrollTimelineContextValue, ScrollTimelineEntry } from './scrollTimeline';
+import type { SafeAreaInsets } from './transform/polyfills/resolvers';
 
 /** One CSS Container Query ancestor's published metrics. */
 export interface ContainerEntry {
+  height: number;
   name?: string | undefined;
   width: number;
-  height: number;
 }
 
 export interface ContainerContextValue {
-  /** Nearest unnamed CSS Container Query ancestor, if any. */
-  nearest: ContainerEntry | null;
   /** Map of named CSS Container Query ancestors up the tree. */
   named: Readonly<Record<string, ContainerEntry>>;
+  /** Nearest unnamed CSS Container Query ancestor, if any. */
+  nearest: ContainerEntry | null;
 }
 
 const EMPTY_NAMED: Readonly<Record<string, ContainerEntry>> = Object.freeze({});
 
 const EMPTY_CONTAINER_CTX: ContainerContextValue = Object.freeze({
-  nearest: null,
   named: EMPTY_NAMED,
+  nearest: null,
+});
+
+const EMPTY_STR_ARRAY: ReadonlyArray<string> = Object.freeze([]);
+const EMPTY_SIBLING_ENTRIES: ReadonlyArray<SiblingInfo> = Object.freeze([]);
+
+export const EMPTY_SIBLINGS: SiblingsList = Object.freeze({ entries: EMPTY_SIBLING_ENTRIES });
+
+export const DEFAULT_PARENT_CONTEXT: ParentContextValue = {
+  ancestors: EMPTY_STR_ARRAY,
+  parentId: null,
+  parentTarget: null,
+  prevSiblingId: null,
+  prevSiblings: EMPTY_STR_ARRAY,
+  prevSiblingsCount: 0,
+  prevSiblingTarget: null,
+  siblingIndex: -1,
+  siblingIndexOfType: -1,
+  siblings: EMPTY_SIBLINGS,
+  totalSiblings: 0,
+  totalSiblingsOfType: 0,
+};
+
+const EMPTY_NAMED_TIMELINES: Record<string, ScrollTimelineEntry> = Object.freeze({});
+
+export const DEFAULT_SCROLL_TIMELINES: ScrollTimelineContextValue = Object.freeze({
+  named: EMPTY_NAMED_TIMELINES,
+  nearest: null,
 });
 
 export interface NativeCascadeValues {
@@ -110,20 +141,28 @@ export interface NativeCascadeValues {
 }
 
 export interface NativeStyleContextValue {
-  container: ContainerContextValue;
   cascade: NativeCascadeValues;
+  container: ContainerContextValue;
+  fixedPortal: FixedPortalHostStore | null;
+  parent: ParentContextValue;
+  safeAreaInsets: SafeAreaInsets | null;
+  scrollTimeline: ScrollTimelineContextValue;
 }
 
 export const DEFAULT_CASCADE: NativeCascadeValues = {
+  direction: 'ltr',
   fontSize: 16,
   lineHeight: 24,
   rootFontSize: 16,
-  direction: 'ltr',
 };
 
 export const DEFAULT_NATIVE_STYLE: NativeStyleContextValue = {
-  container: EMPTY_CONTAINER_CTX,
   cascade: DEFAULT_CASCADE,
+  container: EMPTY_CONTAINER_CTX,
+  fixedPortal: null,
+  parent: DEFAULT_PARENT_CONTEXT,
+  safeAreaInsets: null,
+  scrollTimeline: DEFAULT_SCROLL_TIMELINES,
 };
 
 const NATIVE_STYLE_CTX_KEY = Symbol.for('styled-components.native.styleContext');

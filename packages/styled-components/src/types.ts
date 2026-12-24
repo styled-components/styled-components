@@ -648,6 +648,14 @@ export interface INativeStyle<Props extends BaseObject> {
    * stable).
    */
   usesAnchorFunctions: boolean;
+  /** Set at construction; true when the CSS declares animations, transitions, `@keyframes`, or `@starting-style`. */
+  usesAnimations: boolean;
+  /** Set at construction; true when the CSS may declare `position: fixed`. */
+  usesFixedPosition: boolean;
+  /** Set at construction; true when the CSS uses `:focus-within`. */
+  usesFocusWithin: boolean;
+  /** Set at construction; true when the CSS uses `keyboard-inset-*`. */
+  usesKeyboardInsets: boolean;
   /**
    * Set at construction; true when the CSS may use `env(safe-area-inset-*)`
    * (a static literal or, conservatively, any function interpolation). Gates
@@ -661,6 +669,8 @@ export interface INativeStyle<Props extends BaseObject> {
    * function interpolation that never emits `env()` does not warn.
    */
   usesSafeAreaInsetsStatically: boolean;
+  /** Set at construction; true when the CSS uses `:snapped`, `:snapped-x`, or `:snapped-y`. */
+  usesSnapped: boolean;
   compile(executionContext: ExecutionContext & Props): CompileOutput;
 }
 

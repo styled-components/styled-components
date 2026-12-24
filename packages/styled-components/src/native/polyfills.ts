@@ -15,6 +15,7 @@
 
 import * as React from 'react';
 import { splitTopLevelCommas } from '../parser/parser';
+import { findMatchingParen, skipQuotedString } from './boolCondition';
 import { getRN } from './responsive';
 import { substituteBackgroundSizeKeywordsForNative } from './transform/passthrough';
 
@@ -138,97 +139,7 @@ export function applyBackgroundBlendModePolyfill(
   layerSlot = false
 ): Record<string, unknown> {
   if (!hasBackgroundBlendMode(elementProps.style)) return unlayered(elementProps, layerSlot);
-
-  const flat: Record<string, unknown> = {};
-  flatten(elementProps.style, flat);
-  const blendMode = flat.backgroundBlendMode;
-  if (typeof blendMode !== 'string') return unlayered(elementProps, layerSlot);
-  const bgImage =
-    typeof flat.experimental_backgroundImage === 'string'
-      ? flat.experimental_backgroundImage
-      : typeof flat.backgroundImage === 'string'
-        ? flat.backgroundImage
-        : null;
-  if (bgImage === null) return unlayered(elementProps, layerSlot);
-
-  const { View, Image } = getRNComponents();
-  if (View === null) return unlayered(elementProps, layerSlot);
-
-  const images = splitTopLevelCommas(bgImage, true);
-  const modes = splitTopLevelCommas(blendMode, true);
-  // The standard key carries the authored `cover` / `contain` for a url()
-  // layer's resizeMode; a gradient layer's experimental key gets them folded
-  // to `auto` again, as the transform emits, since RN's native parser drops
-  // the bare keywords there.
-  const sizes = readLayered(flat, 'backgroundSize', 'experimental_backgroundSize');
-  const positions = readLayered(flat, 'experimental_backgroundPosition', 'backgroundPosition');
-  const repeats = readLayered(flat, 'experimental_backgroundRepeat', 'backgroundRepeat');
-
-  const layers: React.ReactElement[] = [];
-  for (let i = images.length - 1; i >= 0; i--) {
-    const image = images[i];
-    if (image.length === 0) continue;
-    const blend = modes[i % modes.length] ?? 'normal';
-    const url = parseImageLayer(image);
-    const key = `__sc_bg_blend_${i}`;
-    if (url !== null && Image !== null) {
-      // Photo / asset layer. RN's gradient parser doesn't handle url();
-      // render an Image with the resolved URI. The Image is wrapped in
-      // a View that carries mixBlendMode because iOS's
-      // RCTImageComponentView keeps the photo bitmap on an inner
-      // _imageView sublayer; setting compositingFilter on the outer
-      // image layer doesn't reliably composite the inner sublayer with
-      // the parent's backdrop. A plain View with mixBlendMode + Image
-      // child gives Core Animation a single-layer compositing subject.
-      layers.push(
-        createBlendLayer(
-          View,
-          key,
-          blend,
-          { overflow: 'hidden' },
-          React.createElement(Image, {
-            source: { uri: url },
-            resizeMode: parseResizeMode(sizes ? sizes[i % sizes.length] : undefined),
-            // Lock to absolute fill: `width/height: '100%'` on Image inside an
-            // absolute-positioned parent doesn't always resolve on Android.
-            style: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
-          })
-        )
-      );
-      continue;
-    }
-    // Gradient layer. The View carries the gradient string directly.
-    const layerStyle: Record<string, unknown> = {
-      experimental_backgroundImage: image,
-      backgroundImage: image,
-    };
-    applyLayered(layerStyle, sizes, i, 'experimental_backgroundSize', 'backgroundSize');
-    if (typeof layerStyle.backgroundSize === 'string') {
-      layerStyle.experimental_backgroundSize = substituteBackgroundSizeKeywordsForNative(
-        layerStyle.backgroundSize
-      );
-    }
-    applyLayered(layerStyle, positions, i, 'experimental_backgroundPosition', 'backgroundPosition');
-    applyLayered(layerStyle, repeats, i, 'experimental_backgroundRepeat', 'backgroundRepeat');
-    layers.push(createBlendLayer(View, key, blend, layerStyle));
-  }
-  if (layers.length === 0) return unlayered(elementProps, layerSlot);
-
-  const wrapperStyle: Record<string, unknown> = {};
-  for (const k in flat) {
-    if (!BG_BLEND_STRIP_KEYS.has(k)) wrapperStyle[k] = flat[k];
-  }
-  wrapperStyle.isolation = 'isolate';
-
-  const bgColor = wrapperStyle.backgroundColor;
-  if (bgColor !== undefined && bgColor !== null && bgColor !== 'transparent') {
-    delete wrapperStyle.backgroundColor;
-    layers.unshift(
-      createBlendLayer(View, '__sc_bg_blend_color', null, { backgroundColor: bgColor })
-    );
-  }
-
-  return { ...elementProps, style: wrapperStyle, children: slotChildren(layers, elementProps) };
+  return buildBackgroundLayers(elementProps, layerSlot, true);
 }
 
 /**
@@ -288,18 +199,23 @@ const BG_BLEND_STRIP_KEYS: ReadonlySet<string> = new Set([
   'backgroundBlendMode',
 ]);
 
-/**
- * Polyfill standalone `background-image: url(...)` and `image-set(...)` layers
- * on RN native without `background-blend-mode`. Renders absolutely-positioned
- * `<Image>` layers with `resizeMode` from `backgroundSize` and `pointerEvents: 'none'`,
- * omitting `mixBlendMode` and `isolation: isolate`.
- */
 function applyStandaloneBackgroundImagePolyfill(
   elementProps: Record<string, unknown>,
   layerSlot = false
 ): Record<string, unknown> {
+  return buildBackgroundLayers(elementProps, layerSlot, false);
+}
+
+function buildBackgroundLayers(
+  elementProps: Record<string, unknown>,
+  layerSlot: boolean,
+  blended: boolean
+): Record<string, unknown> {
   const flat: Record<string, unknown> = {};
   flatten(elementProps.style, flat);
+  const blendMode = blended ? flat.backgroundBlendMode : undefined;
+  if (blended && typeof blendMode !== 'string') return unlayered(elementProps, layerSlot);
+
   const bgImage =
     typeof flat.experimental_backgroundImage === 'string'
       ? flat.experimental_backgroundImage
@@ -309,18 +225,21 @@ function applyStandaloneBackgroundImagePolyfill(
   if (bgImage === null) return unlayered(elementProps, layerSlot);
 
   const images = splitTopLevelCommas(bgImage, true);
-  let hasImageRef = false;
-  for (let i = 0; i < images.length; i++) {
-    if (parseImageLayer(images[i]) !== null) {
-      hasImageRef = true;
-      break;
+  if (!blended) {
+    let hasImageRef = false;
+    for (let i = 0; i < images.length; i++) {
+      if (parseImageLayer(images[i]) !== null) {
+        hasImageRef = true;
+        break;
+      }
     }
+    if (!hasImageRef) return unlayered(elementProps, layerSlot);
   }
-  if (!hasImageRef) return unlayered(elementProps, layerSlot);
 
   const { View, Image } = getRNComponents();
-  if (Image === null) return unlayered(elementProps, layerSlot);
+  if (blended ? View === null : Image === null) return unlayered(elementProps, layerSlot);
 
+  const modes = blended ? splitTopLevelCommas(blendMode as string, true) : null;
   const sizes = readLayered(flat, 'backgroundSize', 'experimental_backgroundSize');
   const positions = readLayered(flat, 'experimental_backgroundPosition', 'backgroundPosition');
   const repeats = readLayered(flat, 'experimental_backgroundRepeat', 'backgroundRepeat');
@@ -330,29 +249,49 @@ function applyStandaloneBackgroundImagePolyfill(
     const image = images[i];
     if (image.length === 0) continue;
     const url = parseImageLayer(image);
-    const key = `__sc_bg_img_${i}`;
-    if (url !== null) {
-      layers.push(
-        React.createElement(Image, {
-          key,
-          pointerEvents: 'none',
-          resizeMode: parseResizeMode(sizes ? sizes[i % sizes.length] : undefined),
-          source: { uri: url },
-          style: { bottom: 0, left: 0, position: 'absolute', right: 0, top: 0 },
-        })
-      );
+    const key = blended ? `__sc_bg_blend_${i}` : `__sc_bg_img_${i}`;
+    if (url !== null && Image !== null) {
+      const resizeMode = parseResizeMode(sizes ? sizes[i % sizes.length] : undefined);
+      if (blended && View !== null) {
+        const blend = modes?.[i % modes.length] ?? 'normal';
+        layers.push(
+          createBlendLayer(
+            View,
+            key,
+            blend,
+            { overflow: 'hidden' },
+            React.createElement(Image, {
+              resizeMode,
+              source: { uri: url },
+              style: { bottom: 0, left: 0, position: 'absolute', right: 0, top: 0 },
+            })
+          )
+        );
+      } else {
+        layers.push(
+          React.createElement(Image, {
+            key,
+            pointerEvents: 'none',
+            resizeMode,
+            source: { uri: url },
+            style: { bottom: 0, left: 0, position: 'absolute', right: 0, top: 0 },
+          })
+        );
+      }
       continue;
     }
     if (View === null) continue;
-    const layerStyle: Record<string, unknown> = {
-      backgroundImage: image,
-      bottom: 0,
-      experimental_backgroundImage: image,
-      left: 0,
-      position: 'absolute',
-      right: 0,
-      top: 0,
-    };
+    const layerStyle: Record<string, unknown> = blended
+      ? { backgroundImage: image, experimental_backgroundImage: image }
+      : {
+          backgroundImage: image,
+          bottom: 0,
+          experimental_backgroundImage: image,
+          left: 0,
+          position: 'absolute',
+          right: 0,
+          top: 0,
+        };
     applyLayered(layerStyle, sizes, i, 'experimental_backgroundSize', 'backgroundSize');
     if (typeof layerStyle.backgroundSize === 'string') {
       layerStyle.experimental_backgroundSize = substituteBackgroundSizeKeywordsForNative(
@@ -361,20 +300,36 @@ function applyStandaloneBackgroundImagePolyfill(
     }
     applyLayered(layerStyle, positions, i, 'experimental_backgroundPosition', 'backgroundPosition');
     applyLayered(layerStyle, repeats, i, 'experimental_backgroundRepeat', 'backgroundRepeat');
-    layers.push(
-      React.createElement(View, {
-        key,
-        pointerEvents: 'none',
-        shouldRasterizeIOS: false,
-        style: layerStyle,
-      })
-    );
+    if (blended) {
+      const blend = modes?.[i % modes.length] ?? 'normal';
+      layers.push(createBlendLayer(View, key, blend, layerStyle));
+    } else {
+      layers.push(
+        React.createElement(View, {
+          key,
+          pointerEvents: 'none',
+          shouldRasterizeIOS: false,
+          style: layerStyle,
+        })
+      );
+    }
   }
   if (layers.length === 0) return unlayered(elementProps, layerSlot);
 
+  const stripKeys = blended ? BG_BLEND_STRIP_KEYS : BG_IMAGE_STRIP_KEYS;
   const wrapperStyle: Record<string, unknown> = {};
   for (const k in flat) {
-    if (!BG_IMAGE_STRIP_KEYS.has(k)) wrapperStyle[k] = flat[k];
+    if (!stripKeys.has(k)) wrapperStyle[k] = flat[k];
+  }
+  if (blended && View !== null) {
+    wrapperStyle.isolation = 'isolate';
+    const bgColor = wrapperStyle.backgroundColor;
+    if (bgColor !== undefined && bgColor !== null && bgColor !== 'transparent') {
+      delete wrapperStyle.backgroundColor;
+      layers.unshift(
+        createBlendLayer(View, '__sc_bg_blend_color', null, { backgroundColor: bgColor })
+      );
+    }
   }
 
   return { ...elementProps, children: slotChildren(layers, elementProps), style: wrapperStyle };
@@ -532,27 +487,6 @@ function startsWithIgnoreCase(str: string, prefix: string): boolean {
   return true;
 }
 
-function findClosingParen(str: string, openIndex: number): number {
-  let quote = 0;
-  for (let i = openIndex + 1; i < str.length; i++) {
-    const c = str.charCodeAt(i);
-    if (quote !== 0) {
-      if (c === 0x5c /* \ */) {
-        i++;
-      } else if (c === quote) {
-        quote = 0;
-      }
-      continue;
-    }
-    if (c === 0x22 /* " */ || c === 0x27 /* ' */) {
-      quote = c;
-    } else if (c === 0x29 /* ) */) {
-      return i;
-    }
-  }
-  return -1;
-}
-
 /**
  * Parse `image-set(...)` / `-webkit-image-set(...)` and choose the best
  * candidate URI for `PixelRatio.get()`. Supports `x`, `dppx`, and `dpi`
@@ -608,15 +542,15 @@ function parseImageSetCandidate(raw: string): { density: number; uri: string } |
   let uri: string | null = null;
   let rest = '';
   if (startsWithIgnoreCase(s, 'url(')) {
-    const close = findClosingParen(s, 3);
+    const close = findMatchingParen(s, 3);
     if (close === -1) return null;
     uri = parseUrlLayer(s.slice(0, close + 1));
     rest = s.slice(close + 1).trim();
   } else {
     const first = s.charCodeAt(0);
     if (first === 0x22 /* " */ || first === 0x27 /* ' */) {
-      const close = s.indexOf(s[0], 1);
-      if (close === -1) return null;
+      const close = skipQuotedString(s, 0, first);
+      if (close >= s.length) return null;
       uri = s.slice(1, close);
       rest = s.slice(close + 1).trim();
     }

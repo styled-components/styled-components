@@ -1,5 +1,5 @@
 import type { Resolver } from '../resolverTypes';
-import type { ShorthandHandler } from '../transform/shorthands';
+import type { GridTemplate } from '../transform/polyfills/grid';
 import type { Token } from '../transform/tokens';
 
 /**
@@ -28,7 +28,6 @@ export type ElementPolyfillFn = (
  * `color-mix()`, relative colors, and `contrast-color()`).
  */
 export interface ColorMathPack {
-  hasRelativeFromPrefix: (value: string, parenIdx: number) => boolean;
   isStaticColorToken: (tok: Token) => boolean;
   staticColorFunctionToHex: (tok: Token) => string | null;
 }
@@ -38,7 +37,6 @@ export interface ColorMathPack {
  */
 export interface AnchorPack {
   buildAnchorResolver: (value: string, prop: string, isSize: boolean) => Resolver | null;
-  positionAreaHandler: ShorthandHandler;
 }
 
 /**
@@ -46,7 +44,7 @@ export interface AnchorPack {
  */
 export interface GridPack {
   computeGridItemWidth: (
-    template: unknown,
+    template: GridTemplate,
     containerWidth: number,
     colGap: number,
     itemIndex: number,
@@ -91,8 +89,6 @@ function getRegistryState(): NativeFeatureRegistryState {
       supportsMatcher: undefined,
     };
     g[REGISTRY_SYMBOL] = state;
-  } else if (state.loaders === undefined) {
-    state.loaders = Object.create(null);
   }
   return state;
 }

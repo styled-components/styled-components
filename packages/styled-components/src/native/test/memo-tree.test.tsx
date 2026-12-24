@@ -1180,4 +1180,64 @@ describe('edge cases: trying to break memo', () => {
       expect(counts).toEqual({});
     });
   });
+
+  describe('color-scheme and :focus-within context stability', () => {
+    it('does not re-render memoized styled descendants when a parent with color-scheme re-renders', () => {
+      const DarkBox = styled.View<{ $tick: number }>`
+        color-scheme: dark;
+        padding-top: ${p => (p.$tick > 0 ? 4 : 4)}px;
+      `;
+      const MemoChild = React.memo(() => <StyledLeaf $name="color-scheme-child" />);
+
+      let renderer!: TestRenderer.ReactTestRenderer;
+      TestRenderer.act(() => {
+        renderer = TestRenderer.create(
+          <DarkBox $tick={1}>
+            <MemoChild />
+          </DarkBox>
+        );
+      });
+      expect(counts['color-scheme-child']).toBe(1);
+
+      for (const k of Object.keys(counts)) delete counts[k];
+      TestRenderer.act(() => {
+        renderer.update(
+          <DarkBox $tick={2}>
+            <MemoChild />
+          </DarkBox>
+        );
+      });
+      expect(counts).toEqual({});
+    });
+
+    it('does not re-render memoized styled descendants when a parent with :focus-within re-renders', () => {
+      const FocusBox = styled.View<{ $tick: number }>`
+        padding-top: ${p => (p.$tick > 0 ? 4 : 4)}px;
+        &:focus-within {
+          opacity: 0.8;
+        }
+      `;
+      const MemoChild = React.memo(() => <StyledLeaf $name="focus-within-child" />);
+
+      let renderer!: TestRenderer.ReactTestRenderer;
+      TestRenderer.act(() => {
+        renderer = TestRenderer.create(
+          <FocusBox $tick={1}>
+            <MemoChild />
+          </FocusBox>
+        );
+      });
+      expect(counts['focus-within-child']).toBe(1);
+
+      for (const k of Object.keys(counts)) delete counts[k];
+      TestRenderer.act(() => {
+        renderer.update(
+          <FocusBox $tick={2}>
+            <MemoChild />
+          </FocusBox>
+        );
+      });
+      expect(counts).toEqual({});
+    });
+  });
 });

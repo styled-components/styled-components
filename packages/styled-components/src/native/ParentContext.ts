@@ -18,8 +18,12 @@
  * sees the nearest styled ancestor), but the descendant gets no
  * sibling position.
  */
-import React from 'react';
 import { NativeTarget } from '../types';
+import {
+  DEFAULT_PARENT_CONTEXT,
+  EMPTY_SIBLINGS,
+  useNativeStyleContext,
+} from './NativeStyleContext';
 
 /**
  * Minimal shape a sibling publishes to its peers via `ParentContext.siblings`.
@@ -108,28 +112,7 @@ export interface ParentContextValue {
   onDescendantFocusChange?: ((focused: boolean) => void) | undefined;
 }
 
-const EMPTY_STR_ARRAY: ReadonlyArray<string> = Object.freeze([]);
-const EMPTY_SIBLING_ENTRIES: ReadonlyArray<SiblingInfo> = Object.freeze([]);
-const EMPTY_SIBLINGS: SiblingsList = Object.freeze({ entries: EMPTY_SIBLING_ENTRIES });
-
-export const DEFAULT_PARENT_CONTEXT: ParentContextValue = {
-  parentId: null,
-  parentTarget: null,
-  ancestors: EMPTY_STR_ARRAY,
-  siblingIndex: -1,
-  totalSiblings: 0,
-  prevSiblingId: null,
-  prevSiblingTarget: null,
-  prevSiblings: EMPTY_STR_ARRAY,
-  prevSiblingsCount: 0,
-  siblingIndexOfType: -1,
-  totalSiblingsOfType: 0,
-  siblings: EMPTY_SIBLINGS,
-};
-
-export { EMPTY_SIBLINGS };
-
-export const ParentContext = React.createContext<ParentContextValue>(DEFAULT_PARENT_CONTEXT);
+export { DEFAULT_PARENT_CONTEXT, EMPTY_SIBLINGS };
 
 /**
  * The prop a styled parent sets on each styled child to hand it that child's own
@@ -146,5 +129,5 @@ export const PARENT_SLOT_PROP = '__sc_parent_slot';
  * parent's published value, not the component's position among its siblings.
  */
 export function useParentContext(): ParentContextValue {
-  return React.useContext(ParentContext);
+  return useNativeStyleContext().parent;
 }

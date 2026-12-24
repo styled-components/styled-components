@@ -27,11 +27,10 @@ function isBidiControl(c: number): boolean {
  * is suspect.
  */
 function isDisallowedControl(c: number): boolean {
-  if (c === 0 /* NUL; used as sentinel prefix; preserved and validated separately */) return false;
-  if (c === 9 || c === 10 || c === 12 || c === 13 || c === 11) return false; // TAB / LF / FF / CR / VT
-  if (c < 0x20) return true; // C0 controls minus whitespace
-  if (c === 0x7f) return true; // DEL
-  // U+FFF9..U+FFFB interlinear annotation, U+FFFE/U+FFFF non-characters
+  if (c === 0 || c === 0x01) return false;
+  if (c === 9 || c === 10 || c === 12 || c === 13 || c === 11) return false;
+  if (c < 0x20) return true;
+  if (c === 0x7f) return true;
   if (c >= 0xfff9 && c <= 0xfffb) return true;
   if (c === 0xfffe || c === 0xffff) return true;
   return false;
@@ -53,7 +52,7 @@ export function sanitizeValue(value: string): string {
   for (let i = 0; i < value.length; i++) {
     const c = value.charCodeAt(i);
     if (c < 0x20 && c !== 9 && c !== 10 && c !== 11 && c !== 12 && c !== 13) {
-      if (c !== 0) {
+      if (c !== 0 && c !== 0x01) {
         needsRewrite = true;
         break;
       }
@@ -80,8 +79,8 @@ export function sanitizeValue(value: string): string {
   let out = '';
   for (let i = 0; i < value.length; i++) {
     const c = value.charCodeAt(i);
-    if (c === 0) {
-      out += value[i]; // NUL kept; sentinel prefix
+    if (c === 0 || c === 0x01) {
+      out += value[i];
       continue;
     }
     if (isDisallowedControl(c) || (c >= 0x80 && isBidiControl(c))) continue;

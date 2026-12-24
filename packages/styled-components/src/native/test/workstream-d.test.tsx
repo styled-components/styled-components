@@ -31,6 +31,7 @@ import {
   resetCssPropertiesForTest,
 } from '../propertyRegistry';
 import { matchSupports, resetSupportsCacheForTest } from '../supports';
+import { applyStylePolyfills } from '../polyfills';
 import type { ResolveEnv } from '../transform/polyfills/resolvers';
 
 const makeEnv = (overrides: Partial<ExtendedMediaQueryEnv> = {}): ExtendedMediaQueryEnv => ({
@@ -929,5 +930,65 @@ describe('Wave 3/4 query, supports, and container regression tests', () => {
     const views = tree.root.findAllByType(View);
     const innerStyle = StyleSheet.flatten(views[1].props.style);
     expect(innerStyle.backgroundColor).toBe('#0000ff');
+  });
+
+  it('recognizes animation, timeline, and accent-color properties in @supports', () => {
+    expect(matchSupports('(animation: fade 1s)')).toBe(true);
+    expect(matchSupports('(animation-duration: 1s)')).toBe(true);
+    expect(matchSupports('(animation-timeline: scroll())')).toBe(true);
+    expect(matchSupports('(scroll-timeline-axis: inline)')).toBe(true);
+    expect(matchSupports('(view-timeline-axis: block)')).toBe(true);
+    expect(matchSupports('(view-timeline-inset: 10px)')).toBe(true);
+    expect(matchSupports('(accent-color: red)')).toBe(true);
+  });
+
+  it('evaluates Kleene 3-valued logic and <general-enclosed> parenthesized forms in @supports', () => {
+    expect(matchSupports('(color: red) or ((a: 1) and (b: 2) or (c: 3))')).toBe(true);
+    expect(matchSupports('not ((a: 1) and (b: 2) or (c: 3))')).toBe(true);
+    expect(matchSupports('(display: flex) or (width: 1px;)')).toBe(true);
+  });
+
+  it('rejects bogus keywords on RN enum properties in @supports', () => {
+    expect(matchSupports('(display: grid-lanes)')).toBe(false);
+    expect(matchSupports('(display: flex)')).toBe(true);
+    expect(matchSupports('(display: none)')).toBe(true);
+    expect(matchSupports('(display: contents)')).toBe(true);
+    expect(matchSupports('(position: bogus)')).toBe(false);
+    expect(matchSupports('(flex-direction: diagonal)')).toBe(false);
+    expect(matchSupports('(flex-wrap: nope)')).toBe(false);
+    expect(matchSupports('(align-items: bogus)')).toBe(false);
+    expect(matchSupports('(align-self: bogus)')).toBe(false);
+    expect(matchSupports('(align-content: bogus)')).toBe(false);
+    expect(matchSupports('(justify-content: bogus)')).toBe(false);
+    expect(matchSupports('(overflow: bogus)')).toBe(false);
+    expect(matchSupports('(pointer-events: bogus)')).toBe(false);
+    expect(matchSupports('(user-select: bogus)')).toBe(false);
+    expect(matchSupports('(box-sizing: bogus)')).toBe(false);
+  });
+
+  it('parses escaped quotes and nested parens in image-set() candidates', () => {
+    const escaped = applyStylePolyfills({
+      children: null,
+      style: {
+        backgroundImage: 'image-set("https://example.com/a\\"b.png" 1x)',
+      },
+    });
+    const escapedLayers = (escaped.children as [React.ReactElement[], React.ReactNode])[0];
+    expect(escapedLayers).toHaveLength(1);
+    expect((escapedLayers[0].props as { source: { uri: string } }).source.uri).toBe(
+      'https://example.com/a\\"b.png'
+    );
+
+    const nested = applyStylePolyfills({
+      children: null,
+      style: {
+        backgroundImage: 'image-set(url(https://example.com/a(1).png) 1x)',
+      },
+    });
+    const nestedLayers = (nested.children as [React.ReactElement[], React.ReactNode])[0];
+    expect(nestedLayers).toHaveLength(1);
+    expect((nestedLayers[0].props as { source: { uri: string } }).source.uri).toBe(
+      'https://example.com/a(1).png'
+    );
   });
 });

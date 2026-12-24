@@ -1,11 +1,15 @@
 import { createElement, type ReactNode } from 'react';
 import type { Dict } from '../types';
+import type { FixedPortalHostStore } from './fixedPortal';
 import {
   type ContainerContextValue,
   type NativeCascadeValues,
   NativeStyleContext,
   type NativeStyleContextValue,
 } from './NativeStyleContext';
+import type { ParentContextValue } from './ParentContext';
+import type { ScrollTimelineContextValue } from './scrollTimeline';
+import type { SafeAreaInsets } from './transform/polyfills/resolvers';
 
 /** The leaf name React Native's `Pressable` goes by, the one host that hands interaction state to a `style` function. */
 export const PRESSABLE_TARGET = 'Pressable';
@@ -33,11 +37,12 @@ export const REST_STATE: Readonly<InteractionState> = Object.freeze({ pressed: f
  * allocates nothing.
  */
 interface CascadeSlot {
-  /** The object last built for `cascadeBase`; reused while its values still equal the walk's. */
   cascade: NativeCascadeValues | null;
   cascadeBase: NativeCascadeValues | null;
-  /** The walk's result for each key, valid after {@link resolveCascadeKeys}. */
   color: string | undefined;
+  colorSchemeBase: NativeCascadeValues | null;
+  colorSchemeOut: NativeCascadeValues | null;
+  colorSchemeVal: 'light' | 'dark' | null | undefined;
   direction: NativeCascadeValues['direction'];
   fontFamily: string | undefined;
   fontSize: number;
@@ -45,14 +50,16 @@ interface CascadeSlot {
   fontWeight: string | number | undefined;
   letterSpacing: number | undefined;
   lineHeight: number;
-  /** Keys the walk has settled, as a bit mask. */
   seen: number;
   textAlign: string | undefined;
   textTransform: string | undefined;
-  /** The context value last built over `valueContainer` and `valueCascade`. */
   value: NativeStyleContextValue | null;
   valueCascade: NativeCascadeValues | null;
   valueContainer: ContainerContextValue | null;
+  valueFixedPortal: FixedPortalHostStore | null;
+  valueParent: ParentContextValue | null;
+  valueSafeAreaInsets: SafeAreaInsets | null;
+  valueScrollTimeline: ScrollTimelineContextValue | null;
 }
 
 /** Anything that carries a {@link CascadeSlot}: the render-state cache of a component body. */
@@ -87,6 +94,9 @@ function createCascadeSlot(): CascadeSlot {
     cascade: null,
     cascadeBase: null,
     color: undefined,
+    colorSchemeBase: null,
+    colorSchemeOut: null,
+    colorSchemeVal: undefined,
     direction: 'ltr',
     fontFamily: undefined,
     fontSize: 0,
@@ -100,6 +110,10 @@ function createCascadeSlot(): CascadeSlot {
     value: null,
     valueCascade: null,
     valueContainer: null,
+    valueFixedPortal: null,
+    valueParent: null,
+    valueSafeAreaInsets: null,
+    valueScrollTimeline: null,
   };
 }
 
@@ -340,27 +354,76 @@ export function publishCascade(
 }
 
 /**
- * The context value that carries `cascade` over `ctx`'s container entry. The
- * parent's own `ctx` when `cascade` is the parent's, so React's identity check
- * stops propagation and a component that adds nothing costs its consumers nothing.
+ * Overlay `colorScheme` onto `cascade`, reusing the cached cascade object on
+ * `holder` while both inputs are unchanged.
+ */
+export function withColorScheme(
+  holder: CascadeHolder,
+  cascade: NativeCascadeValues,
+  colorScheme: 'light' | 'dark' | null | undefined
+): NativeCascadeValues {
+  if (colorScheme === undefined || cascade.colorScheme === colorScheme) return cascade;
+  const slot = holder.cascadeSlot ?? (holder.cascadeSlot = createCascadeSlot());
+  if (
+    slot.colorSchemeOut !== null &&
+    slot.colorSchemeBase === cascade &&
+    slot.colorSchemeVal === colorScheme
+  ) {
+    return slot.colorSchemeOut;
+  }
+  const next: NativeCascadeValues = { ...cascade, colorScheme };
+  slot.colorSchemeBase = cascade;
+  slot.colorSchemeVal = colorScheme;
+  slot.colorSchemeOut = next;
+  return next;
+}
+
+/**
+ * The context value that carries `cascade`, `parent`, and `scrollTimeline` over
+ * `ctx`'s remaining fields. Returns `ctx` when none of those fields changed, or
+ * reuses the cached object when all six field identities match, so React's
+ * identity check stops propagation and unchanged renders cost descendants nothing.
  */
 export function contextValueFor(
   holder: CascadeHolder,
   ctx: NativeStyleContextValue,
-  cascade: NativeCascadeValues
+  cascade: NativeCascadeValues,
+  parent: ParentContextValue = ctx.parent,
+  scrollTimeline: ScrollTimelineContextValue = ctx.scrollTimeline
 ): NativeStyleContextValue {
-  if (cascade === ctx.cascade) return ctx;
+  if (cascade === ctx.cascade && parent === ctx.parent && scrollTimeline === ctx.scrollTimeline) {
+    return ctx;
+  }
 
   const slot = holder.cascadeSlot ?? (holder.cascadeSlot = createCascadeSlot());
   const cached = slot.value;
-  if (cached !== null && slot.valueContainer === ctx.container && slot.valueCascade === cascade) {
+  if (
+    cached !== null &&
+    slot.valueCascade === cascade &&
+    slot.valueContainer === ctx.container &&
+    slot.valueFixedPortal === ctx.fixedPortal &&
+    slot.valueParent === parent &&
+    slot.valueSafeAreaInsets === ctx.safeAreaInsets &&
+    slot.valueScrollTimeline === scrollTimeline
+  ) {
     return cached;
   }
 
-  const value: NativeStyleContextValue = { container: ctx.container, cascade };
+  const value: NativeStyleContextValue = {
+    cascade,
+    container: ctx.container,
+    fixedPortal: ctx.fixedPortal,
+    parent,
+    safeAreaInsets: ctx.safeAreaInsets,
+    scrollTimeline,
+  };
   slot.value = value;
   slot.valueCascade = cascade;
   slot.valueContainer = ctx.container;
+  slot.valueFixedPortal = ctx.fixedPortal;
+  slot.valueParent = parent;
+  slot.valueSafeAreaInsets = ctx.safeAreaInsets;
+  slot.valueScrollTimeline = scrollTimeline;
   return value;
 }
 

@@ -1,5 +1,11 @@
 import * as React from 'react';
+import { ThemeContext } from '../models/ThemeProvider';
 import { useComposedRef } from './composeRef';
+import {
+  NativeStyleContext,
+  type NativeStyleContextValue,
+  useNativeStyleContext,
+} from './NativeStyleContext';
 
 /** Store backing a {@link FixedPortalHost} overlay. */
 export interface FixedPortalHostStore {
@@ -12,8 +18,6 @@ export interface FixedPortalHostStore {
 interface InternalPortalStore extends FixedPortalHostStore {
   entries: Map<number, React.ReactNode>;
 }
-
-const FixedPortalContext = React.createContext<InternalPortalStore | null>(null);
 
 interface ViewLikeProps {
   children?: React.ReactNode;
@@ -83,11 +87,13 @@ const MARKER_STYLE: Record<string, unknown> = {
 
 /** Returns the nearest {@link FixedPortalHost} store, or `null` when none is mounted. */
 export function useFixedPortalHost(): FixedPortalHostStore | null {
-  return React.useContext(FixedPortalContext);
+  return useNativeStyleContext().fixedPortal;
 }
 
-function FixedPortalOverlay({ store }: { store: InternalPortalStore }): React.ReactElement {
+function FixedPortalOverlay({ store }: { store: InternalPortalStore }): React.ReactElement | null {
   React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+
+  if (store.entries.size === 0) return null;
 
   const View = getView();
   const portalElements: React.ReactElement[] = [];
@@ -110,15 +116,20 @@ function FixedPortalOverlay({ store }: { store: InternalPortalStore }): React.Re
  * {@link FixedPortal} children mount.
  */
 export function FixedPortalHost({ children }: { children?: React.ReactNode }): React.ReactElement {
+  const outer = useNativeStyleContext();
   const storeRef = React.useRef<InternalPortalStore | null>(null);
   if (storeRef.current === null) {
     storeRef.current = createPortalStore();
   }
   const store = storeRef.current;
+  const nextValue = React.useMemo<NativeStyleContextValue>(
+    () => ({ ...outer, fixedPortal: store }),
+    [outer, store]
+  );
 
   return React.createElement(
-    FixedPortalContext.Provider,
-    { value: store },
+    NativeStyleContext.Provider,
+    { value: nextValue },
     children,
     React.createElement(FixedPortalOverlay, { store })
   );
@@ -135,14 +146,25 @@ export function FixedPortal({
 }: {
   children?: React.ReactNode;
 }): React.ReactElement | null {
-  const store = React.useContext(FixedPortalContext);
+  const nativeStyle = useNativeStyleContext();
+  const store = nativeStyle.fixedPortal;
+  const theme = React.useContext(ThemeContext);
   const idRef = React.useRef<number | null>(null);
   if (idRef.current === null) {
     idRef.current = nextPortalId++;
   }
   const id = idRef.current;
-  const childrenRef = React.useRef<React.ReactNode>(children);
-  childrenRef.current = children;
+  const withNativeStyle = React.createElement(
+    NativeStyleContext.Provider,
+    { value: nativeStyle },
+    children
+  );
+  const portalNode =
+    theme !== undefined
+      ? React.createElement(ThemeContext.Provider, { value: theme }, withNativeStyle)
+      : withNativeStyle;
+  const childrenRef = React.useRef<React.ReactNode>(portalNode);
+  childrenRef.current = portalNode;
 
   const mountRef = useComposedRef<unknown>(
     () => {
@@ -156,15 +178,13 @@ export function FixedPortal({
     [store, id]
   );
 
-  // Separate inner ref updates the existing Map entry in place on children
-  // changes without invoking mountRef's remove(), preserving z-order.
   const updateRef = useComposedRef<unknown>(
     () => {
       if (store !== null) store.set(id, childrenRef.current);
       return noopCleanup;
     },
     undefined,
-    [store, id, children]
+    [store, id, children, nativeStyle, theme]
   );
 
   if (store === null) {

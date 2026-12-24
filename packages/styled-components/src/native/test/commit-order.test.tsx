@@ -41,10 +41,13 @@ import {
   useAnchorNamePublisher,
 } from '../anchorRegistry';
 import {
+  DEFAULT_NATIVE_STYLE,
+  NativeStyleContext,
+  type NativeStyleContextValue,
+} from '../NativeStyleContext';
+import {
   attachNativeScrollMapping,
   createScrollTimelineEntry,
-  ScrollTimelineContext,
-  type ScrollTimelineContextValue,
   type ScrollTimelineEntry,
   useSnapTargetRegistration,
   useStickyPosition,
@@ -176,18 +179,18 @@ interface TreeProps {
 }
 
 function Tree({ anchorName, entry, withSticky = true }: TreeProps): React.ReactElement {
-  const value = React.useMemo<ScrollTimelineContextValue>(
-    () => ({ named: {}, nearest: entry }),
+  const value = React.useMemo<NativeStyleContextValue>(
+    () => ({ ...DEFAULT_NATIVE_STYLE, scrollTimeline: { named: {}, nearest: entry } }),
     [entry]
   );
   return (
-    <ScrollTimelineContext.Provider value={value}>
+    <NativeStyleContext.Provider value={value}>
       <Sentinel tag="head" />
       {withSticky ? <StickyChild testID="sticky" /> : null}
       <SnapChild testID="snap" />
       <AnchorChild name={anchorName} testID="anchor" />
       <Sentinel tag="tail" />
-    </ScrollTimelineContext.Provider>
+    </NativeStyleContext.Provider>
   );
 }
 
@@ -343,11 +346,9 @@ describe('commit-order baseline', () => {
     take();
     const second = newEntry();
     act(() => renderer.update(<Tree anchorName="--a" entry={second} />));
-    // Only sticky reacts, because only sticky's deregistration is keyed
-    // on `entry`: the clone moves to the new registry within the same
-    // commit. Snap has no entry-keyed teardown, so its target sits in the
-    // OLD registry and the new one stays empty until the child measures
-    // again, which is why the log shows no snap op at all here.
+    // Both snap and sticky key their teardown on `entry`: snap detaches from
+    // the old registry and re-registers its cached layout on the new registry
+    // in the mutation phase, while sticky moves its clone in the passive phase.
     expect(take()).toEqual([
       'head:render',
       'sticky:render',
@@ -357,10 +358,14 @@ describe('commit-order baseline', () => {
       'head:insertion-cleanup',
       'head:insertion',
       'head:layout-cleanup',
+      'snap.delete snap#0 -> true',
+      'snap.notify',
       'tail:insertion-cleanup',
       'tail:insertion',
       'tail:layout-cleanup',
       'head:layout',
+      'snap.set snap#0',
+      'snap.notify',
       'tail:layout',
       'head:passive-cleanup',
       'sticky.delete sticky#0 -> true',
@@ -843,7 +848,7 @@ describe('arm and release', () => {
   it('publisher host ref: entry.host set on mount, cleared on unmount', () => {
     let entry: ScrollTimelineEntry | null = null;
     function Peek(): null {
-      entry = React.useContext(ScrollTimelineContext).nearest;
+      entry = React.useContext(NativeStyleContext).scrollTimeline.nearest;
       return null;
     }
     const tree = track(

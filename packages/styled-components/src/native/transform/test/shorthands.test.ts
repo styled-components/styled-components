@@ -2680,7 +2680,6 @@ describe('text-wrap nowrap spec compliance (CSS Text 4 §5.4)', () => {
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
       expect(transformDecl('textWrap', 'nowrap')).toEqual({
-        textWrap: 'nowrap',
         numberOfLines: 1,
         ellipsizeMode: 'clip',
       });
@@ -2694,7 +2693,6 @@ describe('text-wrap nowrap spec compliance (CSS Text 4 §5.4)', () => {
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
       expect(transformDecl('textWrapMode', 'nowrap')).toEqual({
-        textWrapMode: 'nowrap',
         numberOfLines: 1,
         ellipsizeMode: 'clip',
       });
@@ -2706,7 +2704,7 @@ describe('text-wrap nowrap spec compliance (CSS Text 4 §5.4)', () => {
 
   // §5.4 wrap is the default; no last-resort clip mapping needed.
   it('text-wrap: wrap does NOT clip (default wrapping)', () => {
-    expect(transformDecl('textWrap', 'wrap')).toEqual({ textWrap: 'wrap' });
+    expect(transformDecl('textWrap', 'wrap')).toEqual({});
   });
 });
 
@@ -2776,5 +2774,18 @@ describe('transformDecl: warnings that name a fix', () => {
         '[sc] `text-decoration-style: wavy` is ignored on React Native because iOS and Android cannot draw wavy underlines. Falling back to solid. Use `solid`, `double`, `dotted`, or `dashed` for a style that renders.',
       ],
     ]);
+  });
+
+  it('folds static relative rgb() colors inside border shorthand', () => {
+    expect(transformDecl('border', '1px solid rgb(from #ff0000 r g b)')).toEqual({
+      borderColor: '#ff0000',
+      borderStyle: 'solid',
+      borderWidth: 1,
+    });
+  });
+
+  it('rejects duplicate text-decoration-line keywords', () => {
+    expect(transformDecl('text-decoration-line', 'underline underline')).toEqual({});
+    expect(transformDecl('text-decoration', 'underline underline')).toEqual({});
   });
 });

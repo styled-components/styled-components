@@ -1,4 +1,8 @@
+import { Platform } from 'react-native';
+import { maybeExpandBackgroundImageSystemColors } from '../backgroundGradientNative';
+import { maybeExpandBoxShadowSystemColors } from '../boxShadowSystemColors';
 import { resetWarningsForTest } from '../dev';
+import { maybeExpandFilterDropShadowSystemColors } from '../filterSystemColors';
 import { transformDecl } from '../index';
 import { getPassthroughKeys, getPrimaryPassthroughKey } from '../passthrough';
 
@@ -232,6 +236,21 @@ describe('passthrough mapping', () => {
           isolation: 'isolate',
           renderToHardwareTextureAndroid: true,
         });
+      });
+
+      it('isolate also lifts shouldRasterizeIOS on macOS so CALayer isolates blend groups', () => {
+        const { Platform } = require('react-native');
+        const prevOS = Platform.OS;
+        Platform.OS = 'macos';
+        try {
+          expect(transformDecl('isolation', 'isolate')).toEqual({
+            isolation: 'isolate',
+            renderToHardwareTextureAndroid: true,
+            shouldRasterizeIOS: true,
+          });
+        } finally {
+          Platform.OS = prevOS;
+        }
       });
 
       it('auto stays a plain passthrough', () => {
@@ -535,6 +554,65 @@ describe('passthrough mapping', () => {
       expect(getPrimaryPassthroughKey('backgroundImage')).toBe('experimental_backgroundImage');
       expect(getPrimaryPassthroughKey('transform')).toBe('transform');
       expect(getPrimaryPassthroughKey('color')).toBeUndefined();
+    });
+  });
+
+  describe('case-insensitive background-size native keyword substitution', () => {
+    it('folds uppercase COVER and mixed-case Contain on experimental_backgroundSize', () => {
+      expect(transformDecl('background-size', 'COVER')).toEqual({
+        experimental_backgroundSize: 'auto',
+        backgroundSize: 'COVER',
+      });
+      expect(transformDecl('background-size', 'Contain, COVER')).toEqual({
+        experimental_backgroundSize: 'auto, auto',
+        backgroundSize: 'Contain, COVER',
+      });
+    });
+  });
+
+  describe('system-color expansion: linear-time scanning and string-valued system colors', () => {
+    it('substitutes string-valued system color HighlightText as a string so buildResolver resolves light-dark()', () => {
+      const realOS = Platform.OS;
+      Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+      try {
+        expect(maybeExpandBoxShadowSystemColors('0 2px 4px HighlightText')).toBe(
+          '0 2px 4px light-dark(#000000, #ffffff)'
+        );
+        expect(
+          maybeExpandFilterDropShadowSystemColors('drop-shadow(0 2px 4px HighlightText)')
+        ).toBe('drop-shadow(0 2px 4px light-dark(#000000, #ffffff))');
+        expect(
+          maybeExpandBackgroundImageSystemColors('linear-gradient(90DEG, HighlightText, black)')
+        ).toBe('linear-gradient(90DEG, light-dark(#000000, #ffffff), black)');
+      } finally {
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: realOS });
+      }
+    });
+
+    it('parses uppercase angle units (90DEG) when expanding PlatformColor gradients', () => {
+      const realOS = Platform.OS;
+      Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+      try {
+        const expanded = maybeExpandBackgroundImageSystemColors(
+          'linear-gradient(90DEG, Canvas, black)'
+        );
+        expect(Array.isArray(expanded)).toBe(true);
+        expect((expanded as Array<Record<string, unknown>>)[0].direction).toBe('90deg');
+      } finally {
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: realOS });
+      }
+    });
+
+    it('runs in linear time on adversarial unclosed-paren inputs', () => {
+      const adversarialSpaces = '1px '.repeat(25_000) + ')';
+      const adversarialCommas = 'linear-gradient(' + 'red,'.repeat(25_000) + ')';
+      const adversarialFilter = 'drop-shadow(' + '1px '.repeat(25_000) + ')';
+      const start = performance.now();
+      maybeExpandBoxShadowSystemColors(adversarialSpaces);
+      maybeExpandBackgroundImageSystemColors(adversarialCommas);
+      maybeExpandFilterDropShadowSystemColors(adversarialFilter);
+      const elapsed = performance.now() - start;
+      expect(elapsed).toBeLessThan(200);
     });
   });
 });

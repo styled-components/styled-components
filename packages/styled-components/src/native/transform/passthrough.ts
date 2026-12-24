@@ -282,9 +282,10 @@ export function getPrimaryPassthroughKey(camel: string): string | undefined {
  * directly, drop this substitution.
  */
 const SIZE_KEYWORD_NATIVE_SUBSTITUTE = 'auto';
-const SIZE_KEYWORD_PATTERN = /\b(?:cover|contain)\b/g;
+const SIZE_KEYWORD_PATTERN = /\b(?:cover|contain)\b/gi;
 
 export function substituteBackgroundSizeKeywordsForNative(value: string): string {
-  if (value.indexOf('cover') === -1 && value.indexOf('contain') === -1) return value;
+  const lower = value.toLowerCase();
+  if (lower.indexOf('cover') === -1 && lower.indexOf('contain') === -1) return value;
   return value.replace(SIZE_KEYWORD_PATTERN, SIZE_KEYWORD_NATIVE_SUBSTITUTE);
 }

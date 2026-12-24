@@ -3,13 +3,18 @@ import type { Dict, NativeTarget } from '../types';
 import type { AnimatedInterpolationNode, AnimatedValue } from './animation/animatedTypes';
 import type {
   AnimationDescriptor,
+  RangeBoundary,
   TimelineAxis,
   TimelineRangeName,
   ViewSubjectLayout,
 } from './animation/types';
 import { resolveRangeBoundary, type NamedRangeRect } from './animation/range';
 import { useComposedRef, type ElementProps } from './composeRef';
-import { NativeStyleContext, type NativeStyleContextValue } from './NativeStyleContext';
+import {
+  DEFAULT_SCROLL_TIMELINES,
+  NativeStyleContext,
+  type NativeStyleContextValue,
+} from './NativeStyleContext';
 import { warnOnce } from './transform/dev';
 import { getRN } from './responsive';
 import { isDebugEnabled } from './animation/debug';
@@ -239,24 +244,7 @@ export interface ScrollTimelineContextValue {
   named: Record<string, ScrollTimelineEntry>;
 }
 
-const EMPTY_NAMED: Record<string, ScrollTimelineEntry> = Object.freeze({});
-
-export const DEFAULT_SCROLL_TIMELINES: ScrollTimelineContextValue = Object.freeze({
-  nearest: null,
-  named: EMPTY_NAMED,
-});
-
-const SCROLL_TIMELINE_CTX_KEY = Symbol.for('styled-components.native.scrollTimelineCtx');
-const globalWithCtx = globalThis as Record<symbol, unknown>;
-
-export const ScrollTimelineContext: React.Context<ScrollTimelineContextValue> =
-  (globalWithCtx[SCROLL_TIMELINE_CTX_KEY] as
-    | React.Context<ScrollTimelineContextValue>
-    | undefined) ??
-  ((globalWithCtx[SCROLL_TIMELINE_CTX_KEY] =
-    React.createContext<ScrollTimelineContextValue>(
-      DEFAULT_SCROLL_TIMELINES
-    )) as React.Context<ScrollTimelineContextValue>);
+export { DEFAULT_SCROLL_TIMELINES };
 
 export function createScrollTimelineEntry(axis: TimelineAxis): ScrollTimelineEntry | null {
   const Animated = getRN().Animated;
@@ -517,6 +505,7 @@ export function buildScrollProgressNode(
     for (let k = 0; k < whole; k++) {
       const startP = k / count;
       const endP = Math.min((k + 1) / count, 1);
+      if (endP - startP <= 1e-9) continue;
       const localEnd = Math.min(count - k, 1);
       let outStart = 0;
       let outEnd = localEnd;
@@ -528,9 +517,8 @@ export function buildScrollProgressNode(
       if (inputRange.length > 0) {
         const prevOut = outputRange[outputRange.length - 1];
         if (prevOut !== outStart) {
-          // Discontinuous boundary: hold the previous output until just
-          // before the new segment starts.
-          inputRange.push(startP + EPS);
+          const step = Math.min(EPS, (endP - startP) * 0.5);
+          inputRange.push(startP + step);
           outputRange.push(outStart);
         }
       } else {
@@ -676,9 +664,10 @@ export function attachNativeScrollMapping(
 
 /**
  * Render-path hook for styled scroll containers: tracks offsets and
- * extents from the scroller's own events and publishes them through
- * ScrollTimelineContext. Returns the (possibly) augmented element
- * props and a wrap function that layers the Provider when publishing.
+ * extents from the scroller's own events and returns the next
+ * `ScrollTimelineContextValue` (or `null` when inactive) along with the
+ * optional `StickyOverlayHost` element so the caller can fold the timeline
+ * directly into the single `NativeStyleContext.Provider`.
  *
  * Hook order is unconditional; `active` only gates the prop work, so
  * non-scroller components pay two refs, a state slot, and a context
@@ -688,8 +677,13 @@ export function useScrollTimelinePublisher(
   active: boolean,
   namedDecl: { name: string; axis: TimelineAxis } | undefined,
   elementProps: ElementProps
-): [ElementProps, (inner: React.ReactElement) => React.ReactElement, ScrollTimelineEntry | null] {
-  const parent = React.useContext(ScrollTimelineContext);
+): [
+  ElementProps,
+  ScrollTimelineContextValue | null,
+  ScrollTimelineEntry | null,
+  React.ReactElement | null,
+] {
+  const parent = React.useContext(NativeStyleContext).scrollTimeline;
   const stateRef = React.useRef<PublisherState | null>(null);
   const [version, setVersion] = React.useState(0);
 
@@ -705,30 +699,36 @@ export function useScrollTimelinePublisher(
   }
   const state = stateRef.current;
   const entry = active ? (state?.entry ?? null) : null;
-  // The native mapping attaches here rather than from an effect because
-  // it needs a committed host to resolve a view tag from, which is
-  // exactly what a ref callback is handed. It also attaches in the layout
-  // phase now, so the UI-thread mapping is live before the first paint
-  // instead of one paint later.
-  //
-  // Keyed on the entry, mirroring the dependency array it replaces: a
-  // per-render identity would detach and reattach the native event every
-  // render, which is the one thing this mapping exists to avoid.
+  const horizontal = elementProps.horizontal === true;
   const hostAttachRef = useComposedRef<unknown>(
     inst => {
-      // One guard rather than a null test per statement: the ref only
-      // reaches props past the `entry === null` early return below, so
-      // this is unreachable and everything after it narrows.
       if (entry === null) return noopUnsubscribe;
       entry.host = isScrollHost(inst) ? inst : null;
       const detach = attachNativeScrollMapping(entry, inst);
+      const inactiveAxis = horizontal ? 'y' : 'x';
+      if (entry.snapped[inactiveAxis] !== null) {
+        setSnappedChild(entry, inactiveAxis, null);
+      }
+      const activeAxis = horizontal ? 'x' : 'y';
+      const viewport = horizontal ? entry.viewportW : entry.viewportH;
+      if (entry.snapTargets.targets.size > 0 && viewport > 0) {
+        const offsetNode = horizontal ? entry.offsetX : entry.offsetY;
+        const curOff = typeof offsetNode.__getValue === 'function' ? offsetNode.__getValue() : 0;
+        updateSnappedState(
+          entry,
+          activeAxis,
+          curOff,
+          viewport,
+          horizontal ? entry.extentX : entry.extentY
+        );
+      }
       return () => {
         if (detach !== undefined) detach();
         entry.host = null;
       };
     },
     elementProps.ref,
-    [entry]
+    [entry, horizontal]
   );
   const viewTimelineVersion = useRegistryVersion(
     entry !== null ? entry.viewTimelineRegistry : null
@@ -749,7 +749,7 @@ export function useScrollTimelinePublisher(
   );
 
   if (!active || state === null || entry === null || contextValue === null) {
-    return [elementProps, identityWrap, null];
+    return [elementProps, null, null, null];
   }
 
   const refreshExtents = () => {
@@ -766,6 +766,13 @@ export function useScrollTimelinePublisher(
       entry.viewportW = state.viewportW;
       entry.viewportH = state.viewportH;
       setVersion(v => v + 1);
+    }
+    const axis = horizontal ? 'x' : 'y';
+    const viewport = horizontal ? entry.viewportW : entry.viewportH;
+    if (entry.snapTargets.targets.size > 0 && viewport > 0 && entry.snapped[axis] === null) {
+      const offsetNode = horizontal ? entry.offsetX : entry.offsetY;
+      const curOff = typeof offsetNode.__getValue === 'function' ? offsetNode.__getValue() : 0;
+      updateSnappedState(entry, axis, curOff, viewport, horizontal ? entry.extentX : entry.extentY);
     }
   };
 
@@ -852,25 +859,11 @@ export function useScrollTimelinePublisher(
   };
   if (augmented.scrollEventThrottle === undefined) augmented.scrollEventThrottle = 16;
 
-  const wrap = (inner: React.ReactElement): React.ReactElement =>
-    React.createElement(
-      ScrollTimelineContext.Provider,
-      { value: contextValue },
-      React.createElement(
-        React.Fragment,
-        null,
-        inner,
-        React.createElement(StickyOverlayHost, {
-          frame: state.frame,
-          registry: entry.stickyClones,
-        })
-      )
-    );
-  return [augmented, wrap, entry];
-}
-
-function identityWrap(inner: React.ReactElement): React.ReactElement {
-  return inner;
+  const stickyOverlay = React.createElement(StickyOverlayHost, {
+    frame: state.frame,
+    registry: entry.stickyClones,
+  });
+  return [augmented, contextValue, entry, stickyOverlay];
 }
 
 let viewComponentCache: NativeTarget | 'View' | null = null;
@@ -906,6 +899,7 @@ function StickyOverlayHost(props: {
       style: {
         height: frame.h,
         left: frame.x,
+        overflow: 'hidden',
         position: 'absolute',
         top: frame.y,
         width: frame.w,
@@ -916,11 +910,26 @@ function StickyOverlayHost(props: {
   );
 }
 
+const entryIds = new WeakMap<ScrollTimelineEntry, number>();
+let nextEntryId = 1;
+
+function getEntryId(entry: ScrollTimelineEntry): number {
+  let id = entryIds.get(entry);
+  if (id === undefined) {
+    id = nextEntryId++;
+    entryIds.set(entry, id);
+  }
+  return id;
+}
+
+function rangeBoundaryKey(b: RangeBoundary): string {
+  if (b === 'normal') return 'n';
+  return (b.rangeName ?? '') + ',' + b.value + b.unit + (b.calcRaw !== null ? ',' + b.calcRaw : '');
+}
+
 /**
  * Cache key for the built progress node; when any component changes,
- * the adapter rebuilds the keyframe interpolations against a fresh
- * node. Entry identity is stable per publisher, so extent + range +
- * iteration shape is sufficient.
+ * the adapter rebuilds the keyframe interpolations against a fresh node.
  */
 export function scrollTimelineKey(
   desc: AnimationDescriptor,
@@ -931,6 +940,8 @@ export function scrollTimelineKey(
 ): string {
   let key =
     (preferNative === true ? 'n:' : 'j:') +
+    getEntryId(entry) +
+    ':' +
     axisExtent(entry, axis) +
     ':' +
     axis +
@@ -939,9 +950,9 @@ export function scrollTimelineKey(
     ':' +
     desc.direction +
     ':' +
-    JSON.stringify(desc.rangeStart) +
+    rangeBoundaryKey(desc.rangeStart) +
     ':' +
-    JSON.stringify(desc.rangeEnd);
+    rangeBoundaryKey(desc.rangeEnd);
   const namedView =
     desc.timeline.kind === 'named' ? entry.viewTimelines.get(desc.timeline.name) : undefined;
   if (desc.timeline.kind === 'view' || namedView !== undefined) {
@@ -952,7 +963,24 @@ export function scrollTimelineKey(
       desc.timeline.kind === 'view' ? (desc.timeline.inset ?? '') : (namedView?.inset ?? '');
     const so = subject ? (horizontal ? subject.x : subject.y) : -1;
     const sh = subject ? (horizontal ? subject.width : subject.height) : -1;
-    key += ':view:' + vp + ':' + so + ':' + sh + ':' + inset;
+    const sp = entry.scrollPadding;
+    key +=
+      ':view:' +
+      vp +
+      ':' +
+      so +
+      ':' +
+      sh +
+      ':' +
+      inset +
+      ':' +
+      sp.top +
+      ',' +
+      sp.right +
+      ',' +
+      sp.bottom +
+      ',' +
+      sp.left;
   }
   return key;
 }
@@ -1009,42 +1037,59 @@ export function useSnapTargetRegistration(
   target: { align: string; childId?: string; margin?: ScrollEdges; stop: boolean } | undefined,
   elementProps: ElementProps
 ): ElementProps {
-  const parent = React.useContext(ScrollTimelineContext);
-  const keyRef = React.useRef<{ reg: SnapTargetRegistry | null } | null>(null);
-  if (keyRef.current === null) keyRef.current = { reg: null };
+  const parent = React.useContext(NativeStyleContext).scrollTimeline;
+  const keyRef = React.useRef<object | null>(null);
+  if (keyRef.current === null) keyRef.current = {};
   const key = keyRef.current;
-  // Frozen: the registration is keyed on a stable object rather than on
-  // the entry, so the teardown is unmount-only. It reads `key.reg` at
-  // teardown time, which is whichever registry the last render pointed
-  // it at.
-  // Registration is gated on this, for the same reason as anchor-name:
-  // forwarding `ref` is the composed target's half of the contract, and a
-  // target that forwards onLayout but drops `ref` would register a snap
-  // offset the scroller could never drop again.
+  const layoutRef = React.useRef<{ h: number; w: number; x: number; y: number } | null>(null);
   const attached = React.useRef(false);
-  const hasTarget = target !== undefined;
+
+  const entry = target !== undefined ? parent.nearest : null;
+  const registry = entry !== null ? entry.snapTargets : null;
+
   const ref = useComposedRef<unknown>(
     () => {
       attached.current = true;
+      if (registry !== null && target !== undefined && layoutRef.current !== null) {
+        const l = layoutRef.current;
+        const nextEntry: SnapTargetEntry = {
+          align: target.align,
+          h: l.h,
+          stop: target.stop,
+          w: l.w,
+          x: l.x,
+          y: l.y,
+        };
+        if (target.childId !== undefined) nextEntry.childId = target.childId;
+        if (target.margin !== undefined) nextEntry.margin = target.margin;
+        registry.targets.set(key, nextEntry);
+        notifyRegistry(registry);
+      }
       return () => {
         attached.current = false;
-        if (key.reg !== null && key.reg.targets.delete(key)) notifyRegistry(key.reg);
-        key.reg = null;
+        if (registry !== null && registry.targets.delete(key)) notifyRegistry(registry);
       };
     },
     elementProps.ref,
-    [key, hasTarget]
+    [
+      key,
+      entry,
+      target?.align,
+      target?.stop,
+      target?.childId,
+      target?.margin?.top,
+      target?.margin?.right,
+      target?.margin?.bottom,
+      target?.margin?.left,
+    ]
   );
-  if (target === undefined) return elementProps;
-  const entry = parent.nearest;
-  if (entry === null) return elementProps;
-  const registry = entry.snapTargets;
-  key.reg = registry;
+  if (target === undefined || registry === null) return elementProps;
 
   const userOnLayout = elementProps.onLayout;
   const onLayout = (e: LayoutEventLike) => {
     const l = e?.nativeEvent?.layout;
     if (l !== undefined) {
+      layoutRef.current = { h: l.height, w: l.width, x: l.x, y: l.y };
       if (attached.current) {
         const prev = registry.targets.get(key);
         const m = target.margin;
@@ -1271,7 +1316,7 @@ export function useIsSnapped(childId: string, axis: 'x' | 'y' | 'both' = 'both')
  * Returns a bitmask: bit 1 (`1`) = x, bit 2 (`2`) = y, `3` = both.
  */
 export function useSnappedMask(childId: string): number {
-  const timelines = React.useContext(ScrollTimelineContext);
+  const timelines = React.useContext(NativeStyleContext).scrollTimeline;
   const snapped = timelines.nearest !== null ? timelines.nearest.snapped : null;
   const subscribe = React.useCallback(
     (cb: () => void) => {
@@ -1387,7 +1432,7 @@ let stickyIdCounter = 0;
  * `active` only gates the work.
  */
 export function useStickyPosition(active: boolean, stickyTop?: number): StickyPosition {
-  const timelines = React.useContext(ScrollTimelineContext);
+  const timelines = React.useContext(NativeStyleContext).scrollTimeline;
   const [layout, setLayout] = React.useState<StickyLayout | null>(null);
   const layoutRef = React.useRef<StickyLayout | null>(null);
   layoutRef.current = layout;
@@ -1413,6 +1458,10 @@ export function useStickyPosition(active: boolean, stickyTop?: number): StickyPo
     });
   }
 
+  const pushDistance = layoutH + Math.max(0, inset);
+  const pushEnd =
+    nextStickyY !== null && layoutH > 0 ? nextStickyY - inset + Math.max(0, inset) : null;
+
   const fades = React.useMemo(() => {
     if (entry === null || threshold === null) {
       if (isDebugEnabled() && __DEV__ && active) {
@@ -1427,17 +1476,14 @@ export function useStickyPosition(active: boolean, stickyTop?: number): StickyPo
       dbg('sticky: overlay twin pinned, threshold =', threshold);
     }
     const offset = axisOffsetNode(entry, 'block', true);
-    // Half a pixel of scroll swaps the twins; both opacities read the
-    // same UI-thread value, so they are complementary every frame.
     const inputRange = [threshold - 0.5, threshold];
     let pushTranslateY: AnimatedInterpolationNode | null = null;
-    if (nextStickyY !== null && layoutH > 0) {
-      const pushEnd = nextStickyY - inset;
-      const pushStart = pushEnd - layoutH;
+    if (pushEnd !== null && layoutH > 0) {
+      const pushStart = pushEnd - pushDistance;
       pushTranslateY = offset.interpolate({
         extrapolate: 'clamp',
         inputRange: [pushStart, pushEnd],
-        outputRange: [0, -layoutH],
+        outputRange: [0, -pushDistance],
       });
     }
     return {
@@ -1445,7 +1491,7 @@ export function useStickyPosition(active: boolean, stickyTop?: number): StickyPo
       inFlowOpacity: offset.interpolate({ extrapolate: 'clamp', inputRange, outputRange: [1, 0] }),
       pushTranslateY,
     };
-  }, [entry, inset, layoutH, nextStickyY, threshold]);
+  }, [entry, layoutH, pushDistance, pushEnd, threshold]);
 
   const layer = React.useMemo(
     () => (fades === null ? null : { opacity: fades.inFlowOpacity }),
@@ -1481,13 +1527,14 @@ export function useStickyPosition(active: boolean, stickyTop?: number): StickyPo
   const getStuck = React.useCallback(() => {
     if (entry === null || threshold === null) return false;
     const v = typeof entry.offsetY.__getValue === 'function' ? entry.offsetY.__getValue() : 0;
-    return v >= threshold;
-  }, [entry, threshold]);
+    return v >= threshold && (pushEnd === null || v < pushEnd);
+  }, [entry, pushEnd, threshold]);
   const stuck = React.useSyncExternalStore(subscribeStuck, getStuck, getStuck);
 
-  // Publish the twin built by register() below. Runs every render: the
-  // element captures this render's props/style, and sticky elements
-  // re-render rarely (mount, layout change, crossover).
+  const publishToken = entry === null ? null : {};
+  // Publish the twin built by register() below. Runs on every render ONLY when
+  // `entry !== null`; non-sticky dynamic components (`entry === null`) keep
+  // stable `[null, null]` deps so React skips passive effects after mount.
   //
   // biome-ignore lint/plugin/no-effects: carve-out, measured rather than assumed. The obvious replacement is one inline ref callback covering this publish and the deregistration below, and it was built and measured against the commit-order baseline: a re-render went from one notifyRegistry call to two, because React runs a changed ref callback's cleanup before its setup, and between those two calls the registry is briefly missing the clone that StickyOverlayHost is subscribed to. Freezing the callback's identity removes the churn but also removes the per-render republish, so the overlay keeps a stale twin. useInsertionEffect cannot take this either: notifyRegistry schedules a render of StickyOverlayHost, which React rejects from an insertion effect. Retire this only if StickyOverlayHost stops re-rendering per notify, or if the clone stops capturing per-render props.
   React.useEffect(() => {
@@ -1498,7 +1545,7 @@ export function useStickyPosition(active: boolean, stickyTop?: number): StickyPo
       registry.clones.set(idRef.current, clone);
       notifyRegistry(registry);
     }
-  });
+  }, [entry, publishToken]);
 
   // biome-ignore lint/plugin/no-effects: carve-out, the deregistration half of the publish above. It stays an effect for the same measured reason and must stay on the same phase as its publish: splitting the pair across the mutation and passive phases would delete the clone before paint and republish it after.
   React.useEffect(() => {

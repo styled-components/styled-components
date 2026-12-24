@@ -1,21 +1,12 @@
 import { Dict } from '../../types';
 import { camelize } from '../camelize';
-import { getSystemColorPlatformColor } from './polyfills/systemColors';
+import { getSystemColorPlatformColor, scanSystemColorsInValue } from './polyfills/systemColors';
 import { cssColorRawToRnStyleValue, isSingleTokenColorArg } from './shorthandHelpers';
+import { tokenize } from './tokenize';
+import { TokenKind } from './tokens';
 
-/** Mirrors RN `parseDropShadowString` arg splitting. */
-const WHITESPACE_SPLIT_REGEX = /\s+(?![^(]*\))/;
-
-/** Same function-scan regex as RN `processFilter` for string input. */
-const FILTER_FN_REGEX = /([\w-]+)\(([^()]*|\([^()]*\)|[^()]*\([^()]*\)[^()]*)\)/g;
-
-// Required digit in group 1 prevents a zero-length match. The previous
-// all-optional shape worked for the single `exec()` here (the caller
-// rejects NaN) but would zero-advance forever if a future caller
-// switched to `.matchAll`.
 const ARGS_WITH_UNITS_RE = /([+-]?\d+(?:\.\d+)?|[+-]?\.\d+)([a-zA-Z%]+)?/;
 
-/** Port of RN `processFilter` `_getFilterAmount` for supported scalar filters. */
 function parseFilterScalarAmount(filterName: string, filterArgs: string): number | null {
   const trimmed = filterArgs.trim();
   const match = ARGS_WITH_UNITS_RE.exec(trimmed);
@@ -47,10 +38,6 @@ function parseFilterScalarAmount(filterName: string, filterArgs: string): number
   }
 }
 
-/**
- * Same ordering as RN `parseDropShadowString`, but colors use
- * {@link isSingleTokenColorArg} so CSS system keywords parse as `<color>`.
- */
 function parseDropShadowInner(
   inner: string
 ): { layer: Dict<unknown>; hadSystemColor: boolean } | null {
@@ -61,9 +48,9 @@ function parseDropShadowInner(
   let lengthCount = 0;
   let hadSystemColor = false;
 
-  const args = inner.trim().split(WHITESPACE_SPLIT_REGEX).filter(Boolean);
-
-  for (const arg of args) {
+  const tokens = tokenize(inner);
+  for (let i = 0; i < tokens.length; i++) {
+    const arg = tokens[i].raw;
     if (isSingleTokenColorArg(arg)) {
       if (dropShadow.color !== undefined) return null;
       if (offsetX !== undefined) keywordDetectedAfterLength = true;
@@ -102,26 +89,27 @@ function parseDropShadowInner(
  * RN `parseDropShadowString` rejects CSS system color keywords (same
  * `processColor` probe as `box-shadow`). When any `drop-shadow()` layer needs
  * folding, rewrite the whole `filter` string to RN's array form so sibling
- * functions stay composited.
+ * functions stay composited, or substitute string-valued system colors inline.
  */
 export function maybeExpandFilterDropShadowSystemColors(
   rawValue: string
 ): string | Dict<unknown>[] {
-  const normalized = rawValue.replace(/\n/g, ' ');
-  FILTER_FN_REGEX.lastIndex = 0;
-  const matches: RegExpExecArray[] = [];
-  let m: RegExpExecArray | null;
-  while ((m = FILTER_FN_REGEX.exec(normalized)) !== null) {
-    matches.push(m);
-  }
-  if (matches.length === 0) return rawValue;
+  const scan = scanSystemColorsInValue(rawValue);
+  if (scan === null) return rawValue;
+  if (rawValue.toLowerCase().indexOf('drop-shadow(') === -1) return rawValue;
+  if (!scan.hasObject) return scan.stringSubstituted;
+
+  const tokens = tokenize(rawValue);
+  if (tokens.length === 0) return rawValue;
 
   let anySystem = false;
   const out: Dict<unknown>[] = [];
 
-  for (let i = 0; i < matches.length; i++) {
-    const filterName = matches[i][1].toLowerCase();
-    const inner = matches[i][2].trim();
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok.kind !== TokenKind.Function) return rawValue;
+    const filterName = tok.name;
+    const inner = (tok.args || '').trim();
 
     if (filterName === 'drop-shadow') {
       const parsed = parseDropShadowInner(inner);

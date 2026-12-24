@@ -5,7 +5,7 @@ import type {
   TransitionDescriptor,
 } from '../animation/types';
 import { warnOnce } from '../transform/dev';
-import { applyResolvers, type ResolveEnv } from '../transform/polyfills/resolvers';
+import { applyResolvers, type ResolveEnv } from '../transform/polyfills/applyResolvers';
 
 /**
  * Subset of the `react-native-reanimated` surface used to build CSS-layer

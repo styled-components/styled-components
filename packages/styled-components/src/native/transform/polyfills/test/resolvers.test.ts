@@ -1,5 +1,11 @@
 import { resetWarningsForTest } from '../../dev';
-import { applyResolvers, buildResolver, escapeSentinelFallback, ResolveEnv } from '../resolvers';
+import {
+  applyResolvers,
+  buildResolver,
+  escapeSentinelFallback,
+  ResolveEnv,
+  substituteVars,
+} from '../resolvers';
 import { staticColorFunctionToHex } from '../colorMath';
 import { tokenize } from '../../tokenize';
 
@@ -2625,5 +2631,73 @@ describe('math results at render time are clamped to the range of the property (
     'attr(data-size px, calc(1em - 30px))',
   ])('clamps a math result inside %s', value => {
     expect(resolve(value, 'width')).toBe(0);
+  });
+});
+
+describe('resolver case-insensitivity, quoting, absolute units, and WeakMap cache', () => {
+  it('substitutes ASCII uppercase VAR(--x)', () => {
+    const map = new Map([['--c', '#ff0000']]);
+    expect(substituteVars('VAR(--c)', map)).toBe('#ff0000');
+  });
+
+  it('resolves uppercase embedded LIGHT-DARK() and uppercase NONE/URL() image branches', () => {
+    const r1 = buildResolver('0 2px 4px LIGHT-DARK(red, blue)');
+    expect(r1).not.toBeNull();
+    expect(r1!(baseEnv)).toBe('0 2px 4px red');
+
+    const r2 = buildResolver('light-dark(NONE, URL("b.png"))');
+    expect(r2).not.toBeNull();
+    expect(r2!(baseEnv)).toBe('NONE');
+  });
+
+  it('handles quoted commas and parens inside light-dark(url(...), ...)', () => {
+    const r = buildResolver('light-dark(url("a,b).png"), url("c.png"))');
+    expect(r).not.toBeNull();
+    expect(r!(baseEnv)).toBe('url("a,b).png")');
+  });
+
+  it('matches uppercase color math heads inside oklch()', () => {
+    const envWithVar: ResolveEnv = {
+      ...baseEnv,
+      customProperties: new Map([['--c', '#ff0000']]),
+    };
+    const r = buildResolver('oklch(from VAR(--c) l c h)');
+    expect(r).not.toBeNull();
+    expect(r!(envWithVar)).toBe('#ff0000');
+  });
+
+  it('resolves CSS absolute length units inside dynamic calc()', () => {
+    const r = buildResolver('calc(1in + 10vw)', 'width');
+    expect(r).not.toBeNull();
+    expect(r!(baseEnv)).toBe(136);
+  });
+
+  it('caches applyResolvers per (resolvers, base) without mutating the resolvers array', () => {
+    const resolvers = Object.freeze([['width', buildResolver('50vw')!]]) as Array<
+      [string, NonNullable<ReturnType<typeof buildResolver>>]
+    >;
+    const base1 = { height: 10 };
+    const base2 = { height: 20 };
+    const res1a = applyResolvers(base1, resolvers, baseEnv);
+    const res2a = applyResolvers(base2, resolvers, baseEnv);
+    const res1b = applyResolvers(base1, resolvers, baseEnv);
+    const res2b = applyResolvers(base2, resolvers, baseEnv);
+    expect(res1b).toBe(res1a);
+    expect(res2b).toBe(res2a);
+    expect(Object.getOwnPropertySymbols(resolvers)).toEqual([]);
+  });
+
+  it('ignores var( inside ident-prefixed functions and unquoted url() spans in substituteVars', () => {
+    const map = new Map([['--c', '#ff0000']]);
+    expect(substituteVars('url(https://example.com/avatar(1).png)', map)).toBe(
+      'url(https://example.com/avatar(1).png)'
+    );
+    expect(substituteVars('url(https://example.com/avatar(1,2).png)', map)).toBe(
+      'url(https://example.com/avatar(1,2).png)'
+    );
+    expect(substituteVars('url(https://example.com/var(1).png) var(--c)', map)).toBe(
+      'url(https://example.com/var(1).png) #ff0000'
+    );
+    expect(substituteVars('my-var(--c)', map)).toBe('my-var(--c)');
   });
 });

@@ -1903,18 +1903,16 @@ describe('rn-web bridge: parity gaps surfaced from native-showcase', () => {
       expect(style).not.toMatch(/transform:\s*matrix\((?:[^,)]+,){15}/i);
     });
 
-    it('leaves a 9-element matrix alone', () => {
-      // rn-web parses 9-element matrices as 3x3 affine and emits
-      // matrix(...) which is valid 2D CSS. The bridge MUST NOT
-      // promote those to matrix3d.
+    it('leaves a 6-element 2D matrix alone', () => {
+      // Valid 2D CSS matrix() takes 6 numbers; the bridge must pass it
+      // through unchanged and not promote it to matrix3d.
       const Box = styled.View``;
-      const id3x3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+      const id2d = [1, 0, 0, 1, 0, 0];
       const { container } = render(
-        <Box testID="m9" style={{ transform: [{ matrix: id3x3 }] } as unknown as object} />
+        <Box testID="m6" style={{ transform: [{ matrix: id2d }] } as unknown as object} />
       );
-      const node = container.querySelector('[data-testid="m9"]') as HTMLElement;
+      const node = container.querySelector('[data-testid="m6"]') as HTMLElement;
       const style = node.getAttribute('style') ?? '';
-      // rn-web emits matrix(...) for the 9-element form.
       expect(style).toMatch(/matrix\(/i);
       expect(style).not.toMatch(/matrix3d/i);
     });
@@ -2679,6 +2677,108 @@ describe('rn-web bridge: :disabled and :enabled', () => {
           enabled: false,
         });
       });
+    });
+  });
+
+  describe('web-bridge parity fixes', () => {
+    it('lifts input-security: auto and none to secureTextEntry on TextInput', () => {
+      const MaskedInput = styled.TextInput`
+        input-security: auto;
+      `;
+      const PlainInput = styled.TextInput`
+        input-security: none;
+      `;
+      const { container } = render(
+        <>
+          <MaskedInput testID="masked-input" />
+          <PlainInput testID="plain-input" />
+        </>
+      );
+      const masked = container.querySelector('[data-testid="masked-input"]') as HTMLInputElement;
+      const plain = container.querySelector('[data-testid="plain-input"]') as HTMLInputElement;
+      expect(masked.type).toBe('password');
+      expect(plain.type).toBe('text');
+    });
+
+    it('lifts -webkit-line-clamp and lets callsite props and user .attrs() override lifted attrs', () => {
+      const seenProps: Array<Record<string, unknown>> = [];
+      const Capture = (props: Record<string, unknown>) => {
+        seenProps.push(props);
+        return <span data-testid={props.testID as string} />;
+      };
+      const WebkitClamped = styled(Capture)`
+        -webkit-line-clamp: 3;
+      `;
+      const UserAttrsClamped = styled(Capture).attrs({ numberOfLines: 4 })`
+        line-clamp: 2;
+      `;
+      render(
+        <>
+          <WebkitClamped testID="wk-default" />
+          <WebkitClamped testID="wk-override" numberOfLines={5} />
+          <UserAttrsClamped testID="user-attrs" />
+        </>
+      );
+      expect(seenProps[0].numberOfLines).toBe(3);
+      expect(seenProps[1].numberOfLines).toBe(5);
+      expect(seenProps[2].numberOfLines).toBe(4);
+    });
+
+    it('preserves double-hyphen data--* attributes instead of stripping them as vendor prefixes', () => {
+      const Box = styled.View``;
+      const { container } = render(<Box testID="double-dash" data--foo-bar="1" />);
+      const node = container.querySelector('[data-testid="double-dash"]') as HTMLElement;
+      expect(node.getAttribute('data--foo-bar')).toBe('1');
+      expect(node.getAttribute('data-bar')).toBeNull();
+    });
+
+    it('allows outer styled(Base) bridge CSS lifts to override inner bridge lifts while yielding to callsite props and user .attrs()', () => {
+      const seenProps: Array<Record<string, unknown>> = [];
+      const Capture = (props: Record<string, unknown>) => {
+        seenProps.push(props);
+        return <span data-testid={props.testID as string} />;
+      };
+      const Base = styled(Capture)`
+        line-clamp: 2;
+      `;
+      const More = styled(Base)`
+        line-clamp: 4;
+      `;
+      const MoreWithUserAttrs = styled(Base).attrs({ numberOfLines: 5 })`
+        line-clamp: 4;
+      `;
+      const BaseWithUserAttrs = styled(Capture).attrs({ numberOfLines: 3 })`
+        line-clamp: 2;
+      `;
+      const MoreFromUserAttrs = styled(BaseWithUserAttrs)`
+        line-clamp: 4;
+      `;
+
+      const MaskedInput = styled.TextInput`
+        input-security: auto;
+      `;
+      const UnmaskedInput = styled(MaskedInput)`
+        input-security: none;
+      `;
+
+      const { container } = render(
+        <>
+          <Base testID="base" />
+          <More testID="more" />
+          <More testID="more-callsite" numberOfLines={6} />
+          <MoreWithUserAttrs testID="more-user-attrs" />
+          <MoreFromUserAttrs testID="more-from-base-user-attrs" />
+          <UnmaskedInput testID="unmasked-ext" />
+        </>
+      );
+
+      expect(seenProps[0].numberOfLines).toBe(2);
+      expect(seenProps[1].numberOfLines).toBe(4);
+      expect(seenProps[2].numberOfLines).toBe(6);
+      expect(seenProps[3].numberOfLines).toBe(5);
+      expect(seenProps[4].numberOfLines).toBe(3);
+      const unmasked = container.querySelector('[data-testid="unmasked-ext"]') as HTMLInputElement;
+      expect(unmasked.type).toBe('text');
     });
   });
 });
