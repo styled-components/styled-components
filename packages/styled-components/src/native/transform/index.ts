@@ -14,7 +14,7 @@ import {
   normalizeBackgroundPositionValue,
   substituteBackgroundSizeKeywordsForNative,
 } from './passthrough';
-import { getColorMathPack } from '../features/registry';
+import { ensureFeatureLoaded, getColorMathPack } from '../features/registry';
 import {
   clampNumericResult,
   mathRangeOf,
@@ -26,6 +26,7 @@ import {
   findThemePlaceholders,
   mentionsUnsupportedMathKeyword,
 } from './polyfills/resolvers';
+import { hasRelativeFromPrefix } from './polyfills/relativeColorPrefix';
 import { getSystemColorPlatformColor } from './polyfills/systemColors';
 import { getShorthand } from './shorthands';
 import { tokenize } from './tokenize';
@@ -182,8 +183,14 @@ function transformValue(prop: string, rawValue: string): Dict<unknown> {
   // `__scGridContainer` sentinel signals `compileNative` to lift the
   // grid metadata. Other `display` values fall through to
   // the generic passthrough below.
-  if (camel === 'display' && rawValue.trim() === 'grid') {
-    return { display: 'flex', flexDirection: 'row', flexWrap: 'wrap', __scGridContainer: true };
+  if (camel === 'display') {
+    const lowerDisplay = rawValue.trim().toLowerCase();
+    if (lowerDisplay === 'grid' || lowerDisplay === 'inline-grid') {
+      ensureFeatureLoaded('grid');
+      if (lowerDisplay === 'grid') {
+        return { display: 'flex', flexDirection: 'row', flexWrap: 'wrap', __scGridContainer: true };
+      }
+    }
   }
 
   // CSS-wide keywords (initial / inherit / unset / revert / revert-layer)
@@ -485,18 +492,14 @@ function mightBeModernColor(v: string): boolean {
       haystack.startsWith('contrast-color(')
     );
   if (c0 === 0x72 /* r */) {
-    const colorMath = getColorMathPack();
-    if (colorMath === undefined) return false;
-    if (haystack.startsWith('rgb(')) return colorMath.hasRelativeFromPrefix(v, 3);
-    if (haystack.startsWith('rgba(')) return colorMath.hasRelativeFromPrefix(v, 4);
+    if (haystack.startsWith('rgb(')) return hasRelativeFromPrefix(v, 3);
+    if (haystack.startsWith('rgba(')) return hasRelativeFromPrefix(v, 4);
     return false;
   }
   if (c0 === 0x68 /* h */) {
-    const colorMath = getColorMathPack();
-    if (colorMath === undefined) return false;
     if (haystack.startsWith('hsl(') || haystack.startsWith('hwb('))
-      return colorMath.hasRelativeFromPrefix(v, 3);
-    if (haystack.startsWith('hsla(')) return colorMath.hasRelativeFromPrefix(v, 4);
+      return hasRelativeFromPrefix(v, 3);
+    if (haystack.startsWith('hsla(')) return hasRelativeFromPrefix(v, 4);
     return false;
   }
   return false;

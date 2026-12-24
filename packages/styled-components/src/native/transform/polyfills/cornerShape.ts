@@ -1,6 +1,7 @@
 import { Dict } from '../../../types';
 import { getReactNativePlatformOS, warnOnce } from '../dev';
-import { register } from '../shorthands';
+import { CORNER_SQUARE_SENTINEL_KEY, register } from '../shorthands';
+export { CORNER_SQUARE_SENTINEL_KEY };
 import { tokenizeFunctionArgs } from '../tokenize';
 import { Token, TokenKind } from '../tokens';
 import { TokenStream } from '../tokenStream';
@@ -50,7 +51,6 @@ type Treatment = Curve | 'square';
  * Folded into per-corner radii by `compileNative` after the declaration
  * block merges, never emitted to the host.
  */
-export const CORNER_SQUARE_SENTINEL_KEY = '__sc_cornerSquare';
 
 // superellipse() parameter proximity bands. round == superellipse(1),
 // squircle == superellipse(2). Values near 1 read as circular; values

@@ -1,5 +1,5 @@
-import { registerAnimations } from './registrars/animations';
+import { registerAnimations, setAnimationDebug } from './registrars/animations';
 
-export { registerAnimations };
+export { registerAnimations, setAnimationDebug };
 
 registerAnimations();

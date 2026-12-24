@@ -1,13 +1,19 @@
 import React from 'react';
 import TestRenderer from 'react-test-renderer';
-import { getShorthand, register } from '../transform/shorthands';
+import { getShorthand, register, registerLazy } from '../transform/shorthands';
 import {
+  clearFeatureLoaders,
+  ensureFeatureLoaded,
   getAnchorPack,
   getColorMathPack,
   getElementPolyfill,
+  getGridPack,
+  hasPendingFeatureLoader,
   registerAnchorPack,
   registerColorMathPack,
   registerElementPolyfill,
+  registerFeatureLoader,
+  registerGridPack,
   runElementPolyfill,
 } from '../features/registry';
 import { registerAllFeatures } from '../features';
@@ -67,6 +73,35 @@ describe('Workstream H: shorthand registry', () => {
   it('returns undefined for unregistered shorthands', () => {
     expect(getShorthand('__definitelyNotRegisteredShorthand')).toBeUndefined();
   });
+
+  it('invokes a registerLazy loader once on first getShorthand() miss', () => {
+    const prop = '__testLazyProp';
+    const handler = jest.fn(() => ({ opacity: 0.25 }));
+    const loader = jest.fn(() => {
+      register(prop, handler);
+    });
+
+    registerLazy(prop, loader);
+    expect(loader).not.toHaveBeenCalled();
+
+    expect(getShorthand(prop)).toBe(handler);
+    expect(loader).toHaveBeenCalledTimes(1);
+
+    expect(getShorthand(prop)).toBe(handler);
+    expect(loader).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a pending lazy loader when register() populates the shorthand eagerly', () => {
+    const prop = '__testLazyCancelledProp';
+    const eagerHandler = jest.fn(() => ({ opacity: 0.75 }));
+    const loader = jest.fn();
+
+    registerLazy(prop, loader);
+    register(prop, eagerHandler);
+
+    expect(getShorthand(prop)).toBe(eagerHandler);
+    expect(loader).not.toHaveBeenCalled();
+  });
 });
 
 describe('Workstream H: feature registry hooks', () => {
@@ -116,6 +151,30 @@ describe('Workstream H: feature registry hooks', () => {
     expect(getColorMathPack()).toBe(colorPack);
     expect(getAnchorPack()).toBe(anchorPack);
   });
+
+  it('invokes a registered feature loader once on first pack lookup', () => {
+    clearFeatureLoaders();
+    registerGridPack(undefined);
+
+    const gridPack = { computeGridItemWidth: jest.fn(() => 100) };
+    const loader = jest.fn(() => {
+      registerGridPack(gridPack);
+    });
+
+    registerFeatureLoader('grid', loader);
+    expect(hasPendingFeatureLoader('grid')).toBe(true);
+    expect(loader).not.toHaveBeenCalled();
+
+    expect(getGridPack()).toBe(gridPack);
+    expect(loader).toHaveBeenCalledTimes(1);
+    expect(hasPendingFeatureLoader('grid')).toBe(false);
+
+    ensureFeatureLoaded('grid');
+    expect(loader).toHaveBeenCalledTimes(1);
+
+    registerGridPack(undefined);
+    clearFeatureLoaders();
+  });
 });
 
 describe('Workstream H: self-registering feature packs', () => {
@@ -137,6 +196,20 @@ describe('Workstream H: self-registering feature packs', () => {
 
     registerAnimations();
     expect(getAnimationAdapter()).toBe(adapter);
+  });
+
+  it('animations pack preserves an already-registered custom or reanimated adapter', () => {
+    const customAdapter = {
+      id: 'reanimated',
+      useAnimatedStyle: (input: { resolved: unknown; target: unknown }) => ({
+        elementType: input.target,
+        style: input.resolved,
+      }),
+    };
+    setAnimationAdapter(customAdapter as never);
+
+    registerAnimations();
+    expect(getAnimationAdapter()).toBe(customAdapter);
   });
 
   it('color-math pack registers colorMath hooks idempotently', () => {

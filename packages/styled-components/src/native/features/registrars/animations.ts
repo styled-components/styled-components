@@ -1,4 +1,5 @@
-import { animatedAdapter } from '../../animation';
+import { animatedAdapter, setAnimationDebug } from '../../animation';
+export { setAnimationDebug };
 import {
   animationCompositionLonghand,
   animationDelayLonghand,
@@ -24,7 +25,7 @@ import {
   transitionShorthand,
   transitionTimingFunctionLonghand,
 } from '../../animation/parse-shorthand';
-import { setAnimationAdapter } from '../../animation/types';
+import { getAnimationAdapter, setAnimationAdapter } from '../../animation/types';
 import { register } from '../../transform/shorthands';
 
 const SHORTHANDS = [
@@ -58,7 +59,9 @@ const SHORTHANDS = [
  * and transition shorthand handlers. Safe to call multiple times.
  */
 export function registerAnimations(): void {
-  setAnimationAdapter(animatedAdapter);
+  if (getAnimationAdapter() === undefined) {
+    setAnimationAdapter(animatedAdapter);
+  }
   for (let i = 0; i < SHORTHANDS.length; i++) {
     const [prop, handler] = SHORTHANDS[i];
     register(prop, handler);

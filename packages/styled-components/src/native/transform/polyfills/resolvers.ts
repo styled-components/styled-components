@@ -16,6 +16,7 @@ import {
   type Tri,
 } from '../../boolCondition';
 import { getAnchorPack, getColorMathPack, getSupportsMatcher } from '../../features/registry';
+import { hasRelativeFromPrefix } from './relativeColorPrefix';
 import { isSingleTokenColorArg } from '../shorthandHelpers';
 import { INHERIT_SENTINEL_PREFIX } from './cssWideKeywords';
 import {
@@ -254,24 +255,18 @@ export function buildResolver(value: unknown, prop?: string): Resolver | null {
     if (lower.startsWith('round(') || lower.startsWith('rem(')) return resolveMathFn(value, prop);
     if (lower.startsWith('random-item(')) return randomItemResolver(value, prop);
     if (lower.startsWith('random(')) return randomResolver(value, prop);
-    if (lower.startsWith('rgb(') && getColorMathPack()?.hasRelativeFromPrefix(value, 3))
-      return colorFnResolver(value);
-    if (lower.startsWith('rgba(') && getColorMathPack()?.hasRelativeFromPrefix(value, 4))
-      return colorFnResolver(value);
+    if (lower.startsWith('rgb(') && hasRelativeFromPrefix(value, 3)) return colorFnResolver(value);
+    if (lower.startsWith('rgba(') && hasRelativeFromPrefix(value, 4)) return colorFnResolver(value);
   }
 
   // Relative from-forms of hsl()/hsla()/hwb() route to colorFnResolver
   // for the same reason; absolute forms stay un-resolved for RN.
   if (lc0 === 0x68 /* h */) {
     if (lower.startsWith('hypot(')) return resolveMathFn(value, prop);
-    if (
-      (lower.startsWith('hsl(') || lower.startsWith('hwb(')) &&
-      getColorMathPack()?.hasRelativeFromPrefix(value, 3)
-    ) {
+    if ((lower.startsWith('hsl(') || lower.startsWith('hwb(')) && hasRelativeFromPrefix(value, 3)) {
       return colorFnResolver(value);
     }
-    if (lower.startsWith('hsla(') && getColorMathPack()?.hasRelativeFromPrefix(value, 4))
-      return colorFnResolver(value);
+    if (lower.startsWith('hsla(') && hasRelativeFromPrefix(value, 4)) return colorFnResolver(value);
   }
 
   // Tree-counting functions take no arguments; exact match only so a

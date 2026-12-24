@@ -48,7 +48,7 @@ import {
   BOX_SHADOW_SPREAD_SENTINEL,
 } from '../native/transform/handlers/border';
 import { BORDER_RADIUS_KEYS } from '../native/transform/handlers/spacing';
-import { CORNER_SQUARE_SENTINEL_KEY } from '../native/transform/polyfills/cornerShape';
+import { CORNER_SQUARE_SENTINEL_KEY } from '../native/transform/shorthands';
 import type { GridTemplate } from '../native/transform/polyfills/grid';
 import type { ScrollEdges } from '../native/scrollTimeline';
 import {
