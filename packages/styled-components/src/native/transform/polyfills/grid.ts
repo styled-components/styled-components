@@ -31,7 +31,7 @@ export function computeGridItemWidth(
     const count = step > 0 ? Math.max(1, Math.floor((containerWidth + colGap) / step)) : 1;
     const clampedSpan = Math.max(1, Math.min(span, count));
     const single = Math.max(template.minPx, (containerWidth - colGap * (count - 1)) / count);
-    return Math.round((single * clampedSpan + colGap * (clampedSpan - 1)) * 100) / 100;
+    return single * clampedSpan + colGap * (clampedSpan - 1);
   }
 
   const tracks = template.tracks;
@@ -55,7 +55,7 @@ export function computeGridItemWidth(
     if (t.kind === 'px') total += t.value;
     else if (frSum > 0) total += (leftover * t.value) / frSum;
   }
-  return Math.round(total * 100) / 100;
+  return total;
 }
 
 function isPositiveFr(tok: Token): boolean {

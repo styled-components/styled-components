@@ -334,6 +334,7 @@ const NATIVE_DRIVER_PROPS = new Set<string>([
 ]);
 
 function canUseNativeDriver(prop: string): boolean {
+  if (getRN()?.Platform?.OS === 'windows') return false;
   return NATIVE_DRIVER_PROPS.has(prop);
 }
 

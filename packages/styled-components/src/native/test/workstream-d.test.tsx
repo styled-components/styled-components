@@ -282,6 +282,35 @@ describe('RN 0.85 @media features spec compliance (MQ4 §5.1, §7.1-7.2 & MQ5 §
         addSpy.mockRestore();
       }
     });
+
+    it('ignores rejected AccessibilityInfo promises on platforms without the iOS native manager', async () => {
+      const rejections: unknown[] = [];
+      const onRejection = (reason: unknown) => {
+        rejections.push(reason);
+      };
+      process.on('unhandledRejection', onRejection);
+      const darkerSpy = jest
+        .spyOn(AccessibilityInfo, 'isDarkerSystemColorsEnabled')
+        .mockRejectedValue(
+          new Error(
+            'NativeAccessibilityManagerIOS.getCurrentDarkerSystemColorsState is not available'
+          )
+        );
+      try {
+        function Probe() {
+          useMediaEnv();
+          return null;
+        }
+        await TestRenderer.act(async () => {
+          TestRenderer.create(React.createElement(Probe));
+          await new Promise(resolve => setTimeout(resolve, 0));
+        });
+        expect(rejections).toEqual([]);
+      } finally {
+        darkerSpy.mockRestore();
+        process.off('unhandledRejection', onRejection);
+      }
+    });
   });
 
   describe('resolution (MQ4 §5.1)', () => {

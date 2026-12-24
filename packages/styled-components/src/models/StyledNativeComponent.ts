@@ -2022,7 +2022,10 @@ interface ContainerPublisherProps {
  * width into the content-box width that CSS `%` and `cq*` units
  * resolve against.
  */
-function getContentBoxInsets(style: unknown): { horizontal: number; vertical: number } {
+function getContentBoxInsets(
+  style: unknown,
+  snapRatio = 0
+): { horizontal: number; vertical: number } {
   const m: Dict<unknown> = {};
   mergeStyle(style, m);
   const pa = m.padding;
@@ -2037,9 +2040,13 @@ function getContentBoxInsets(style: unknown): { horizontal: number; vertical: nu
   const br = m.borderRightWidth ?? m.borderEndWidth ?? ba;
   const bt = m.borderTopWidth ?? ba;
   const bb = m.borderBottomWidth ?? ba;
+  const edge = (v: unknown): number => {
+    const n = numOrZero(v);
+    return n > 0 && snapRatio > 0 ? Math.ceil(n * snapRatio) / snapRatio : n;
+  };
   return {
-    horizontal: numOrZero(pl) + numOrZero(pr) + numOrZero(bl) + numOrZero(br),
-    vertical: numOrZero(pt) + numOrZero(pb) + numOrZero(bt) + numOrZero(bb),
+    horizontal: edge(pl) + edge(pr) + edge(bl) + edge(br),
+    vertical: edge(pt) + edge(pb) + edge(bt) + edge(bb),
   };
 }
 
@@ -2079,7 +2086,7 @@ function computeGridItemWidth(
   itemIndex = 0
 ): number | string {
   const ratio = getRN().PixelRatio?.get?.() ?? 1;
-  const effectiveGap = ratio > 1 ? Math.ceil(grid.columnGap * ratio) / ratio : grid.columnGap;
+  const effectiveGap = ratio > 0 ? Math.ceil(grid.columnGap * ratio) / ratio : grid.columnGap;
   const columns = grid.columns;
   if (grid.template !== undefined && grid.contentWidth > 0) {
     const gridPack = getGridPack();
@@ -2091,14 +2098,14 @@ function computeGridItemWidth(
         itemIndex,
         span
       );
-      return ratio > 1 ? Math.floor(raw * ratio) / ratio : raw;
+      return ratio > 0 ? Math.floor(raw * ratio) / ratio : raw;
     }
   }
   const s = columns > 0 && span > columns ? columns : span;
   if (grid.contentWidth > 0 && columns > 0) {
     const single = (grid.contentWidth - (columns - 1) * effectiveGap) / columns;
     const width = single * s + (s - 1) * effectiveGap;
-    return ratio > 1 ? Math.floor(width * ratio) / ratio : Math.round(width * 100) / 100;
+    return ratio > 0 ? Math.floor(width * ratio) / ratio : Math.floor(width * 100) / 100;
   }
   return columns > 0 ? `${(100 * s) / columns}%` : '100%';
 }
@@ -2282,12 +2289,12 @@ function GridPublisher({
   const onLayout = React.useMemo(
     () => (e: LayoutEvent) => {
       const { width, height } = e.nativeEvent.layout;
-      const insets = getContentBoxInsets(styleRef.current);
       // Floor to the device pixel grid Yoga snaps to internally so child
       // widths summed back up never exceed the snapped container slot
       // (which would trip an extra flex-wrap line).
       const ratio = getRN().PixelRatio?.get?.() ?? 1;
-      const snap = (v: number) => (ratio > 1 ? Math.floor(v * ratio) / ratio : v);
+      const insets = getContentBoxInsets(styleRef.current, ratio);
+      const snap = (v: number) => (ratio > 0 ? Math.floor(v * ratio) / ratio : v);
       const w = width > insets.horizontal ? snap(width - insets.horizontal) : 0;
       const h = height > insets.vertical ? snap(height - insets.vertical) : 0;
       const last = lastRef.current;

@@ -1,0 +1,5 @@
+---
+'styled-components': minor
+---
+
+React Native on Windows (`react-native-windows` 0.85+): `styled-components/native` maps CSS system colors (`Canvas`, `CanvasText`, `AccentColor`, `Highlight`, `LinkText`, and related tokens) to Windows platform colors, resolves CSS generic font families (`serif`, `sans-serif`, `monospace`, `cursive`, `fantasy`, `emoji`, `math`) to installed Windows fonts, runs CSS animations on the JS driver to avoid native driver crashes on multi-segment easing curves, handles unsupported accessibility preference queries without unhandled rejections, and warns in development when Android-only `vertical-align` or `text-wrap: balance` / `pretty` declarations are used on Windows. Multi-column `display: grid` tracks also floor to the device pixel grid across 1x and fractional display scales so rows do not wrap unexpectedly. Upstream Windows paint gaps (gradients, `filter`, `mix-blend-mode`, partial `box-shadow`, and styled underlines) are tracked in https://styled-components.com/docs/compatibility.

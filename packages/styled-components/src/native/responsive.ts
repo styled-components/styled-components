@@ -1001,40 +1001,55 @@ function ensureMediaSubscriptions(): void {
     });
   } catch {}
   try {
-    RN.AccessibilityInfo?.isReduceMotionEnabled?.()?.then?.((v: boolean) => {
-      updateMediaSnapshot({ reduceMotion: v });
-    });
+    RN.AccessibilityInfo?.isReduceMotionEnabled?.()?.then?.(
+      (v: boolean) => {
+        updateMediaSnapshot({ reduceMotion: v });
+      },
+      () => {}
+    );
     reduceSub = RN.AccessibilityInfo?.addEventListener?.('reduceMotionChanged', (v: boolean) =>
       updateMediaSnapshot({ reduceMotion: v })
     );
   } catch {}
   try {
-    RN.AccessibilityInfo?.isReduceTransparencyEnabled?.()?.then?.((v: boolean) => {
-      updateMediaSnapshot({ reduceTransparency: v });
-    });
+    RN.AccessibilityInfo?.isReduceTransparencyEnabled?.()?.then?.(
+      (v: boolean) => {
+        updateMediaSnapshot({ reduceTransparency: v });
+      },
+      () => {}
+    );
     reduceTransparencySub = RN.AccessibilityInfo?.addEventListener?.(
       'reduceTransparencyChanged',
       (v: boolean) => updateMediaSnapshot({ reduceTransparency: v })
     );
   } catch {}
   try {
-    RN.AccessibilityInfo?.isInvertColorsEnabled?.()?.then?.((v: boolean) => {
-      updateMediaSnapshot({ invertColors: v });
-    });
+    RN.AccessibilityInfo?.isInvertColorsEnabled?.()?.then?.(
+      (v: boolean) => {
+        updateMediaSnapshot({ invertColors: v });
+      },
+      () => {}
+    );
     invertColorsSub = RN.AccessibilityInfo?.addEventListener?.(
       'invertColorsChanged',
       (v: boolean) => updateMediaSnapshot({ invertColors: v })
     );
   } catch {}
   try {
-    RN.AccessibilityInfo?.isHighTextContrastEnabled?.()?.then?.((v: boolean) => {
-      highTextContrastEnabled = v;
-      updatePrefersContrast();
-    });
-    RN.AccessibilityInfo?.isDarkerSystemColorsEnabled?.()?.then?.((v: boolean) => {
-      darkerSystemColorsEnabled = v;
-      updatePrefersContrast();
-    });
+    RN.AccessibilityInfo?.isHighTextContrastEnabled?.()?.then?.(
+      (v: boolean) => {
+        highTextContrastEnabled = v;
+        updatePrefersContrast();
+      },
+      () => {}
+    );
+    RN.AccessibilityInfo?.isDarkerSystemColorsEnabled?.()?.then?.(
+      (v: boolean) => {
+        darkerSystemColorsEnabled = v;
+        updatePrefersContrast();
+      },
+      () => {}
+    );
     darkerColorsSub = RN.AccessibilityInfo?.addEventListener?.(
       'darkerSystemColorsChanged',
       (v: boolean) => {

@@ -545,5 +545,92 @@ describe('display: grid subset spec compliance (CSS Grid 2)', () => {
         spy.mockRestore();
       }
     });
+
+    it('floors grid item widths at 1x PixelRatio so 3-column rows never wrap on non-divisible widths', () => {
+      const { PixelRatio } = require('react-native');
+      const spy = jest.spyOn(PixelRatio, 'get').mockReturnValue(1);
+      try {
+        const Grid = styled.View.withConfig({ displayName: 'OneXGrid' })`
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 8px;
+          padding: 8px;
+          border: 1px solid #000;
+        `;
+        const Tile = styled.View.withConfig({ displayName: 'OneXTile' })``;
+        const tree = track(
+          TestRenderer.create(
+            React.createElement(
+              Grid,
+              null,
+              React.createElement(Tile, { key: 1 }),
+              React.createElement(Tile, { key: 2 }),
+              React.createElement(Tile, { key: 3 })
+            )
+          )
+        );
+        const host = tree.root.findAllByType(View)[0];
+        // Border-box width 591 - 18 (padding 8*2 + border 1*2) = 573 contentWidth.
+        // (573 - 16) / 3 = 185.666...; rounding up to 185.67 overflows 573 by 0.01px
+        // (and 186 * 3 + 16 = 574 > 573 once Yoga snaps to integer pixels).
+        act(() => {
+          host.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 591, height: 100 } } });
+        });
+        const [, c1, c2, c3] = tree.root.findAllByType(View);
+        const w1 = flattenStyle(c1.props.style).width as number;
+        const w2 = flattenStyle(c2.props.style).width as number;
+        const w3 = flattenStyle(c3.props.style).width as number;
+        expect(w1 + w2 + w3 + 16).toBeLessThanOrEqual(573);
+        expect(Math.round(w1) + Math.round(w2) + Math.round(w3) + 16).toBeLessThanOrEqual(573);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('accounts for pixel-snapped border/padding insets at 1.5x PixelRatio so 3-column rows never wrap', () => {
+      const { PixelRatio } = require('react-native');
+      const spy = jest.spyOn(PixelRatio, 'get').mockReturnValue(1.5);
+      try {
+        const Grid = styled.View.withConfig({ displayName: 'OneFiveXGrid' })`
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 8px;
+          padding: 8px;
+          border: 1px solid #000;
+        `;
+        const Tile = styled.View.withConfig({ displayName: 'OneFiveXTile' })``;
+        const tree = track(
+          TestRenderer.create(
+            React.createElement(
+              Grid,
+              null,
+              React.createElement(Tile, { key: 1 }),
+              React.createElement(Tile, { key: 2 }),
+              React.createElement(Tile, { key: 3 })
+            )
+          )
+        );
+        const host = tree.root.findAllByType(View)[0];
+        // At 1.5x, width 580 = 870 phys px; each 1px border snaps to round(1.5)=2 phys px
+        // and each 8px padding = 12 phys px -> available content = 870 - 28 = 842 phys px.
+        act(() => {
+          host.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 580, height: 100 } } });
+        });
+        const [, c1, c2, c3] = tree.root.findAllByType(View);
+        const w1 = flattenStyle(c1.props.style).width as number;
+        const w2 = flattenStyle(c2.props.style).width as number;
+        const w3 = flattenStyle(c3.props.style).width as number;
+        const snappedRowPx =
+          Math.round(w1 * 1.5) +
+          Math.round(w2 * 1.5) +
+          Math.round(w3 * 1.5) +
+          2 * Math.round(8 * 1.5);
+        const availablePx =
+          Math.floor(580 * 1.5) - 2 * Math.round(8 * 1.5) - 2 * Math.round(1 * 1.5);
+        expect(snappedRowPx).toBeLessThanOrEqual(availablePx);
+      } finally {
+        spy.mockRestore();
+      }
+    });
   });
 });

@@ -124,6 +124,29 @@ describe('Animated adapter;transitions', () => {
     expect(config.easing(0.5)).toBe(0.5);
   });
 
+  it('uses the JS driver on Windows where Composition ExpressionAnimation crashes on multi-segment interpolations', () => {
+    const rn = require('react-native');
+    const prevOS = rn.Platform.OS;
+    rn.Platform.OS = 'windows';
+    try {
+      const Box = styled.View<{ $opacity: number }>`
+        opacity: ${p => p.$opacity};
+        transition: opacity 200ms ease;
+      `;
+      let renderer!: TestRenderer.ReactTestRenderer;
+      act(() => {
+        renderer = track(TestRenderer.create(<Box $opacity={1} />));
+      });
+      act(() => {
+        renderer.update(<Box $opacity={0.2} />);
+      });
+      expect(timingSpy).toHaveBeenCalledTimes(1);
+      expect(timingSpy.mock.calls[0][1].useNativeDriver).toBe(false);
+    } finally {
+      rn.Platform.OS = prevOS;
+    }
+  });
+
   it('falls back to JS for ALL props when any starting prop is ineligible', () => {
     // opacity (eligible) + width (layout, not eligible) start in the
     // same cycle. RN's AnimatedStyle.__makeNative recursively makes

@@ -4,7 +4,7 @@ This is a living index of modern CSS capabilities and their current state on the
 
 The goal is transparency: if you rely on something in this document, you can see whether it runs today, how we handle it under the hood, and what would need to change upstream to move a "not supported" row into the "polyfilled" or "native" column.
 
-The tables describe iOS and Android. On the web (react-native-web) the browser renders your CSS, so support follows the browser; [On the web](#on-the-web-react-native-web) lists the few mappings styled-components adds there.
+The tables describe iOS and Android. On the web (react-native-web) the browser renders your CSS, so support follows the browser; [On the web](#on-the-web-react-native-web) lists the few mappings styled-components adds there. For desktop Windows (`react-native-windows`), see [On Windows](#on-windows-react-native-windows) for current upstream paint and animation gaps.
 
 If a feature you need isn't listed, or the workaround section needs updating, open a comment or pull request to extend this file.
 
@@ -225,6 +225,28 @@ The bridge adds these mappings:
 | `useContainer()` / `useContainerQuery()`                                         | Return `null` / `false`. Use `@container` in CSS instead.                                                                                                                                                                   |
 | `useNativeStyleContext()`                                                        | Returns its defaults, or what an app provides; the browser cascades font size, line height and direction itself.                                                                                                           |
 | `toStyleSheet()`                                                                 | Returns an empty object and warns once in development. Use `css` to build web styles.                                                                                                                                       |
+
+## On Windows (react-native-windows)
+
+`styled-components/native` runs on `react-native-windows` 0.85+ with the same native CSS engine used on iOS and Android. Layout, typography, color functions, CSS variables, media and container queries, selectors, `object-fit`, and Windows system colors (`Canvas`, `CanvasText`, `AccentColor`, `Highlight`, `LinkText`, and related tokens) all work.
+
+`react-native-windows` 0.85.4 does not yet implement several React Native 0.85 paint and animation primitives that iOS and Android support natively. The table below tracks the current Windows gaps and their upstream issues:
+
+| Feature | Behavior on Windows (RNW 0.85.4) | Upstream tracking |
+| --- | --- | --- |
+| `background-image: linear-gradient()` / `radial-gradient()` | Not rendered; gradients do not paint yet on Windows. | [#16788](https://github.com/microsoft/react-native-windows/issues/16788) |
+| `filter` (`blur()`, `brightness()`, `grayscale()`, `drop-shadow()`, etc.) | Not rendered; filter chains have no effect on Windows. | [#16789](https://github.com/microsoft/react-native-windows/issues/16789) |
+| `mix-blend-mode` / `background-blend-mode` | Not rendered; blended elements composite normally. | [#16790](https://github.com/microsoft/react-native-windows/issues/16790) |
+| `box-shadow` (`inset`, `spread`, and multiple shadows) | Only the first outer shadow's offset, blur radius, and color render. `inset`, `spread`, and additional shadow layers are ignored. | [#13944](https://github.com/microsoft/react-native-windows/issues/13944) |
+| `text-decoration-style` / `text-decoration-color` | Solid underline and line-through render in the text color; `dotted`, `dashed`, `double`, and custom decoration colors are ignored. | [#16787](https://github.com/microsoft/react-native-windows/issues/16787) |
+| `text-wrap: balance` / `pretty` | Ignored on Windows with a development warning (same as iOS; line-breaking strategies are Android-only in React Native). `text-wrap: nowrap` still clips to one line. | Android-only in RN |
+| `vertical-align` on `Text` / `TextInput` | Ignored on Windows with a development warning (same as iOS; vertical text alignment is Android-only in React Native). | Android-only in RN |
+| Dynamic `transform-origin` updates | Changing `transform-origin` without also changing `transform` does not update the rendered transform pivot on Windows. | [#13451](https://github.com/microsoft/react-native-windows/issues/13451) |
+| Non-uniform borders on zero-size views (CSS border triangles) | Border corners do not miter into triangles, so border-based geometric shapes collapse to thin rectangles. | [#16783](https://github.com/microsoft/react-native-windows/issues/16783) |
+| CSS `animation` and `transition` with complex easing curves | Styled-components runs animations on the JS driver on Windows to avoid a native driver crash on multi-segment curves. | [#16784](https://github.com/microsoft/react-native-windows/issues/16784) |
+| `requestAnimationFrame` pacing | Runs unthrottled by default in RNW 0.85.4 instead of syncing to display refresh. | [#16782](https://github.com/microsoft/react-native-windows/issues/16782) |
+| `scroll-snap-type: * mandatory` | On HiDPI Windows displays, snap positions land at a fraction of the card width (`1 / display scale`), and small mouse-wheel scrolls snap back to the current card. | [#16786](https://github.com/microsoft/react-native-windows/issues/16786) |
+| `@media (prefers-contrast: more)` | Safe no-op on Windows; RNW's `AccessibilityInfo.isDarkerSystemColorsEnabled()` rejects without crashing styled-components. | [#16785](https://github.com/microsoft/react-native-windows/issues/16785) |
 
 ## Not yet supported (compatibility tracker)
 

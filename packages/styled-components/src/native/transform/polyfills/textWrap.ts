@@ -16,12 +16,18 @@ const STYLES = new Set(['auto', 'balance', 'stable', 'pretty']);
 
 function warnIosTextWrapBalancePretty(style: string): void {
   if (!__DEV__) return;
-  if (getReactNativePlatformOS() !== 'ios') return;
+  const os = getReactNativePlatformOS();
+  if (os !== 'ios' && os !== 'windows') return;
+  const platform = os === 'windows' ? 'Windows' : 'iOS';
   warnOnce(
-    'native-text-wrap-ios',
+    os === 'windows' ? 'native-text-wrap-windows' : 'native-text-wrap-ios',
     '`text-wrap: ' +
       style +
-      '` uses Android-only line-breaking controls. iOS keeps its default line breaking. Add explicit line breaks to the text if iOS needs to match.',
+      '` uses Android-only line-breaking controls. ' +
+      platform +
+      ' keeps its default line breaking. Add explicit line breaks to the text if ' +
+      platform +
+      ' needs to match.',
     style
   );
 }

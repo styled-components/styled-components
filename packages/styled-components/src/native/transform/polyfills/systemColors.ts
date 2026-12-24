@@ -3,7 +3,7 @@
 import { getReactNativePlatformOS } from '../dev';
 
 type PlatformColorFn = (...names: string[]) => unknown;
-type PlatformOS = 'ios' | 'android' | 'unknown';
+type PlatformOS = 'ios' | 'android' | 'windows' | 'unknown';
 
 let platformColor: PlatformColorFn | null | undefined;
 
@@ -20,7 +20,7 @@ function getPlatformColor(): PlatformColorFn | null {
 
 function getPlatformOS(): PlatformOS {
   const os = getReactNativePlatformOS();
-  return os === 'ios' || os === 'android' ? os : 'unknown';
+  return os === 'ios' || os === 'android' || os === 'windows' ? os : 'unknown';
 }
 
 const SYSTEM_COLOR_LITERAL: Record<string, string> = {
@@ -85,6 +85,27 @@ const ANDROID_SYSTEM_COLOR_PLATFORM: Record<string, readonly string[]> = {
   selecteditemtext: ['?attr/colorForeground', '@android:color/black'],
 };
 
+const WINDOWS_SYSTEM_COLOR_PLATFORM: Record<string, readonly string[]> = {
+  accentcolor: ['Accent', 'AccentColor'],
+  activetext: ['AccentDark1', 'Hotlight'],
+  buttonborder: ['NonTextMedium', 'ButtonBorderBrush'],
+  buttonface: ['ButtonFace'],
+  buttontext: ['ButtonText'],
+  canvas: ['Window', 'Background'],
+  canvastext: ['WindowText', 'Foreground'],
+  field: ['PageBackground', 'Window'],
+  fieldtext: ['WindowText', 'TextHigh'],
+  graytext: ['GrayText'],
+  highlight: ['Highlight'],
+  highlighttext: ['HighlightText'],
+  linktext: ['Hotlight', 'Accent'],
+  mark: ['AccentLight2'],
+  marktext: ['TextHigh'],
+  selecteditem: ['Accent', 'Highlight'],
+  selecteditemtext: ['HighlightText'],
+  visitedtext: ['AccentDark2', 'Hotlight'],
+};
+
 const DEPRECATED_SYSTEM_COLOR_ALIAS: Record<string, string> = {
   activeborder: 'buttonborder',
   activecaption: 'canvastext',
@@ -121,7 +142,8 @@ function isSystemColorKey(key: string): boolean {
     hasOwn.call(IOS_SYSTEM_COLOR_LITERAL, key) ||
     hasOwn.call(ANDROID_SYSTEM_COLOR_LITERAL, key) ||
     hasOwn.call(IOS_SYSTEM_COLOR_PLATFORM, key) ||
-    hasOwn.call(ANDROID_SYSTEM_COLOR_PLATFORM, key)
+    hasOwn.call(ANDROID_SYSTEM_COLOR_PLATFORM, key) ||
+    hasOwn.call(WINDOWS_SYSTEM_COLOR_PLATFORM, key)
   );
 }
 
@@ -136,6 +158,13 @@ export function getSystemColorPlatformColor(keyword: string): unknown | null {
   const alias = DEPRECATED_SYSTEM_COLOR_ALIAS[key];
   const canonical = alias ?? key;
   const os = getPlatformOS();
+  if (os === 'windows') {
+    const winNames = WINDOWS_SYSTEM_COLOR_PLATFORM[canonical];
+    if (winNames !== undefined) {
+      const PlatformColor = getPlatformColor();
+      return PlatformColor === null ? null : PlatformColor(...winNames);
+    }
+  }
   const literal =
     (os === 'ios'
       ? IOS_SYSTEM_COLOR_LITERAL[canonical]

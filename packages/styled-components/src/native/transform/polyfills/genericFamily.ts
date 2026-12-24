@@ -56,6 +56,22 @@ const ANDROID_GENERICS: Record<string, string> = {
   fangsong: 'serif',
 };
 
+const WINDOWS_GENERICS: Record<string, string> = {
+  cursive: 'Segoe Script',
+  emoji: 'Segoe UI Emoji',
+  fangsong: 'FangSong',
+  fantasy: 'Impact',
+  math: 'Cambria Math',
+  monospace: 'Consolas',
+  'sans-serif': 'Segoe UI',
+  serif: 'Times New Roman',
+  'system-ui': 'Segoe UI',
+  'ui-monospace': 'Consolas',
+  'ui-rounded': 'Segoe UI',
+  'ui-sans-serif': 'Segoe UI',
+  'ui-serif': 'Times New Roman',
+};
+
 const GENERIC_KEYWORDS = new Set([
   'system-ui',
   'ui-sans-serif',
@@ -72,12 +88,13 @@ const GENERIC_KEYWORDS = new Set([
   'fangsong',
 ]);
 
-let osCache: 'ios' | 'android' | 'unknown' | null = null;
+let osCache: 'ios' | 'android' | 'windows' | 'unknown' | null = null;
 
-function getPlatformOS(): 'ios' | 'android' | 'unknown' {
+function getPlatformOS(): 'ios' | 'android' | 'windows' | 'unknown' {
   if (osCache !== null) return osCache;
   const os = getReactNativePlatformOS();
-  osCache = os === 'ios' ? 'ios' : os === 'android' ? 'android' : 'unknown';
+  osCache =
+    os === 'ios' ? 'ios' : os === 'android' ? 'android' : os === 'windows' ? 'windows' : 'unknown';
   return osCache;
 }
 
@@ -100,7 +117,8 @@ export function isGenericFamily(name: string): boolean {
  */
 export function resolveGenericFamily(keyword: string): string {
   const os = getPlatformOS();
-  const table = os === 'ios' ? IOS_GENERICS : ANDROID_GENERICS;
+  const table =
+    os === 'ios' ? IOS_GENERICS : os === 'windows' ? WINDOWS_GENERICS : ANDROID_GENERICS;
   return table[keyword.toLowerCase()] ?? keyword;
 }
 

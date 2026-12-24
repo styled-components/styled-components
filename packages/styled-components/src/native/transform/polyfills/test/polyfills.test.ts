@@ -2396,6 +2396,20 @@ describe('text-wrap spec compliance (CSS Text Module Level 4 §5.5)', () => {
       transformDecl('text-wrap', 'balance');
       expect(warnSpy).toHaveBeenCalledTimes(1);
     });
+
+    it('warns for balance / pretty on Windows too', () => {
+      const { Platform } = require('react-native');
+      const prevOS = Platform.OS;
+      Platform.OS = 'windows';
+      try {
+        transformDecl('text-wrap', 'balance');
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(warnSpy.mock.calls[0][0]).toMatch(/text-wrap: balance/);
+        expect(warnSpy.mock.calls[0][0]).toMatch(/Windows/);
+      } finally {
+        Platform.OS = prevOS;
+      }
+    });
   });
 
   // CSS Text 4 §5.4 (text-wrap-mode) and §5.5 (text-wrap-style) define
@@ -4114,6 +4128,37 @@ describe('system color spec compliance (CSS Color Module Level 4 §6.2)', () => 
         });
       });
     });
+
+    describe('on Windows', () => {
+      const realOS = Platform.OS;
+      beforeAll(() => {
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'windows' });
+      });
+      afterAll(() => {
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: realOS });
+      });
+
+      it('maps CSS system colors to Windows UISettings PlatformColor tokens', () => {
+        expect(transformDecl('background-color', 'Canvas').backgroundColor).toEqual({
+          semantic: ['Window', 'Background'],
+        });
+        expect(transformDecl('color', 'CanvasText').color).toEqual({
+          semantic: ['WindowText', 'Foreground'],
+        });
+        expect(transformDecl('color', 'LinkText').color).toEqual({
+          semantic: ['Hotlight', 'Accent'],
+        });
+        expect(transformDecl('background-color', 'Highlight').backgroundColor).toEqual({
+          semantic: ['Highlight'],
+        });
+        expect(transformDecl('color', 'HighlightText').color).toEqual({
+          semantic: ['HighlightText'],
+        });
+        expect(transformDecl('background-color', 'AccentColor').backgroundColor).toEqual({
+          semantic: ['Accent', 'AccentColor'],
+        });
+      });
+    });
   });
 
   describe('§6.2 non-keyword passthrough (no regressions)', () => {
@@ -4488,6 +4533,29 @@ describe('generic font-family resolution (CSS Fonts 4 §3.1.1)', () => {
 
     it('returns the input unchanged for unknown keywords (defensive)', () => {
       expect(resolveGenericFamily('Helvetica')).toBe('Helvetica');
+    });
+
+    it('maps CSS generic families to installed Windows DirectWrite faces on windows', () => {
+      const { Platform } = require('react-native');
+      const prevOS = Platform.OS;
+      Platform.OS = 'windows';
+      __resetGenericFamilyCacheForTest();
+      try {
+        expect(resolveGenericFamily('system-ui')).toBe('Segoe UI');
+        expect(resolveGenericFamily('sans-serif')).toBe('Segoe UI');
+        expect(resolveGenericFamily('serif')).toBe('Times New Roman');
+        expect(resolveGenericFamily('ui-serif')).toBe('Times New Roman');
+        expect(resolveGenericFamily('monospace')).toBe('Consolas');
+        expect(resolveGenericFamily('ui-monospace')).toBe('Consolas');
+        expect(resolveGenericFamily('ui-rounded')).toBe('Segoe UI');
+        expect(resolveGenericFamily('cursive')).toBe('Segoe Script');
+        expect(resolveGenericFamily('fantasy')).toBe('Impact');
+        expect(resolveGenericFamily('emoji')).toBe('Segoe UI Emoji');
+        expect(resolveGenericFamily('math')).toBe('Cambria Math');
+      } finally {
+        Platform.OS = prevOS;
+        __resetGenericFamilyCacheForTest();
+      }
     });
   });
 

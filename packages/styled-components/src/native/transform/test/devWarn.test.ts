@@ -21,7 +21,7 @@ describe('warnIfAndroidSkew', () => {
     Object.defineProperty(Platform, 'OS', { value: realOS, configurable: true });
   });
 
-  function setPlatform(os: 'ios' | 'android' | 'web'): void {
+  function setPlatform(os: 'ios' | 'android' | 'web' | 'windows'): void {
     Object.defineProperty(Platform, 'OS', { value: os, configurable: true });
   }
 
@@ -102,7 +102,7 @@ describe('warnIfIosVerticalAlign', () => {
     Object.defineProperty(Platform, 'OS', { value: realOS, configurable: true });
   });
 
-  function setPlatform(os: 'ios' | 'android' | 'web'): void {
+  function setPlatform(os: 'ios' | 'android' | 'web' | 'windows'): void {
     Object.defineProperty(Platform, 'OS', { value: os, configurable: true });
   }
 
@@ -133,6 +133,13 @@ describe('warnIfIosVerticalAlign', () => {
     setPlatform('android');
     warnIfIosVerticalAlign('middle');
     expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('warns when middle is set on Windows', () => {
+    setPlatform('windows');
+    warnIfIosVerticalAlign('middle');
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0][0]).toMatch(/`vertical-align: middle` has no effect on Windows/);
   });
 
   it('does NOT warn on web', () => {

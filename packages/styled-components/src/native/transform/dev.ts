@@ -174,10 +174,12 @@ export function warnIfIosGatedFilter(value: string): void {
 export function warnIfIosVerticalAlign(value: string): void {
   if (!__DEV__) return;
   if (value === 'auto') return;
-  if (getReactNativePlatformOS() !== 'ios') return;
+  const os = getReactNativePlatformOS();
+  if (os !== 'ios' && os !== 'windows') return;
+  const platform = os === 'windows' ? 'Windows' : 'iOS';
   warnOnce(
-    'native-vertical-align-ios',
-    `\`vertical-align: ${value}\` has no effect on iOS \`<Text>\` or \`<TextInput>\` in React Native 0.85 (no platform API; the prop only renders on Android and rn-web). For \`<Text>\`, wrap it in a View with \`justify-content: <flex-start | center | flex-end>\` to align glyphs within a fixed-height container. \`<TextInput>\` has no Text-level workaround; iOS positions the caret and content at the platform default.`,
+    os === 'windows' ? 'native-vertical-align-windows' : 'native-vertical-align-ios',
+    `\`vertical-align: ${value}\` has no effect on ${platform} \`<Text>\` or \`<TextInput>\` in React Native 0.85 (no platform API; the prop only renders on Android and rn-web). For \`<Text>\`, wrap it in a View with \`justify-content: <flex-start | center | flex-end>\` to align glyphs within a fixed-height container. \`<TextInput>\` has no Text-level workaround; ${platform} positions the caret and content at the platform default.`,
     value
   );
 }
