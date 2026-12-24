@@ -523,6 +523,9 @@ function withPseudoElementChildren(
   return { ...elementProps, children: nextChildren };
 }
 
+const INTERACTION_HOVER = 1;
+const INTERACTION_FOCUS = 2;
+
 function wrapDescendantFocusHandlers(
   elementProps: Dict<unknown>,
   callback: ((focused: boolean) => void) | undefined
@@ -539,6 +542,41 @@ function wrapDescendantFocusHandlers(
     if (isFunction(userOnBlur)) userOnBlur(e);
   };
   return { ...elementProps, onBlur, onFocus };
+}
+
+function wrapInteractionHandlers(
+  elementProps: Dict<unknown>,
+  needsHover: boolean,
+  needsFocus: boolean,
+  setMask: React.Dispatch<React.SetStateAction<number>>
+): Dict<unknown> {
+  if (!needsHover && !needsFocus) return elementProps;
+  const next: Dict<unknown> = { ...elementProps };
+  if (needsHover) {
+    const userOnHoverIn = elementProps.onHoverIn;
+    const userOnHoverOut = elementProps.onHoverOut;
+    next.onHoverIn = (e: unknown) => {
+      setMask(m => m | INTERACTION_HOVER);
+      if (isFunction(userOnHoverIn)) userOnHoverIn(e);
+    };
+    next.onHoverOut = (e: unknown) => {
+      setMask(m => m & ~INTERACTION_HOVER);
+      if (isFunction(userOnHoverOut)) userOnHoverOut(e);
+    };
+  }
+  if (needsFocus) {
+    const userOnFocus = elementProps.onFocus;
+    const userOnBlur = elementProps.onBlur;
+    next.onFocus = (e: unknown) => {
+      setMask(m => m | INTERACTION_FOCUS);
+      if (isFunction(userOnFocus)) userOnFocus(e);
+    };
+    next.onBlur = (e: unknown) => {
+      setMask(m => m & ~INTERACTION_FOCUS);
+      if (isFunction(userOnBlur)) userOnBlur(e);
+    };
+  }
+  return next;
 }
 
 function useViewTimelineRegistration(
@@ -1381,6 +1419,7 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
   // biome-ignore-end lint/correctness/useHookAtTopLevel: end of the construction-fixed hook gates
 
   const focusParentCallback = contextParent.onDescendantFocusChange;
+  const [interactionMask, setInteractionMask] = React.useState(0);
   const notifyFocusWithin = React.useCallback(
     (focused: boolean) => {
       if (setFocusWithinCount !== undefined) {
@@ -1642,6 +1681,7 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
             inertStateTarget: compiled.hasPseudo && dropsFunctionStyle(host) ? host : undefined,
             insets: safeAreaInsets,
             keyboardInsets,
+            liveInteraction: interactionMask,
             parentColor: nativeStyleCtx.cascade.color,
             parentCtx,
             parentCustomProperties: parentCustomProps,
@@ -1786,10 +1826,23 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
     host,
     resolveEnv
   );
+  const needsHover =
+    compiled.hasPseudo &&
+    (compiled.pseudoReads & PSEUDO_BIT.hover) !== 0 &&
+    !dropsFunctionStyle(host);
+  const needsFocus =
+    compiled.hasPseudo &&
+    (compiled.pseudoReads & PSEUDO_BIT.focus) !== 0 &&
+    (host === 'TextInput' || !dropsFunctionStyle(host));
   const elementProps = applyPolyfillsWithLayerSlot(
     publishCache,
     compiled,
-    wrapDescendantFocusHandlers(withPseudos, activeFocusCallback),
+    wrapInteractionHandlers(
+      wrapDescendantFocusHandlers(withPseudos, activeFocusCallback),
+      needsHover,
+      needsFocus,
+      setInteractionMask
+    ),
     host
   );
 
@@ -2010,43 +2063,24 @@ interface ContainerPublisherProps {
   parent: NativeStyleContextValue;
 }
 
-/**
- * Sum the explicit horizontal and vertical insets (padding + border) on
- * a styled-components-emitted RN style. Walks arrays of style objects
- * and respects RN's longhand-overrides-shorthand rule (`paddingLeft`
- * beats `paddingHorizontal` beats `padding`; logical `paddingStart` /
- * `paddingEnd` map to left / right since Yoga's only writing mode is
- * horizontal-tb LTR-equivalent).
- *
- * Used by `ContainerPublisher` to convert RN's border-box `onLayout`
- * width into the content-box width that CSS `%` and `cq*` units
- * resolve against.
- */
-function getContentBoxInsets(
-  style: unknown,
-  snapRatio = 0
-): { horizontal: number; vertical: number } {
+function getContentBoxInsets(style: unknown): { horizontal: number; vertical: number } {
   const m: Dict<unknown> = {};
   mergeStyle(style, m);
   const pa = m.padding;
-  const ph = m.paddingHorizontal;
-  const pv = m.paddingVertical;
-  const pl = m.paddingLeft ?? m.paddingStart ?? ph ?? pa;
-  const pr = m.paddingRight ?? m.paddingEnd ?? ph ?? pa;
-  const pt = m.paddingTop ?? pv ?? pa;
-  const pb = m.paddingBottom ?? pv ?? pa;
+  const ph = m.paddingInline ?? m.paddingHorizontal;
+  const pv = m.paddingBlock ?? m.paddingVertical;
+  const pl = m.paddingLeft ?? m.paddingInlineStart ?? m.paddingStart ?? ph ?? pa;
+  const pr = m.paddingRight ?? m.paddingInlineEnd ?? m.paddingEnd ?? ph ?? pa;
+  const pt = m.paddingTop ?? m.paddingBlockStart ?? pv ?? pa;
+  const pb = m.paddingBottom ?? m.paddingBlockEnd ?? pv ?? pa;
   const ba = m.borderWidth;
   const bl = m.borderLeftWidth ?? m.borderStartWidth ?? ba;
   const br = m.borderRightWidth ?? m.borderEndWidth ?? ba;
   const bt = m.borderTopWidth ?? ba;
   const bb = m.borderBottomWidth ?? ba;
-  const edge = (v: unknown): number => {
-    const n = numOrZero(v);
-    return n > 0 && snapRatio > 0 ? Math.ceil(n * snapRatio) / snapRatio : n;
-  };
   return {
-    horizontal: edge(pl) + edge(pr) + edge(bl) + edge(br),
-    vertical: edge(pt) + edge(pb) + edge(bt) + edge(bb),
+    horizontal: numOrZero(pl) + numOrZero(pr) + numOrZero(bl) + numOrZero(br),
+    vertical: numOrZero(pt) + numOrZero(pb) + numOrZero(bt) + numOrZero(bb),
   };
 }
 
@@ -2061,24 +2095,17 @@ function mergeStyle(style: unknown, out: Dict<unknown>): void {
   for (const k in source) out[k] = source[k];
 }
 
-/**
- * Compute the width of a grid item from the published grid entry.
- *
- * Each `1fr` column's share of the container's content-box is the
- * leftover space (content width minus the gutters between columns)
- * divided by the column count (each track's share is
- * `<flex> * leftover / sum-of-flex-factors`, here `1 * leftover / N`). A
- * span of S items is S column widths plus the (S-1) interior gutters it
- * bridges.
- *
- * Before the container's first layout (`contentWidth === 0`), fall back
- * to a percentage so the item still occupies its share of the row; the
- * pixel form takes over once the measured width arrives.
- */
 type RuntimeGridEntry = NonNullable<NativeCascadeValues['grid']> & {
   rows?: number[];
   template?: GridTemplate;
 };
+
+function snapGridTrackWidth(raw: number, ratio: number): number {
+  if (!(ratio > 0)) return Math.floor(raw * 100) / 100;
+  const steps = Math.floor(raw * ratio);
+  const w = steps / ratio;
+  return Math.fround(w) > w && steps > 0 ? (steps - 1) / ratio : w;
+}
 
 function computeGridItemWidth(
   grid: RuntimeGridEntry,
@@ -2086,7 +2113,7 @@ function computeGridItemWidth(
   itemIndex = 0
 ): number | string {
   const ratio = getRN().PixelRatio?.get?.() ?? 1;
-  const effectiveGap = ratio > 0 ? Math.ceil(grid.columnGap * ratio) / ratio : grid.columnGap;
+  const gap = grid.columnGap;
   const columns = grid.columns;
   if (grid.template !== undefined && grid.contentWidth > 0) {
     const gridPack = getGridPack();
@@ -2094,18 +2121,18 @@ function computeGridItemWidth(
       const raw = gridPack.computeGridItemWidth(
         grid.template,
         grid.contentWidth,
-        effectiveGap,
+        gap,
         itemIndex,
         span
       );
-      return ratio > 0 ? Math.floor(raw * ratio) / ratio : raw;
+      return snapGridTrackWidth(raw, ratio);
     }
   }
   const s = columns > 0 && span > columns ? columns : span;
   if (grid.contentWidth > 0 && columns > 0) {
-    const single = (grid.contentWidth - (columns - 1) * effectiveGap) / columns;
-    const width = single * s + (s - 1) * effectiveGap;
-    return ratio > 0 ? Math.floor(width * ratio) / ratio : Math.floor(width * 100) / 100;
+    const single = (grid.contentWidth - (columns - 1) * gap) / columns;
+    const raw = single * s + (s - 1) * gap;
+    return snapGridTrackWidth(raw, ratio);
   }
   return columns > 0 ? `${(100 * s) / columns}%` : '100%';
 }
@@ -2128,13 +2155,6 @@ function numOrZero(v: unknown): number {
   return typeof v === 'number' ? v : 0;
 }
 
-/**
- * Mounted only for styled components that publish themselves as a
- * container (CSS `container-type` declaration present). Owns the
- * layout-tracking state and provides the updated `ContainerContext`
- * value to descendants. Pulled out of the main render path so the four
- * extra hook slots only fire when the feature is actually used.
- */
 function ContainerPublisher({
   cascade,
   elementProps,
@@ -2145,12 +2165,6 @@ function ContainerPublisher({
   const [entry, setEntry] = React.useState<ContainerEntry | null>(null);
   const lastRef = React.useRef<ContainerEntry | null>(null);
 
-  // The published width/height drives both `cq*` units and the calc(%)
-  // polyfill for descendants. Per spec, child %s and cq-units resolve
-  // against the container's CONTENT-box, but RN's `onLayout.width` is
-  // the border-box (includes padding + border). Stash the latest style
-  // in a ref so the layout handler can subtract horizontal/vertical
-  // insets without re-creating the handler each render.
   const styleRef = React.useRef<unknown>(elementProps.style);
   styleRef.current = elementProps.style;
 
@@ -2158,18 +2172,13 @@ function ContainerPublisher({
     () => (e: LayoutEvent) => {
       const { width, height } = e.nativeEvent.layout;
       const insets = getContentBoxInsets(styleRef.current);
-      // Floor to the device pixel grid Yoga snaps to internally.
-      // Without this, fractional dp widths (Android densities like
-      // 2.625) make descendant `%` resolve to a width Yoga's snapped
-      // slot can't fit, which trips flex-wrap even though the spec
-      // math is exact.
       const ratio = getRN().PixelRatio?.get?.() ?? 1;
-      const snap = (v: number) => (ratio > 1 ? Math.floor(v * ratio) / ratio : v);
+      const snap = (v: number) => (ratio > 0 ? Math.floor(v * ratio) / ratio : v);
       const w = width > insets.horizontal ? snap(width - insets.horizontal) : 0;
       const h = height > insets.vertical ? snap(height - insets.vertical) : 0;
       const last = lastRef.current;
       if (last && last.width === w && last.height === h && last.name === name) return;
-      const next: ContainerEntry = { name, width: w, height: h };
+      const next: ContainerEntry = { height: h, name, width: w };
       lastRef.current = next;
       setEntry(next);
     },
@@ -2177,25 +2186,19 @@ function ContainerPublisher({
   );
 
   const value = React.useMemo<NativeStyleContextValue>(() => {
-    // Pre-measurement we publish a width=0 "pending" entry so the
-    // calc(%) resolver can distinguish "no container ancestor"
-    // (top-level; fall back to viewport) from "ancestor pending
-    // measurement" (defer one frame). Inheriting `parent` here
-    // over-sized descendants and Android Yoga didn't always reflow
-    // on the second render.
     const parentContainer = parent.container;
     let container: ContainerContextValue;
     if (!entry) {
-      const pending: ContainerEntry = { name, width: 0, height: 0 };
+      const pending: ContainerEntry = { height: 0, name, width: 0 };
       const named = name
         ? Object.freeze({ ...parentContainer.named, [name]: pending })
         : parentContainer.named;
-      container = { nearest: pending, named };
+      container = { named, nearest: pending };
     } else {
       const named = Object.freeze({ ...parentContainer.named, [name]: entry });
-      container = { nearest: entry, named };
+      container = { named, nearest: entry };
     }
-    return { container, cascade };
+    return { cascade, container };
   }, [entry, name, parent, cascade]);
 
   const existingOnLayout = elementProps.onLayout;
@@ -2209,9 +2212,6 @@ function ContainerPublisher({
         : onLayout,
     [onLayout, existingOnLayout]
   );
-  // Spread into a fresh object rather than mutating `elementProps`: keep the
-  // composed handler off the source bag so it is never read back as
-  // `existingOnLayout` and wrapped a second time.
   const finalProps = { ...elementProps, onLayout: composedOnLayout };
 
   return createElement(
@@ -2260,13 +2260,6 @@ function readGridGutters(style: unknown): { columnGap: number; rowGap: number } 
 
 const EMPTY_BOX = { width: 0, height: 0 };
 
-/**
- * Mounted only for `display: grid` containers. Mirrors
- * `ContainerPublisher`: measures the content-box width via a composed
- * onLayout and publishes the grid entry through `NativeStyleContext` so
- * direct children compute their widths. The container query state and
- * the rest of the cascade pass through unchanged.
- */
 function GridPublisher({
   cascade: publishedCascade,
   columnGap,
@@ -2289,17 +2282,14 @@ function GridPublisher({
   const onLayout = React.useMemo(
     () => (e: LayoutEvent) => {
       const { width, height } = e.nativeEvent.layout;
-      // Floor to the device pixel grid Yoga snaps to internally so child
-      // widths summed back up never exceed the snapped container slot
-      // (which would trip an extra flex-wrap line).
       const ratio = getRN().PixelRatio?.get?.() ?? 1;
-      const insets = getContentBoxInsets(styleRef.current, ratio);
+      const insets = getContentBoxInsets(styleRef.current);
       const snap = (v: number) => (ratio > 0 ? Math.floor(v * ratio) / ratio : v);
       const w = width > insets.horizontal ? snap(width - insets.horizontal) : 0;
       const h = height > insets.vertical ? snap(height - insets.vertical) : 0;
       const last = lastRef.current;
       if (last.width === w && last.height === h) return;
-      const next = { width: w, height: h };
+      const next = { height: h, width: w };
       lastRef.current = next;
       setContentBox(next);
     },
@@ -2320,21 +2310,17 @@ function GridPublisher({
       ...publishedCascade,
       grid: gridEntry,
     };
-    // A `container-type` declaration on the grid container makes it a
-    // query container too; publish its box the same way ContainerPublisher
-    // does (width-0 "pending" entry pre-measurement, see that component
-    // for the rationale).
     let container = parent.container;
     if (containerName !== undefined) {
       const entry: ContainerEntry = {
+        height: contentBox.height,
         name: containerName,
         width: contentBox.width,
-        height: contentBox.height,
       };
       const named = Object.freeze({ ...parent.container.named, [containerName]: entry });
-      container = { nearest: entry, named };
+      container = { named, nearest: entry };
     }
-    return { container, cascade };
+    return { cascade, container };
   }, [
     parent,
     publishedCascade,
@@ -2378,6 +2364,7 @@ interface AssembleFinalStyleOptions {
   inertStateTarget?: string | undefined;
   insets?: SafeAreaInsets | undefined;
   keyboardInsets?: KeyboardInsets | undefined;
+  liveInteraction?: number | undefined;
   parentColor?: string | undefined;
   parentCtx?: ParentContextValue | undefined;
   parentCustomProperties?: ReadonlyMap<string, string> | null | undefined;
@@ -2413,6 +2400,7 @@ export function assembleFinalStyle(
     inertStateTarget,
     insets = EMPTY_SAFE_AREA_INSETS,
     keyboardInsets,
+    liveInteraction = 0,
     parentColor,
     parentCtx = DEFAULT_PARENT_CONTEXT,
     parentCustomProperties,
@@ -2481,10 +2469,18 @@ export function assembleFinalStyle(
     const preStateStyles: object[] =
       activeConditional.length > 0 ? [base as object].concat(activeConditional) : [base as object];
     const stateStyle = (state: InteractionState | undefined) => {
+      const effectiveState: InteractionState =
+        liveInteraction !== 0
+          ? {
+              focused: state?.focused ?? (liveInteraction & INTERACTION_FOCUS) !== 0,
+              hovered: state?.hovered ?? (liveInteraction & INTERACTION_HOVER) !== 0,
+              ...(state?.pressed !== undefined ? { pressed: state.pressed } : {}),
+            }
+          : state || EMPTY_OBJECT;
       const styles: unknown[] = preStateStyles.slice();
       const matched = pseudoStylesForState(
         pseudoEntries,
-        state || EMPTY_OBJECT,
+        effectiveState,
         states,
         env,
         containerCtx,

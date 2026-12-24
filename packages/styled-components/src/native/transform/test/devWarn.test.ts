@@ -1,10 +1,12 @@
 import { Platform } from 'react-native';
 import {
+  getReactNativePlatformOS,
   getUserCallSite,
   resetWarningsForTest,
   warnIfAndroidSkew,
-  warnIfIosVerticalAlign,
+  warnIfIosGatedFilter,
   warnIfNativeCssVar,
+  warnIfUnsupportedVerticalAlign,
 } from '../dev';
 
 describe('warnIfAndroidSkew', () => {
@@ -88,7 +90,7 @@ describe('warnIfAndroidSkew', () => {
   });
 });
 
-describe('warnIfIosVerticalAlign', () => {
+describe('warnIfUnsupportedVerticalAlign', () => {
   const realOS = Platform.OS;
   let warnSpy: jest.SpyInstance;
 
@@ -108,7 +110,7 @@ describe('warnIfIosVerticalAlign', () => {
 
   it('warns when middle is set on iOS', () => {
     setPlatform('ios');
-    warnIfIosVerticalAlign('middle');
+    warnIfUnsupportedVerticalAlign('middle');
     expect(warnSpy).toHaveBeenCalledTimes(1);
     expect(warnSpy.mock.calls[0][0]).toMatch(/`vertical-align: middle` has no effect on iOS/);
     expect(warnSpy.mock.calls[0][0]).toMatch(/`<Text>` or `<TextInput>`/);
@@ -118,43 +120,125 @@ describe('warnIfIosVerticalAlign', () => {
 
   it('warns for top and bottom too', () => {
     setPlatform('ios');
-    warnIfIosVerticalAlign('top');
-    warnIfIosVerticalAlign('bottom');
+    warnIfUnsupportedVerticalAlign('top');
+    warnIfUnsupportedVerticalAlign('bottom');
     expect(warnSpy).toHaveBeenCalledTimes(2);
   });
 
   it('does NOT warn for the default `auto` value', () => {
     setPlatform('ios');
-    warnIfIosVerticalAlign('auto');
+    warnIfUnsupportedVerticalAlign('auto');
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
   it('does NOT warn on Android', () => {
     setPlatform('android');
-    warnIfIosVerticalAlign('middle');
+    warnIfUnsupportedVerticalAlign('middle');
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
   it('warns when middle is set on Windows', () => {
     setPlatform('windows');
-    warnIfIosVerticalAlign('middle');
+    warnIfUnsupportedVerticalAlign('middle');
     expect(warnSpy).toHaveBeenCalledTimes(1);
     expect(warnSpy.mock.calls[0][0]).toMatch(/`vertical-align: middle` has no effect on Windows/);
   });
 
   it('does NOT warn on web', () => {
     setPlatform('web');
-    warnIfIosVerticalAlign('middle');
+    warnIfUnsupportedVerticalAlign('middle');
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
   it('dedupes per value so each distinct value warns once', () => {
     setPlatform('ios');
-    warnIfIosVerticalAlign('middle');
-    warnIfIosVerticalAlign('middle');
-    warnIfIosVerticalAlign('bottom');
-    warnIfIosVerticalAlign('bottom');
+    warnIfUnsupportedVerticalAlign('middle');
+    warnIfUnsupportedVerticalAlign('middle');
+    warnIfUnsupportedVerticalAlign('bottom');
+    warnIfUnsupportedVerticalAlign('bottom');
     expect(warnSpy).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('warnIfIosGatedFilter and getReactNativePlatformOS', () => {
+  const realOS = Platform.OS;
+  let warnSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    resetWarningsForTest();
+    warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    warnSpy.mockRestore();
+    Object.defineProperty(Platform, 'OS', { value: realOS, configurable: true });
+  });
+
+  function setPlatform(os: 'ios' | 'android' | 'web' | 'windows'): void {
+    Object.defineProperty(Platform, 'OS', { value: os, configurable: true });
+  }
+
+  // Filter Effects 1, 5: "Name: filter / Value: none | <filter-value-list> /
+  // Initial: none". iOS gates non-brightness/opacity functions behind the
+  // experimental release level; Windows does not render filter chains yet.
+  it('warns on gated filter functions on iOS, but not brightness() or opacity()', () => {
+    setPlatform('ios');
+    warnIfIosGatedFilter('blur(4px)');
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0][0]).toMatch(/iOS does not render/);
+
+    warnSpy.mockClear();
+    warnIfIosGatedFilter('brightness(1.2) opacity(0.8)');
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('warns on any filter function chain on Windows, including brightness(), and ignores none', () => {
+    setPlatform('windows');
+    warnIfIosGatedFilter('blur(4px)');
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0][0]).toMatch(/`filter: blur\(4px\)` has no effect on Windows/);
+
+    warnIfIosGatedFilter('brightness(1.2)');
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+    expect(warnSpy.mock.calls[1][0]).toMatch(
+      /`filter: brightness\(1\.2\)` has no effect on Windows/
+    );
+
+    warnIfIosGatedFilter('none');
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('does NOT warn on Android or web', () => {
+    setPlatform('android');
+    warnIfIosGatedFilter('blur(4px)');
+    setPlatform('web');
+    warnIfIosGatedFilter('blur(4px)');
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('reads dynamic Platform.OS updates without re-resolving react-native Platform', () => {
+    const rn = require('react-native');
+    const realPlatform = Platform;
+    let platformGetterCalls = 0;
+    const descriptor = Object.getOwnPropertyDescriptor(rn, 'Platform');
+    Object.defineProperty(rn, 'Platform', {
+      configurable: true,
+      get() {
+        platformGetterCalls++;
+        return realPlatform;
+      },
+    });
+    try {
+      Object.defineProperty(realPlatform, 'OS', { configurable: true, value: 'ios' });
+      expect(getReactNativePlatformOS()).toBe('ios');
+      Object.defineProperty(realPlatform, 'OS', { configurable: true, value: 'windows' });
+      expect(getReactNativePlatformOS()).toBe('windows');
+      Object.defineProperty(realPlatform, 'OS', { configurable: true, value: 'android' });
+      expect(getReactNativePlatformOS()).toBe('android');
+      expect(platformGetterCalls).toBeLessThanOrEqual(1);
+    } finally {
+      if (descriptor) Object.defineProperty(rn, 'Platform', descriptor);
+    }
   });
 });
 

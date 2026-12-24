@@ -5,7 +5,7 @@ import {
   runWithWarningsSuppressed,
   warnIfAndroidSkew,
   warnIfIosGatedFilter,
-  warnIfIosVerticalAlign,
+  warnIfUnsupportedVerticalAlign,
   warnOnce,
 } from './dev';
 import {
@@ -32,56 +32,33 @@ import { getShorthand } from './shorthands';
 import { tokenize } from './tokenize';
 import { Token, TokenKind } from './tokens';
 import { warnIfConicGradientNative } from './handlers/background';
+import {
+  warnIfUnsupportedTextDecorationColor,
+  warnIfUnsupportedTextDecorationStyle,
+} from './handlers/text';
 import { maybeExpandBackgroundImageSystemColors } from './backgroundGradientNative';
 import { maybeExpandBoxShadowSystemColors } from './boxShadowSystemColors';
 import { maybeExpandFilterDropShadowSystemColors } from './filterSystemColors';
 import { coerceRawValue } from './units';
 
-// Side-effect import; populates the shorthand registry. Kept separate
-// so the registry module and the shorthand modules can tree-shake
-// independently (polyfills reuse getShorthand without dragging in the
-// full shorthand set).
 import './shorthands.register';
 import './polyfills/colorScheme';
 import { resolveCssWideKeyword } from './polyfills/cssWideKeywords';
 
-// Per-property single-passthrough handlers. Properties listed here have
-// either a target-specific lift, a value rewrite, or a dual-emit shape
-// that diverges from the generic identity passthrough. Properties not
-// listed fall through to `{ [passthroughKeys[0]]: value }`.
 type SinglePassthroughHandler = (value: string, rawValue: string) => Dict<unknown>;
 const SINGLE_PASSTHROUGH_HANDLERS: Record<string, SinglePassthroughHandler> = {
   boxShadow: value => ({ boxShadow: maybeExpandBoxShadowSystemColors(value) }),
+  direction: value => ({ direction: value, writingDirection: value }),
   filter: value => ({ filter: maybeExpandFilterDropShadowSystemColors(value) }),
-  // Android has no isolation style key; the platform primitive that forces
-  // an isolated compositing surface (so blended descendants composite
-  // against the group, not the page) is the hardware-texture layer. iOS
-  // drops the Android-suffixed prop and consumes the style key instead.
   isolation: value =>
     value === 'isolate'
       ? { isolation: value, renderToHardwareTextureAndroid: true }
       : { isolation: value },
-  // Dual-emit so RN Text honors the cascade.
-  direction: value => ({ direction: value, writingDirection: value }),
 };
 
 /**
- * Transform a single CSS declaration into an RN style partial.
- *
- * Dispatch order:
- * 1. Camelize the prop name (kebab → camelCase); custom `--props`
- *    pass through unchanged, vendor prefixes get stripped.
- * 2. If the property is a known pass-through → `{ [prop]: rawValue }`.
- * 3. If a shorthand handler is registered → tokenize + expand.
- * 4. Polyfill layer: try static math-fn resolution (`calc/min/max/clamp`)
- *    for single-token values over static arms. Resolves to a number or
- *    a `'N%'` string.
- * 5. Otherwise → coerce the value (`10px` → `10`, keep percent strings,
- *    etc.) and emit `{ [prop]: coerced }`.
- *
- * A createTheme placeholder whose theme value is not text may remain only as
- * the whole value of a color key; anywhere else the declaration reads as if
- * the placeholder held its default text, with a dev warning.
+ * Transforms a single CSS declaration into a React Native style partial,
+ * resolving system colors, shorthands, static math, and modern color functions.
  */
 export function transformDecl(prop: string, rawValue: string): Dict<unknown> {
   if (rawValue.indexOf('\0') === -1) return transformValue(prop, rawValue);
@@ -95,13 +72,6 @@ function isEmpty(dict: Dict<unknown>): boolean {
   return true;
 }
 
-/**
- * Settles the createTheme placeholders in `rawValue`. A probe transform finds
- * which ones end up as the whole value of a color key; each other one (all of
- * them when the probe drops the declaration) is replaced by its default text
- * before the declaration is transformed for real. The probe runs silent, so a
- * warning never shows placeholder bytes.
- */
 function transformWithPlaceholders(prop: string, rawValue: string): Dict<unknown> {
   const parts = findThemePlaceholders(rawValue);
   if (parts.length === 0) return transformValue(prop, rawValue);
@@ -139,9 +109,14 @@ function transformWithPlaceholders(prop: string, rawValue: string): Dict<unknown
 function transformValue(prop: string, rawValue: string): Dict<unknown> {
   const camel = camelize(prop);
 
-  // System color keywords. Route through PlatformColor so iOS / Android
-  // use semantic colors. `accentColor` skips here so its handler can
-  // lift `trackColor.true` from the original keyword.
+  if (__DEV__) {
+    if (camel === 'textDecorationColor' && rawValue.indexOf('var(') === -1) {
+      warnIfUnsupportedTextDecorationColor(rawValue);
+    } else if (camel === 'textDecorationStyle' && rawValue.indexOf('var(') === -1) {
+      warnIfUnsupportedTextDecorationStyle(rawValue);
+    }
+  }
+
   if (
     isColorKey(camel) &&
     camel !== 'accentColor' &&
@@ -155,15 +130,8 @@ function transformValue(prop: string, rawValue: string): Dict<unknown> {
     if (platformColor !== null) return { [camel]: platformColor };
   }
 
-  // `z-index: auto`: RN's zIndex prop is a plain number (Android Fabric
-  // throws casting a string), and an absent zIndex is exactly the `auto`
-  // behavior, so the declaration drops.
   if (camel === 'zIndex' && rawValue.trim() === 'auto') return {};
 
-  // `order`: browsers reorder flex/grid items visually without touching
-  // source order. React Native's Yoga has no equivalent; children render
-  // in JSX order regardless, so the declaration drops with a hint on how to
-  // reorder for real.
   if (camel === 'order') {
     if (__DEV__) {
       warnOnce(
@@ -177,25 +145,16 @@ function transformValue(prop: string, rawValue: string): Dict<unknown> {
     return {};
   }
 
-  // `display: grid`: React Native has no grid formatting context. The
-  // closest primitive is a wrapping flex row, which the grid item math
-  // (read from the published cascade at render) then sizes exactly. The
-  // `__scGridContainer` sentinel signals `compileNative` to lift the
-  // grid metadata. Other `display` values fall through to
-  // the generic passthrough below.
   if (camel === 'display') {
     const lowerDisplay = rawValue.trim().toLowerCase();
     if (lowerDisplay === 'grid' || lowerDisplay === 'inline-grid') {
       ensureFeatureLoaded('grid');
       if (lowerDisplay === 'grid') {
-        return { display: 'flex', flexDirection: 'row', flexWrap: 'wrap', __scGridContainer: true };
+        return { __scGridContainer: true, display: 'flex', flexDirection: 'row', flexWrap: 'wrap' };
       }
     }
   }
 
-  // CSS-wide keywords (initial / inherit / unset / revert / revert-layer)
-  // and `all` shorthand: resolve against the spec-backed initial-value
-  // table or emit a cascade-inheritance resolver; warn and drop otherwise.
   const wideKeyword = asCssWideKeyword(rawValue);
   if (wideKeyword !== null) {
     return resolveCssWideKeyword(prop, camel, wideKeyword);
@@ -207,7 +166,7 @@ function transformValue(prop: string, rawValue: string): Dict<unknown> {
       if (passthroughKeys[0] === 'transform') {
         warnIfAndroidSkew(rawValue);
       } else if (camel === 'verticalAlign') {
-        warnIfIosVerticalAlign(rawValue);
+        warnIfUnsupportedVerticalAlign(rawValue);
       } else if (camel === 'filter') {
         warnIfIosGatedFilter(rawValue);
       }
@@ -229,14 +188,6 @@ function transformValue(prop: string, rawValue: string): Dict<unknown> {
       if (handler !== undefined) return handler(value, rawValue);
       return { [passthroughKeys[0]]: value };
     }
-    // Dual-emit (background props): write every key in order so the
-    // host platform sees both the vendor-prefixed and standard names.
-    // `experimental_backgroundSize` folds `cover` / `contain` to `auto`
-    // because RN 0.85's native parser drops the keyword strings and
-    // lands an empty list that later crashes the draw pass; see
-    // `substituteBackgroundSizeKeywordsForNative` for the spec basis.
-    // Pre-fold gradient stops carrying system colors so RN's array form
-    // ships a PlatformColor object.
     if (__DEV__ && camel === 'backgroundImage' && value.indexOf('conic-gradient(') !== -1) {
       warnIfConicGradientNative(value);
     }
@@ -257,8 +208,6 @@ function transformValue(prop: string, rawValue: string): Dict<unknown> {
     return out;
   }
 
-  // Tokens are needed for shorthand expansion AND for the static math /
-  // color polyfill checks below. Tokenize once; reuse across paths.
   let tokens: Token[] | null = null;
 
   const shorthand = getShorthand(camel);
@@ -266,8 +215,6 @@ function transformValue(prop: string, rawValue: string): Dict<unknown> {
     tokens = tokenize(rawValue);
     const out = shorthand(tokens, rawValue);
     if (out !== null) {
-      // One invalid component invalidates the whole shorthand. A longhand left as math
-      // text that no resolver builds would otherwise reach React Native as that text.
       if (rawValue.indexOf('(') !== -1 && hasUnbuildableMathText(out)) {
         if (__DEV__ && !mentionsUnsupportedMathKeyword(rawValue)) {
           warnMathUnresolvable(camel, rawValue);
@@ -286,14 +233,11 @@ function transformValue(prop: string, rawValue: string): Dict<unknown> {
     return {};
   }
 
-  // Static math fns: fold to a number.
   if (mightBeMathFn(rawValue)) {
     tokens = tokens ?? tokenize(rawValue);
     if (tokens.length === 1 && tokens[0].kind === TokenKind.Function) {
       const numeric = resolveStaticMathFunction(tokens[0]);
       if (numeric !== null) {
-        // Every key this fold serves takes a number, a length or a percentage; an angle
-        // result falls through to the drop below.
         if (numeric.unit === '' || numeric.unit === 'px' || numeric.unit === '%') {
           const result =
             camel === 'opacity' && numeric.unit === '%'
@@ -309,8 +253,6 @@ function transformValue(prop: string, rawValue: string): Dict<unknown> {
       }
     }
 
-    // A sign joined to a name makes a different name, which nothing downstream
-    // can resolve. `-infinity` has its own warning.
     const signedName = __DEV__ && /(?:^|[\s(,*/])-(?!infinity\b)[a-z]/i.test(rawValue);
     if (signedName) {
       warnOnce(
@@ -321,15 +263,11 @@ function transformValue(prop: string, rawValue: string): Dict<unknown> {
       );
     }
 
-    // The fold rejected the function and no render-time resolver can build it
-    // (mixed types, an operand only a fold can read), so the declaration drops
-    // and no text React Native cannot parse reaches it.
     if (
       tokens.length === 1 &&
       tokens[0].kind === TokenKind.Function &&
       buildResolver(rawValue, camel) === null
     ) {
-      // A sign on a name and `infinity` / `NaN` have warned already.
       if (__DEV__ && !signedName && !mentionsUnsupportedMathKeyword(rawValue)) {
         warnMathUnresolvable(camel, rawValue);
       }
@@ -337,11 +275,6 @@ function transformValue(prop: string, rawValue: string): Dict<unknown> {
     }
   }
 
-  // Polyfill: static color fn (`oklch` / `oklab` / `lch` / `lab` /
-  // `color-mix` / `color`) → hex. Same prefix-then-tokenize pattern.
-  // RN's `normalizeColor` only recognizes hex / rgb / hsl / hwb
-  // (`@react-native/normalize-colors`), so folding to hex up front
-  // guarantees a renderable value; out-of-gamut values clip per channel.
   if (mightBeModernColor(rawValue)) {
     const colorMath = getColorMathPack();
     if (colorMath !== undefined) {
@@ -350,14 +283,6 @@ function transformValue(prop: string, rawValue: string): Dict<unknown> {
         const hex = colorMath.staticColorFunctionToHex(tokens[0]);
         if (hex !== null) return { [camel]: hex };
       }
-      // Static fold bailed, but the value may still resolve at render
-      // time: tree-counting functions (`sibling-index()`) and
-      // env-dependent channel math get a resolver from `buildResolver`
-      // and fold to hex per render. Warn
-      // only when nothing downstream can render the value (unknown
-      // colorspace, an interpolation space RN can't reach), so it doesn't
-      // silently paint transparent. The dedupeSuffix is the value itself
-      // so repeat declarations don't spam.
       if (__DEV__ && buildResolver(rawValue, camel) === null) {
         warnOnce(
           'native-modern-color-cant-fold',
@@ -369,7 +294,6 @@ function transformValue(prop: string, rawValue: string): Dict<unknown> {
     }
   }
 
-  // Hot path for the common case (single color / numeric / ident).
   return { [camel]: coerceRawValue(camel, rawValue) };
 }
 
@@ -382,7 +306,6 @@ function warnMathUnresolvable(camel: string, rawValue: string): void {
   );
 }
 
-/** True when a longhand holds `calc()` / `min()` / `max()` / `clamp()` text that no resolver builds. */
 function hasUnbuildableMathText(out: Dict<unknown>): boolean {
   for (const key in out) {
     const v = out[key];
@@ -400,15 +323,6 @@ function hasUnbuildableMathText(out: Dict<unknown>): boolean {
   return false;
 }
 
-/**
- * True when any character in the leading function-name prefix is
- * uppercase ASCII. Used as a fast gate before allocating a lowercased
- * copy: most CSS in the wild is already lowercase, so the common path
- * skips the allocation entirely.
- *
- * `endExclusive` clamps the scan to the prefix actually needed (e.g. 9
- * for `color-mix(`); we never read past the candidate function name.
- */
 function hasUpperInPrefix(v: string, endExclusive: number): boolean {
   const limit = v.length < endExclusive ? v.length : endExclusive;
   for (let i = 0; i < limit; i++) {
@@ -419,27 +333,24 @@ function hasUpperInPrefix(v: string, endExclusive: number): boolean {
 }
 
 function mightBeMathFn(v: string): boolean {
-  // Cheap prefix check before tokenizing; avoids work on `10px` etc. Function
-  // names are ASCII case-insensitive, so scan a 9-char prefix for any uppercase
-  // letter and lowercase only when one is found (longest fn name is `progress(`).
   if (v.length <= 4) return false;
   const haystack = hasUpperInPrefix(v, 9) ? v.toLowerCase() : v;
   const c0 = haystack.charCodeAt(0);
-  if (c0 === 0x63 /* c */)
+  if (c0 === 0x63)
     return (
       haystack.startsWith('calc(') || haystack.startsWith('clamp(') || haystack.startsWith('cos(')
     );
-  if (c0 === 0x6d /* m */)
+  if (c0 === 0x6d)
     return (
       haystack.startsWith('min(') || haystack.startsWith('max(') || haystack.startsWith('mod(')
     );
-  if (c0 === 0x72 /* r */) return haystack.startsWith('round(') || haystack.startsWith('rem(');
-  if (c0 === 0x73 /* s */)
+  if (c0 === 0x72) return haystack.startsWith('round(') || haystack.startsWith('rem(');
+  if (c0 === 0x73)
     return (
       haystack.startsWith('sin(') || haystack.startsWith('sqrt(') || haystack.startsWith('sign(')
     );
-  if (c0 === 0x74 /* t */) return haystack.startsWith('tan(');
-  if (c0 === 0x61 /* a */)
+  if (c0 === 0x74) return haystack.startsWith('tan(');
+  if (c0 === 0x61)
     return (
       haystack.startsWith('abs(') ||
       haystack.startsWith('asin(') ||
@@ -447,25 +358,18 @@ function mightBeMathFn(v: string): boolean {
       haystack.startsWith('atan(') ||
       haystack.startsWith('atan2(')
     );
-  if (c0 === 0x70 /* p */) return haystack.startsWith('pow(') || haystack.startsWith('progress(');
-  if (c0 === 0x68 /* h */) return haystack.startsWith('hypot(');
-  if (c0 === 0x6c /* l */) return haystack.startsWith('log(');
-  if (c0 === 0x65 /* e */) return haystack.startsWith('exp(');
+  if (c0 === 0x70) return haystack.startsWith('pow(') || haystack.startsWith('progress(');
+  if (c0 === 0x68) return haystack.startsWith('hypot(');
+  if (c0 === 0x6c) return haystack.startsWith('log(');
+  if (c0 === 0x65) return haystack.startsWith('exp(');
   return false;
 }
 
-/**
- * Whole-value, ASCII case-insensitive match against the CSS-wide keywords
- * (initial / inherit / unset / revert / revert-layer). Returns the
- * normalized keyword, or null for any other value. First-char gate keeps
- * the hot path to one charCode read for the overwhelming majority of
- * values.
- */
 function asCssWideKeyword(v: string): string | null {
   const trimmed = v.trim();
   if (trimmed.length === 0) return null;
   const c0 = trimmed.charCodeAt(0) | 0x20;
-  if (c0 !== 0x69 /* i */ && c0 !== 0x75 /* u */ && c0 !== 0x72 /* r */) return null;
+  if (c0 !== 0x69 && c0 !== 0x75 && c0 !== 0x72) return null;
   const t = trimmed.toLowerCase();
   if (t === 'initial' || t === 'inherit' || t === 'unset' || t === 'revert' || t === 'revert-layer')
     return t;
@@ -473,30 +377,23 @@ function asCssWideKeyword(v: string): string | null {
 }
 
 function mightBeModernColor(v: string): boolean {
-  // Cheap prefix check; modern function forms RN doesn't understand:
-  // `oklch(`, `oklab(`, `lch(`, `lab(`, `color-mix(`, `color(`.
-  // RN already handles the ABSOLUTE hex / rgb / hsl / hwb forms at
-  // runtime, so those bypass the fold. The relative-color from-forms of
-  // rgb / hsl / hwb (`rgb(from red r g b)`) are NOT understood by RN's
-  // normalizeColor, so they must fold; gate them on a `from` prefix.
-  // Longest prefix is `contrast-color(` (15).
   if (v.length < 5) return false;
   const haystack = hasUpperInPrefix(v, 15) ? v.toLowerCase() : v;
   const c0 = haystack.charCodeAt(0);
-  if (c0 === 0x6f /* o */) return haystack.startsWith('oklch(') || haystack.startsWith('oklab(');
-  if (c0 === 0x6c /* l */) return haystack.startsWith('lch(') || haystack.startsWith('lab(');
-  if (c0 === 0x63 /* c */)
+  if (c0 === 0x6f) return haystack.startsWith('oklch(') || haystack.startsWith('oklab(');
+  if (c0 === 0x6c) return haystack.startsWith('lch(') || haystack.startsWith('lab(');
+  if (c0 === 0x63)
     return (
       haystack.startsWith('color-mix(') ||
       haystack.startsWith('color(') ||
       haystack.startsWith('contrast-color(')
     );
-  if (c0 === 0x72 /* r */) {
+  if (c0 === 0x72) {
     if (haystack.startsWith('rgb(')) return hasRelativeFromPrefix(v, 3);
     if (haystack.startsWith('rgba(')) return hasRelativeFromPrefix(v, 4);
     return false;
   }
-  if (c0 === 0x68 /* h */) {
+  if (c0 === 0x68) {
     if (haystack.startsWith('hsl(') || haystack.startsWith('hwb('))
       return hasRelativeFromPrefix(v, 3);
     if (haystack.startsWith('hsla(')) return hasRelativeFromPrefix(v, 4);
