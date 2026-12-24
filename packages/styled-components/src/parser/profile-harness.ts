@@ -6,7 +6,7 @@
  *     src/parser/profile-harness.ts
  *
  * `--cpu-prof-md` emits a markdown CPU profile; `--cpu-prof` also writes a
- * `.cpuprofile` for Chrome. See AGENTS.md (Profiling / Bun). Targets hot
+ * `.cpuprofile` for Chrome. See docs/profiling.md. Targets hot
  * functions in the AST path on large inputs.
  */
 
