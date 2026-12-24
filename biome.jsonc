@@ -57,6 +57,8 @@
       "!**/.bundle",
       "!**/ios/build",
       "!**/android/build",
+      "!**/macos/build",
+      "!**/macos/Pods",
       "!**/.gradle"
     ]
   },

@@ -39,8 +39,8 @@ function resolveColor(color: ColorValue | undefined, isDark: boolean): ColorValu
   return isDark ? dark : light;
 }
 
-/** Unicode glyph fallback for `@expo/vector-icons` on Windows. */
-export default function WindowsIcon({ color, name, size = 16, style, ...rest }: IconProps) {
+/** Unicode glyph fallback for `@expo/vector-icons` on desktop React Native targets. */
+export default function DesktopIcon({ color, name, size = 16, style, ...rest }: IconProps) {
   const isDark = useColorScheme() === 'dark';
   const resolvedColor = resolveColor(color, isDark);
 

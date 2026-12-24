@@ -37,6 +37,7 @@ const SINGLETONS = new Set([
   'react',
   'react-dom',
   'react-native',
+  'react-native-macos',
   'react-native-web',
   'react-native-windows',
 ]);

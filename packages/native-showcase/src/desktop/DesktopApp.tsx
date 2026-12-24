@@ -23,8 +23,8 @@ function parseFocusSlug(url: string | null): string | undefined {
   }
 }
 
-/** Root application shell for the Windows React Native showcase target. */
-export function WindowsApp() {
+/** Root application shell for desktop React Native showcase targets. */
+export function DesktopApp() {
   const scheme = useColorScheme() ?? 'light';
   const theme = scheme === 'dark' ? darkTheme : lightTheme;
   const [focusSlug, setFocusSlug] = React.useState<string | undefined>(undefined);

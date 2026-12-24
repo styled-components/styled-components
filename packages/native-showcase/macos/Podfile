@@ -1,0 +1,41 @@
+require 'fileutils'
+require 'json'
+require 'pathname'
+
+ws_dir = Pathname.new(__dir__)
+ws_dir = ws_dir.parent until
+  File.exist?("#{ws_dir}/node_modules/react-native-macos/scripts/react_native_pods.rb") ||
+  ws_dir.expand_path.to_s == '/'
+require "#{ws_dir}/node_modules/react-native-macos/scripts/react_native_pods.rb"
+
+prepare_react_native_project!
+
+# Isolate macOS codegen from react-native@0.85 and iOS-only Expo pods in
+# packages/native-showcase/package.json; desktop shims handle third-party modules.
+autolinking_dir = File.join(__dir__, 'build', 'generated', 'autolinking')
+FileUtils.mkdir_p(autolinking_dir)
+File.write(
+  File.join(autolinking_dir, 'autolinking.json'),
+  JSON.pretty_generate({
+    dependencies: {
+      'react-native-macos' => {
+        root: 'node_modules/react-native-macos',
+      },
+    },
+  })
+)
+
+target 'NativeShowcase-macOS' do
+  platform :macos, '14.0'
+
+  use_react_native!(
+    :path => '../node_modules/react-native-macos',
+    :fabric_enabled => true,
+    # An absolute path to your application root.
+    :app_path => "#{Pod::Config.instance.installation_root}/.."
+  )
+
+  post_install do |installer|
+    react_native_post_install(installer)
+  end
+end

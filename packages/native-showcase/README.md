@@ -1,6 +1,6 @@
 # native-showcase
 
-Cross-platform fidget catalog for styled-components v7. Same source runs on iOS via React Native and in the browser via react-native-web.
+Cross-platform fidget catalog for styled-components v7. Same source runs on iOS, Android, macOS, Windows, and in the browser via react-native-web.
 
 ## Run
 
@@ -9,6 +9,23 @@ pnpm install
 pnpm --filter native-showcase web       # browser at localhost:8081
 pnpm --filter native-showcase ios       # iOS simulator (via local dev client)
 pnpm --filter native-showcase android   # Android emulator/device (via local dev client)
+pnpm --filter native-showcase macos     # macOS desktop app (run `pod install` in macos/ first)
+pnpm --filter native-showcase windows   # Windows desktop app (react-native-windows)
+```
+
+### Deep-linking to a widget by slug
+
+With the showcase running, jump directly to any widget slug from `src/widgets/registry.ts`:
+
+```sh
+# macOS desktop app
+open "native-showcase:///?focus=<slug>"
+
+# iOS simulator
+xcrun simctl openurl booted "native-showcase:///?focus=<slug>"
+
+# Android emulator
+adb shell am start -W -a android.intent.action.VIEW -d "native-showcase:///?focus=<slug>"
 ```
 
 Each native script wraps `expo run:<platform>`, which generates a local native project and builds it. The showcase runs through a local dev client (`expo start --dev-client`), not Expo Go. First run is slow (prebuild + dep install + native build); subsequent runs are incremental.
@@ -53,3 +70,12 @@ Each entry sits in one broad CSS category. Add new categories to `FidgetCategory
 - Responsive environment: env() / @media / prefers-\*
 - Selectors & state: &:hover / &[attr] / @media + :state
 - Theming: createTheme + ThemeProvider
+
+## Harness notes
+
+- **Deep-link re-triggering**: A link to the running app jumps only when its slug differs from the current `focus` param; send a different slug in between to return to one.
+- **Nested scrollers on Android**: Styled scrollers default `nestedScrollEnabled: true` (user props win); check that an inner widget has not overridden it to `false` if gestures fail.
+- **Source consumption**: Metro resolves `styled-components` and `styled-components/native` directly to library TypeScript source via `metro.config.js`, and `babel.config.js` substitutes `__SERVER__`, `__NATIVE__`, `__NATIVE_WEB__`, `__DEV__`, and `__VERSION__`. No `pnpm build` step is needed between library edits and Metro reloads.
+- **Theme tokens**: `t.space.*` / `t.fontSize.*` from `@/theme/tokens` are `createTheme` sentinels (CSS calc strings) that string-coerce silently in JS arithmetic. For raw RN style objects (`contentContainerStyle`, `StyleSheet.create`, third-party renderer styles), import `lightTheme` / `darkTheme` directly and pick via `useColorScheme()`.
+- **Markdown captions**: `src/components/Markdown.tsx` wraps `markdown-to-jsx/native`. Use `<InlineMarkdown variant="brief">` for one-line summaries and `<Markdown variant="hint">` for caption blocks. Style inline `code` / `strong` / `b` / `em` / `i` via `variantStyles()` (the native renderer dispatches them through `h(Text, { style })`, bypassing the overrides map).
+- **iOS Fast Refresh + forced view materialization**: Do not put `collapsable={false}` on ancestors of per-frame-transformed scenes (e.g. `PlatonicLogo`'s `SceneOrigin`); on iOS Fabric, Fast Refresh remounts land on recycled host views whose transform state is not reliably reset. Use `isolation: isolate` for blend-group scoping.
