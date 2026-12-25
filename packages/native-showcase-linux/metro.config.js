@@ -26,10 +26,23 @@ const desktopShims = {
   ),
 };
 
+const escapeForRegex = segment => segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const toDirBlockPattern = dirPath =>
+  new RegExp(`${dirPath.split(/[/\\]/).map(escapeForRegex).join('[\\\\/]')}[\\\\/].*`);
+
 const config = getDefaultConfig(projectRoot);
 config.watchFolders = [showcaseRoot, styledRoot, path.resolve(workspaceRoot, 'scripts')];
 config.resolver.nodeModulesPaths = [path.resolve(projectRoot, 'node_modules')];
-config.resolver.disableHierarchicalLookup = true;
+const siblingNodeModules = [
+  toDirBlockPattern(path.resolve(showcaseRoot, 'node_modules')),
+  toDirBlockPattern(path.resolve(styledRoot, 'node_modules')),
+];
+const existingBlockList = config.resolver.blockList;
+config.resolver.blockList = Array.isArray(existingBlockList)
+  ? [...existingBlockList, ...siblingNodeModules]
+  : existingBlockList
+    ? [existingBlockList, ...siblingNodeModules]
+    : siblingNodeModules;
 
 const defaultResolveRequest = config.resolver.resolveRequest;
 const baseResolveRequest = pinSingletonsToApp({
