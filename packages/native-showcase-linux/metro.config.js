@@ -29,6 +29,7 @@ const desktopShims = {
 const config = getDefaultConfig(projectRoot);
 config.watchFolders = [showcaseRoot, styledRoot, path.resolve(workspaceRoot, 'scripts')];
 config.resolver.nodeModulesPaths = [path.resolve(projectRoot, 'node_modules')];
+config.resolver.disableHierarchicalLookup = true;
 
 const defaultResolveRequest = config.resolver.resolveRequest;
 const baseResolveRequest = pinSingletonsToApp({

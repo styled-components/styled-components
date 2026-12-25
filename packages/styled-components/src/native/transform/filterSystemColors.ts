@@ -1,6 +1,10 @@
 import { Dict } from '../../types';
 import { camelize } from '../camelize';
-import { getSystemColorPlatformColor, scanSystemColorsInValue } from './polyfills/systemColors';
+import {
+  getSystemColorPlatformColor,
+  resolveLightDarkForObjectColor,
+  scanSystemColorsInValue,
+} from './polyfills/systemColors';
 import { cssColorRawToRnStyleValue, isSingleTokenColorArg } from './shorthandHelpers';
 import { tokenize } from './tokenize';
 import { TokenKind } from './tokens';
@@ -55,7 +59,7 @@ function parseDropShadowInner(
       if (dropShadow.color !== undefined) return null;
       if (offsetX !== undefined) keywordDetectedAfterLength = true;
       if (getSystemColorPlatformColor(arg) !== null) hadSystemColor = true;
-      dropShadow.color = cssColorRawToRnStyleValue(arg);
+      dropShadow.color = resolveLightDarkForObjectColor(cssColorRawToRnStyleValue(arg));
       continue;
     }
     switch (lengthCount) {

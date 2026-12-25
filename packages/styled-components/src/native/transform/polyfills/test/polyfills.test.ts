@@ -6107,6 +6107,14 @@ describe('transform simplify correctness regressions', () => {
     expect(Array.isArray(shadow.boxShadow)).toBe(true);
     const layers = shadow.boxShadow as Array<{ color: unknown }>;
     expect(layers[1].color).toBe('#000000');
+
+    const filtered = transformDecl(
+      'filter',
+      'drop-shadow(0 2px 4px Canvas) drop-shadow(0 4px 8px HighlightText)'
+    );
+    expect(Array.isArray(filtered.filter)).toBe(true);
+    const filterLayers = filtered.filter as Array<{ dropShadow?: { color: unknown } }>;
+    expect(filterLayers[1].dropShadow?.color).toBe('#000000');
   });
 });
 
@@ -6165,14 +6173,20 @@ describe('Linux (react-native-gtk and generic linux) platform parity', () => {
     expect(transformDecl('color', 'VisitedText').color).toBe('light-dark(#613583, #dc8add)');
   });
 
-  it('resolves CSS generic font families to Fontconfig/Pango families on gtk and linux', () => {
+  // CSS Fonts 4 §3.1 (generic-family): serif, sans-serif, cursive, fantasy,
+  // monospace, system-ui, emoji, math, fangsong, ui-serif, ui-sans-serif,
+  // ui-monospace, ui-rounded.
+  it('resolves all 13 CSS generic font families to Fontconfig/Pango families on gtk and linux', () => {
     for (const os of ['gtk', 'linux']) {
       setOS(os);
       expect(resolveGenericFamily('sans-serif')).toBe('sans-serif');
       expect(resolveGenericFamily('serif')).toBe('serif');
       expect(resolveGenericFamily('monospace')).toBe('monospace');
       expect(resolveGenericFamily('system-ui')).toBe('sans-serif');
+      expect(resolveGenericFamily('ui-sans-serif')).toBe('sans-serif');
+      expect(resolveGenericFamily('ui-serif')).toBe('serif');
       expect(resolveGenericFamily('ui-monospace')).toBe('monospace');
+      expect(resolveGenericFamily('ui-rounded')).toBe('sans-serif');
       expect(resolveGenericFamily('cursive')).toBe('cursive');
       expect(resolveGenericFamily('fantasy')).toBe('fantasy');
       expect(resolveGenericFamily('emoji')).toBe('emoji');
@@ -6185,12 +6199,12 @@ describe('Linux (react-native-gtk and generic linux) platform parity', () => {
     setOS('gtk');
     transformDecl('corner-shape', 'squircle');
     expect(warnSpy).toHaveBeenCalledTimes(1);
-    expect(warnSpy.mock.calls[0][0]).toMatch(/Linux \(GTK\)/);
+    expect(warnSpy.mock.calls[0][0]).toMatch(/on Linux \(GTK\)\./);
 
     setOS('linux');
     transformDecl('corner-shape', 'squircle');
     expect(warnSpy).toHaveBeenCalledTimes(2);
-    expect(warnSpy.mock.calls[1][0]).toMatch(/Linux/);
+    expect(warnSpy.mock.calls[1][0]).toMatch(/on Linux\./);
   });
 
   it('warns on hyphens: auto, text-wrap: balance/pretty, and interactivity: inert on gtk only (not speculative linux)', () => {

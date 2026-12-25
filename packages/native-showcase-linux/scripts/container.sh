@@ -22,7 +22,7 @@ ensure_running() {
   ensure_volumes
   if "${CLI}" inspect "${CONTAINER_NAME}" >/dev/null 2>&1; then
     local state
-    state="$("${CLI}" inspect "${CONTAINER_NAME}" 2>/dev/null | grep -oE '"(state|status)"[[:space:]]*:[[:space:]]*"running"' | head -n 1 || true)"
+    state="$("${CLI}" inspect "${CONTAINER_NAME}" 2>/dev/null | grep -ioE '"(state|status)"[[:space:]]*:[[:space:]]*"running"' | head -n 1 || true)"
     if [ -n "${state}" ]; then
       return 0
     fi
@@ -65,6 +65,7 @@ case "${cmd}" in
   install)
     ensure_running
     "${CLI}" exec "${CONTAINER_NAME}" sh -lc '
+      set -eu
       cd /workspace/packages/native-showcase-linux
       pnpm install --ignore-workspace --store-dir /opt/linux-deps/pnpm-store
       GTK_DIR="$(node -e "console.log(require(\"path\").dirname(require.resolve(\"@react-native-gtk/gtk/package.json\")))")"
@@ -86,6 +87,7 @@ case "${cmd}" in
   drive)
     ensure_running
     "${CLI}" exec "${CONTAINER_NAME}" sh -lc '
+      set -eu
       mkdir -p "${XDG_RUNTIME_DIR}"
       cd /workspace/packages/native-showcase-linux
       exec npx react-native drive-gtk "$@"
