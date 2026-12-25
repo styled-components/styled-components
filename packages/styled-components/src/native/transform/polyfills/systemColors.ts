@@ -1,7 +1,7 @@
 import { getReactNativePlatformOS } from '../dev';
 
 type PlatformColorFn = (...names: string[]) => unknown;
-type PlatformOS = 'android' | 'ios' | 'macos' | 'unknown' | 'windows';
+type PlatformOS = 'android' | 'gtk' | 'ios' | 'macos' | 'unknown' | 'windows';
 
 let platformColor: PlatformColorFn | null | undefined;
 
@@ -18,7 +18,9 @@ function getPlatformColor(): PlatformColorFn | null {
 
 function getPlatformOS(): PlatformOS {
   const os = getReactNativePlatformOS();
-  return os === 'ios' || os === 'android' || os === 'macos' || os === 'windows' ? os : 'unknown';
+  return os === 'ios' || os === 'android' || os === 'macos' || os === 'windows' || os === 'gtk'
+    ? os
+    : 'unknown';
 }
 
 const SYSTEM_COLOR_LITERAL: Record<string, string> = {
@@ -34,6 +36,11 @@ const IOS_SYSTEM_COLOR_LITERAL: Record<string, string> = {
 const MACOS_SYSTEM_COLOR_LITERAL: Record<string, string> = {
   accentcolortext: '#ffffff',
   marktext: '#000000',
+};
+
+const GTK_SYSTEM_COLOR_LITERAL: Record<string, string> = {
+  graytext: 'light-dark(#5e5c64, #9a9996)',
+  visitedtext: 'light-dark(#613583, #dc8add)',
 };
 
 const ANDROID_SYSTEM_COLOR_LITERAL: Record<string, string> = {
@@ -93,6 +100,26 @@ const MACOS_SYSTEM_COLOR_PLATFORM: Record<string, readonly string[]> = {
   visitedtext: ['systemPurpleColor'],
 };
 
+const GTK_SYSTEM_COLOR_PLATFORM: Record<string, readonly string[]> = {
+  accentcolor: ['accent-bg-color'],
+  accentcolortext: ['accent-fg-color'],
+  activetext: ['error-color', 'destructive-color'],
+  buttonborder: ['headerbar-border-color', 'shade-color'],
+  buttonface: ['card-bg-color', 'window-bg-color'],
+  buttontext: ['card-fg-color', 'window-fg-color'],
+  canvas: ['window-bg-color'],
+  canvastext: ['window-fg-color'],
+  field: ['view-bg-color'],
+  fieldtext: ['view-fg-color'],
+  highlight: ['accent-bg-color'],
+  highlighttext: ['accent-fg-color'],
+  linktext: ['accent-color'],
+  mark: ['warning-bg-color', 'yellow-3'],
+  marktext: ['warning-fg-color'],
+  selecteditem: ['accent-bg-color'],
+  selecteditemtext: ['accent-fg-color'],
+};
+
 const WINDOWS_SYSTEM_COLOR_PLATFORM: Record<string, readonly string[]> = {
   accentcolor: ['Accent'],
   accentcolortext: ['TextContrastWithHigh', 'HighlightText'],
@@ -148,9 +175,11 @@ const SYSTEM_COLOR_KEYS = new Set<string>([
   ...Object.keys(IOS_SYSTEM_COLOR_LITERAL),
   ...Object.keys(MACOS_SYSTEM_COLOR_LITERAL),
   ...Object.keys(ANDROID_SYSTEM_COLOR_LITERAL),
+  ...Object.keys(GTK_SYSTEM_COLOR_LITERAL),
   ...Object.keys(IOS_SYSTEM_COLOR_PLATFORM),
   ...Object.keys(MACOS_SYSTEM_COLOR_PLATFORM),
   ...Object.keys(ANDROID_SYSTEM_COLOR_PLATFORM),
+  ...Object.keys(GTK_SYSTEM_COLOR_PLATFORM),
   ...Object.keys(WINDOWS_SYSTEM_COLOR_PLATFORM),
 ]);
 
@@ -321,6 +350,16 @@ export function getSystemColorPlatformColor(keyword: string): unknown | null {
       const PlatformColor = getPlatformColor();
       return PlatformColor === null ? null : PlatformColor(...macNames);
     }
+  }
+  if (os === 'gtk') {
+    const gtkLiteral = GTK_SYSTEM_COLOR_LITERAL[canonical];
+    if (gtkLiteral !== undefined) return gtkLiteral;
+    const gtkNames = GTK_SYSTEM_COLOR_PLATFORM[canonical];
+    if (gtkNames !== undefined) {
+      const PlatformColor = getPlatformColor();
+      return PlatformColor === null ? null : PlatformColor(...gtkNames);
+    }
+    return SYSTEM_COLOR_LITERAL[canonical] ?? null;
   }
   if (os === 'windows') {
     const winNames = WINDOWS_SYSTEM_COLOR_PLATFORM[canonical];

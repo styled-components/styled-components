@@ -63,13 +63,23 @@ export function warnIfUnsupportedTextDecorationColor(rawColor: string): void {
   );
 }
 
-/** Warns once on Windows when a non-solid `text-decoration-style` is authored. */
+/** Warns once on Windows or Linux (GTK) when an unsupported `text-decoration-style` is authored. */
 export function warnIfUnsupportedTextDecorationStyle(style: string): void {
   if (!__DEV__) return;
   const normalized = style.trim().toLowerCase();
   if (normalized === 'solid' || normalized === 'none' || normalized === 'wavy') return;
   if (!DECORATION_STYLES.has(normalized)) return;
-  if (getReactNativePlatformOS() !== 'windows') return;
+  const os = getReactNativePlatformOS();
+  if (os === 'gtk') {
+    if (normalized === 'double') return;
+    warnOnce(
+      'native-text-decoration-style-gtk',
+      `\`text-decoration-style: ${normalized}\` is ignored on Linux (GTK) in React Native, which draws solid and double underlines only. Put a \`border-bottom\` with \`border-style: ${normalized}\` on a wrapping View if Linux (GTK) needs a styled underline.`,
+      normalized
+    );
+    return;
+  }
+  if (os !== 'windows') return;
   warnOnce(
     'native-text-decoration-style-windows',
     `\`text-decoration-style: ${normalized}\` is ignored on Windows in React Native, which draws solid underlines and line-throughs only. Put a \`border-bottom\` with \`border-style: ${normalized}\` on a wrapping View if Windows needs a styled underline.`,

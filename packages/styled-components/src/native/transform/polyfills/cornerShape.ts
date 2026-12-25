@@ -35,10 +35,17 @@ function warnUnsupported(raw: string): void {
 function warnUnsupportedContinuousCurve(): void {
   if (!__DEV__) return;
   const os = getReactNativePlatformOS();
-  if (os !== 'android' && os !== 'windows') return;
-  const platform = os === 'windows' ? 'Windows' : 'Android';
+  if (os !== 'android' && os !== 'windows' && os !== 'gtk' && os !== 'linux') return;
+  const platform =
+    os === 'windows'
+      ? 'Windows'
+      : os === 'gtk'
+        ? 'Linux (GTK)'
+        : os === 'linux'
+          ? 'Linux'
+          : 'Android';
   warnOnce(
-    os === 'windows' ? 'native-corner-shape-windows' : 'native-corner-shape-android',
+    `native-corner-shape-${os}`,
     `The Apple-smooth corner curve (\`corner-shape: squircle\`, or a \`superellipse()\` value near 2) renders as an ordinary circular corner on ${platform}. Use \`corner-shape: square\` for a contour ${platform} draws, or accept the circular fallback.`
   );
 }

@@ -1,5 +1,6 @@
 packages:
   - 'packages/*'
+  - '!packages/native-showcase-linux'
   - 'packages/styled-components/native'
   - 'packages/native-showcase/modules/*'
 

@@ -222,11 +222,27 @@ describe('warnIfIosGatedFilter and getReactNativePlatformOS', () => {
     expect(warnSpy).toHaveBeenCalledTimes(2);
   });
 
-  it('does NOT warn on Android or web', () => {
+  it('does NOT warn on Android, web, gtk, or linux', () => {
     setPlatform('android');
     warnIfIosGatedFilter('blur(4px)');
     setPlatform('web');
     warnIfIosGatedFilter('blur(4px)');
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'gtk' });
+    warnIfIosGatedFilter('blur(4px) drop-shadow(0 2px 4px black)');
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'linux' });
+    warnIfIosGatedFilter('blur(4px)');
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('warns on vertical-align on gtk, but not on generic linux', () => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'gtk' });
+    warnIfUnsupportedVerticalAlign('middle');
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0][0]).toMatch(/Linux \(GTK\)/);
+
+    warnSpy.mockClear();
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'linux' });
+    warnIfUnsupportedVerticalAlign('middle');
     expect(warnSpy).not.toHaveBeenCalled();
   });
 

@@ -6107,5 +6107,135 @@ describe('transform simplify correctness regressions', () => {
     expect(Array.isArray(shadow.boxShadow)).toBe(true);
     const layers = shadow.boxShadow as Array<{ color: unknown }>;
     expect(layers[1].color).toBe('#000000');
+
+    const filtered = transformDecl(
+      'filter',
+      'drop-shadow(0 2px 4px Canvas) drop-shadow(0 4px 8px HighlightText)'
+    );
+    expect(Array.isArray(filtered.filter)).toBe(true);
+    const filterLayers = filtered.filter as Array<{ dropShadow?: { color: unknown } }>;
+    expect(filterLayers[1].dropShadow?.color).toBe('#000000');
+  });
+});
+
+describe('Linux (react-native-gtk and generic linux) platform parity', () => {
+  const realOS = Platform.OS;
+  let warnSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    resetWarningsForTest();
+    __resetGenericFamilyCacheForTest();
+    warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    warnSpy.mockRestore();
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: realOS });
+    __resetGenericFamilyCacheForTest();
+  });
+
+  function setOS(os: string): void {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: os });
+    __resetGenericFamilyCacheForTest();
+  }
+
+  it('maps all 19 CSS system colors to libadwaita kThemeColors tokens on gtk', () => {
+    setOS('gtk');
+    const { PlatformColor } = require('react-native') as {
+      PlatformColor: (...names: string[]) => unknown;
+    };
+    const expected: Record<string, string[]> = {
+      AccentColor: ['accent-bg-color'],
+      AccentColorText: ['accent-fg-color'],
+      ActiveText: ['error-color', 'destructive-color'],
+      ButtonBorder: ['headerbar-border-color', 'shade-color'],
+      ButtonFace: ['card-bg-color', 'window-bg-color'],
+      ButtonText: ['card-fg-color', 'window-fg-color'],
+      Canvas: ['window-bg-color'],
+      CanvasText: ['window-fg-color'],
+      Field: ['view-bg-color'],
+      FieldText: ['view-fg-color'],
+      Highlight: ['accent-bg-color'],
+      HighlightText: ['accent-fg-color'],
+      LinkText: ['accent-color'],
+      Mark: ['warning-bg-color', 'yellow-3'],
+      MarkText: ['warning-fg-color'],
+      SelectedItem: ['accent-bg-color'],
+      SelectedItemText: ['accent-fg-color'],
+    };
+
+    for (const [keyword, tokens] of Object.entries(expected)) {
+      const resolved = transformDecl('color', keyword).color;
+      expect(resolved).toEqual(PlatformColor(...tokens));
+    }
+
+    expect(transformDecl('color', 'GrayText').color).toBe('light-dark(#5e5c64, #9a9996)');
+    expect(transformDecl('color', 'VisitedText').color).toBe('light-dark(#613583, #dc8add)');
+  });
+
+  // CSS Fonts 4 §3.1 (generic-family): serif, sans-serif, cursive, fantasy,
+  // monospace, system-ui, emoji, math, fangsong, ui-serif, ui-sans-serif,
+  // ui-monospace, ui-rounded.
+  it('resolves all 13 CSS generic font families to Fontconfig/Pango families on gtk and linux', () => {
+    for (const os of ['gtk', 'linux']) {
+      setOS(os);
+      expect(resolveGenericFamily('sans-serif')).toBe('sans-serif');
+      expect(resolveGenericFamily('serif')).toBe('serif');
+      expect(resolveGenericFamily('monospace')).toBe('monospace');
+      expect(resolveGenericFamily('system-ui')).toBe('sans-serif');
+      expect(resolveGenericFamily('ui-sans-serif')).toBe('sans-serif');
+      expect(resolveGenericFamily('ui-serif')).toBe('serif');
+      expect(resolveGenericFamily('ui-monospace')).toBe('monospace');
+      expect(resolveGenericFamily('ui-rounded')).toBe('sans-serif');
+      expect(resolveGenericFamily('cursive')).toBe('cursive');
+      expect(resolveGenericFamily('fantasy')).toBe('fantasy');
+      expect(resolveGenericFamily('emoji')).toBe('emoji');
+      expect(resolveGenericFamily('math')).toBe('math');
+      expect(resolveGenericFamily('fangsong')).toBe('serif');
+    }
+  });
+
+  it('warns on unsupported corner-shape squircle on gtk and linux', () => {
+    setOS('gtk');
+    transformDecl('corner-shape', 'squircle');
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0][0]).toMatch(/on Linux \(GTK\)\./);
+
+    setOS('linux');
+    transformDecl('corner-shape', 'squircle');
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+    expect(warnSpy.mock.calls[1][0]).toMatch(/on Linux\./);
+  });
+
+  it('warns on hyphens: auto, text-wrap: balance/pretty, and interactivity: inert on gtk only (not speculative linux)', () => {
+    setOS('gtk');
+    transformDecl('hyphens', 'auto');
+    transformDecl('text-wrap', 'balance');
+    transformDecl('interactivity', 'inert');
+    expect(warnSpy).toHaveBeenCalledTimes(3);
+    expect(warnSpy.mock.calls[0][0]).toMatch(/Linux \(GTK\)/);
+    expect(warnSpy.mock.calls[1][0]).toMatch(/Linux \(GTK\)/);
+    expect(warnSpy.mock.calls[2][0]).toMatch(/Linux \(GTK\)/);
+
+    warnSpy.mockClear();
+    resetWarningsForTest();
+    setOS('linux');
+    transformDecl('hyphens', 'auto');
+    transformDecl('text-wrap', 'balance');
+    transformDecl('interactivity', 'inert');
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('warns on dotted/dashed text-decoration-style on gtk, but allows double and text-decoration-color', () => {
+    setOS('gtk');
+    transformDecl('text-decoration-style', 'double');
+    transformDecl('text-decoration-color', '#ec4899');
+    expect(warnSpy).not.toHaveBeenCalled();
+
+    transformDecl('text-decoration-style', 'dotted');
+    transformDecl('text-decoration-style', 'dashed');
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+    expect(warnSpy.mock.calls[0][0]).toMatch(/text-decoration-style: dotted/);
+    expect(warnSpy.mock.calls[1][0]).toMatch(/text-decoration-style: dashed/);
   });
 });

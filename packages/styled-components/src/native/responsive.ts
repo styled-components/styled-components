@@ -921,8 +921,8 @@ function defaultPointerCaps(RN: RNApis): {
   hover: 'hover' | 'none';
   pointer: 'coarse' | 'fine';
 } {
-  const os = RN.Platform?.OS;
-  if (os === 'macos' || os === 'windows') {
+  const os: string | undefined = RN.Platform?.OS;
+  if (os === 'macos' || os === 'windows' || os === 'gtk' || os === 'linux') {
     return { anyHover: 'hover', anyPointer: 'fine', hover: 'hover', pointer: 'fine' };
   }
   return { anyHover: 'none', anyPointer: 'coarse', hover: 'none', pointer: 'coarse' };

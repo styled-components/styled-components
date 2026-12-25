@@ -142,8 +142,9 @@ export function warnIfUnsupportedVerticalAlign(value: string): void {
   if (!__DEV__) return;
   if (value === 'auto') return;
   const os = getReactNativePlatformOS();
-  if (os !== 'ios' && os !== 'windows' && os !== 'macos') return;
-  const platform = os === 'windows' ? 'Windows' : os === 'macos' ? 'macOS' : 'iOS';
+  if (os !== 'ios' && os !== 'windows' && os !== 'macos' && os !== 'gtk') return;
+  const platform =
+    os === 'windows' ? 'Windows' : os === 'macos' ? 'macOS' : os === 'gtk' ? 'Linux (GTK)' : 'iOS';
   warnOnce(
     `native-vertical-align-${os}`,
     `\`vertical-align: ${value}\` has no effect on ${platform} \`<Text>\` or \`<TextInput>\` in React Native (no platform API; the prop only renders on Android and rn-web). For \`<Text>\`, wrap it in a View with \`justify-content: <flex-start | center | flex-end>\` to align glyphs within a fixed-height container. \`<TextInput>\` has no Text-level workaround; ${platform} positions the caret and content at the platform default.`,

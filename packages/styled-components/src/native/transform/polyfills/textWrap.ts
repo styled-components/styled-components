@@ -10,8 +10,9 @@ const STYLES = new Set(['auto', 'balance', 'stable', 'pretty']);
 function warnUnsupportedTextWrapStyle(style: string): void {
   if (!__DEV__) return;
   const os = getReactNativePlatformOS();
-  if (os !== 'ios' && os !== 'windows' && os !== 'macos') return;
-  const platform = os === 'windows' ? 'Windows' : os === 'macos' ? 'macOS' : 'iOS';
+  if (os !== 'ios' && os !== 'windows' && os !== 'macos' && os !== 'gtk') return;
+  const platform =
+    os === 'windows' ? 'Windows' : os === 'macos' ? 'macOS' : os === 'gtk' ? 'Linux (GTK)' : 'iOS';
   warnOnce(
     `native-text-wrap-${os}`,
     '`text-wrap: ' +
