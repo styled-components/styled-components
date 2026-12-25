@@ -6147,7 +6147,6 @@ describe('Linux (react-native-gtk and generic linux) platform parity', () => {
       CanvasText: ['window-fg-color'],
       Field: ['view-bg-color'],
       FieldText: ['view-fg-color'],
-      GrayText: ['dark-1'],
       Highlight: ['accent-bg-color'],
       HighlightText: ['accent-fg-color'],
       LinkText: ['accent-color'],
@@ -6155,13 +6154,15 @@ describe('Linux (react-native-gtk and generic linux) platform parity', () => {
       MarkText: ['warning-fg-color'],
       SelectedItem: ['accent-bg-color'],
       SelectedItemText: ['accent-fg-color'],
-      VisitedText: ['accent-purple', 'purple-3'],
     };
 
     for (const [keyword, tokens] of Object.entries(expected)) {
       const resolved = transformDecl('color', keyword).color;
       expect(resolved).toEqual(PlatformColor(...tokens));
     }
+
+    expect(transformDecl('color', 'GrayText').color).toBe('light-dark(#5e5c64, #9a9996)');
+    expect(transformDecl('color', 'VisitedText').color).toBe('light-dark(#613583, #dc8add)');
   });
 
   it('resolves CSS generic font families to Fontconfig/Pango families on gtk and linux', () => {

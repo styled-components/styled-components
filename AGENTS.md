@@ -97,7 +97,7 @@ This file is the repo's only agent instructions file; there is no CLAUDE.md. It 
 ## CSS polyfills & native-showcase
 
 - Every native CSS polyfill needs a spec-driven validation block before refactoring ([docs/css-polyfills.md](docs/css-polyfills.md)), ships with a verifiable widget in `packages/native-showcase` (`src/widgets/registry.ts`), warns once with a stable `code` and drops unsupported constructs, and updates `packages/styled-components/docs/rn-css-compatibility.md`. Broad CSS audits cross-reference W3C `webref` `ed/css` + `drafts.csswg.org/indexes/`.
-- `packages/native-showcase` (visual QA across iOS, Android, macOS, Windows, and rn-web; run, deep-link, and harness notes in [packages/native-showcase/README.md](packages/native-showcase/README.md)):
+- `packages/native-showcase` (visual QA across iOS, Android, macOS, Windows, Linux, and rn-web; run, deep-link, and harness notes in [packages/native-showcase/README.md](packages/native-showcase/README.md)):
   - Omniplatform JSX only: no `Platform.OS`, `Platform.select`, or `__NATIVE_WEB__` in app code; platform fixes belong in `packages/styled-components`.
   - No raw DOM tags (`<select>`, `<a>`, `<input>`, etc.); compose from RN primitives or cross-platform libs.
   - Maximize visual obviousness (macro layout/color/glyph differences glanceable at arm's length) and support both light and dark modes (default to `light-dark()`).

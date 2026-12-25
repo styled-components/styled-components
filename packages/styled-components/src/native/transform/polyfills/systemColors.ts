@@ -38,6 +38,11 @@ const MACOS_SYSTEM_COLOR_LITERAL: Record<string, string> = {
   marktext: '#000000',
 };
 
+const GTK_SYSTEM_COLOR_LITERAL: Record<string, string> = {
+  graytext: 'light-dark(#5e5c64, #9a9996)',
+  visitedtext: 'light-dark(#613583, #dc8add)',
+};
+
 const ANDROID_SYSTEM_COLOR_LITERAL: Record<string, string> = {
   graytext: 'light-dark(#6e6e6e, #8e8e93)',
 };
@@ -106,7 +111,6 @@ const GTK_SYSTEM_COLOR_PLATFORM: Record<string, readonly string[]> = {
   canvastext: ['window-fg-color'],
   field: ['view-bg-color'],
   fieldtext: ['view-fg-color'],
-  graytext: ['dark-1'],
   highlight: ['accent-bg-color'],
   highlighttext: ['accent-fg-color'],
   linktext: ['accent-color'],
@@ -114,7 +118,6 @@ const GTK_SYSTEM_COLOR_PLATFORM: Record<string, readonly string[]> = {
   marktext: ['warning-fg-color'],
   selecteditem: ['accent-bg-color'],
   selecteditemtext: ['accent-fg-color'],
-  visitedtext: ['accent-purple', 'purple-3'],
 };
 
 const WINDOWS_SYSTEM_COLOR_PLATFORM: Record<string, readonly string[]> = {
@@ -172,6 +175,7 @@ const SYSTEM_COLOR_KEYS = new Set<string>([
   ...Object.keys(IOS_SYSTEM_COLOR_LITERAL),
   ...Object.keys(MACOS_SYSTEM_COLOR_LITERAL),
   ...Object.keys(ANDROID_SYSTEM_COLOR_LITERAL),
+  ...Object.keys(GTK_SYSTEM_COLOR_LITERAL),
   ...Object.keys(IOS_SYSTEM_COLOR_PLATFORM),
   ...Object.keys(MACOS_SYSTEM_COLOR_PLATFORM),
   ...Object.keys(ANDROID_SYSTEM_COLOR_PLATFORM),
@@ -348,6 +352,8 @@ export function getSystemColorPlatformColor(keyword: string): unknown | null {
     }
   }
   if (os === 'gtk') {
+    const gtkLiteral = GTK_SYSTEM_COLOR_LITERAL[canonical];
+    if (gtkLiteral !== undefined) return gtkLiteral;
     const gtkNames = GTK_SYSTEM_COLOR_PLATFORM[canonical];
     if (gtkNames !== undefined) {
       const PlatformColor = getPlatformColor();

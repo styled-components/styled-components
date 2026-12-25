@@ -1,6 +1,6 @@
 # native-showcase
 
-Cross-platform fidget catalog for styled-components v7. Same source runs on iOS, Android, macOS, Windows, and in the browser via react-native-web.
+Cross-platform fidget catalog for styled-components v7. Same source runs on iOS, Android, macOS, Windows, Linux (via `packages/native-showcase-linux`), and in the browser via react-native-web.
 
 ## Run
 

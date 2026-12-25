@@ -376,4 +376,30 @@ describe('useMediaEnv colorScheme', () => {
       spy.mockRestore();
     }
   });
+
+  it('defaults to fine pointer and hover capabilities on gtk and linux', () => {
+    const { Platform } = require('react-native') as { Platform: { OS: string } };
+    const realOS = Platform.OS;
+    try {
+      for (const os of ['gtk', 'linux']) {
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: os });
+        resetResponsiveCache();
+        let seen: MediaQueryEnv | undefined;
+        function Probe() {
+          seen = useMediaEnv();
+          return null;
+        }
+        TestRenderer.act(() => {
+          TestRenderer.create(React.createElement(Probe));
+        });
+        expect(seen?.hover).toBe('hover');
+        expect(seen?.anyHover).toBe('hover');
+        expect(seen?.pointer).toBe('fine');
+        expect(seen?.anyPointer).toBe('fine');
+      }
+    } finally {
+      Object.defineProperty(Platform, 'OS', { configurable: true, value: realOS });
+      resetResponsiveCache();
+    }
+  });
 });
