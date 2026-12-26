@@ -32,8 +32,8 @@ overrides:
   react-dom: 19.2.3
   fast-xml-parser: '>=5.12.1'
   postcss: '>=8.5.23'
-  serialize-javascript: '>=7.1.3'
   shell-quote: '>=1.11.0'
+  xcode: '>=4.0.0'
 savePrefix: ''
 strictPeerDependencies: false
 trustPolicy: no-downgrade # Block packages with weaker authentication

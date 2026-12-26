@@ -741,10 +741,8 @@ describe('StyleSheetManager scope across a client component', () => {
         <Frame data={data} />
       </StyleSheetManager>
     );
-    const warnings = errorSpy.mock.calls.map(([message]) => message);
-    errorSpy.mockRestore();
 
-    expect(warnings).toEqual([
+    expect(errorSpy.mock.calls.map(([message]) => message)).toEqual([
       'Expected not to serialize an object with own property `__proto__`. When parsed this property will be omitted.%s',
     ]);
 

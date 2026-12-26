@@ -95,7 +95,7 @@
     "@babel/preset-typescript": "^7.24.1",
     "@react-native/babel-preset": "~0.85.2",
     "@react-native/jest-preset": "~0.85.2",
-    "@rollup/plugin-terser": "^0.4.4",
+    "@rollup/plugin-terser": "^1.1.0",
     "@rollup/plugin-typescript": "^11.1.6",
     "@testing-library/dom": "^10.4.1",
     "@testing-library/jest-dom": "^6.8.0",
