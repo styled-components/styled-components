@@ -1,26 +1,25 @@
 const GROWTH = 8;
 
-/** Twice linear growth (8x) and a quarter of quadratic growth (64x). */
-const MAX_COST_RATIO = 16;
-
 /** Costs below this are timer noise, so they count as this much. */
 const MIN_COST_US = 100;
 
+/** The first runs are slower than the rest until the engine has optimized the code, so none of them decides. */
 const MIN_ATTEMPTS = 5;
 const MAX_ATTEMPTS = 20;
 
-/**
- * Asserts that `work` scales linearly: an input 8 times larger may cost at most 16 times the CPU time.
- * Compares the cheapest runs of two sizes in the same process instead of using a time limit, so a busy
- * machine only adds attempts. Every run gets an input of a slightly different size, so a cache cannot
- * hide the cost. `size` is the larger input, and must be big enough that a quadratic scan takes far
- * longer than a linear one.
- */
-export function expectLinearGrowth<T>(
+const ORDERS = {
+  linear: GROWTH,
+  quadratic: GROWTH ** 2,
+};
+
+function expectGrowth<T>(
+  order: keyof typeof ORDERS,
   size: number,
   createInput: (size: number) => T,
   work: (input: T) => unknown
 ): void {
+  const maxRatio = 2 * ORDERS[order];
+  const hopelessRatio = 3 * maxRatio;
   let runs = 0;
 
   const costOf = (inputSize: number): number => {
@@ -33,21 +32,44 @@ export function expectLinearGrowth<T>(
   };
 
   const smallSize = Math.ceil(size / GROWTH);
-  let small = Math.min(costOf(smallSize), costOf(smallSize));
+  let small = Infinity;
   let large = Infinity;
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     small = Math.min(small, costOf(smallSize));
     large = Math.min(large, costOf(size));
+    if (attempt < MIN_ATTEMPTS) continue;
 
     const ratio = large / small;
-    if (ratio <= MAX_COST_RATIO) return;
-
-    const worseThanQuadratic = ratio > GROWTH ** 2;
-    if (worseThanQuadratic && attempt >= MIN_ATTEMPTS) break;
+    if (ratio <= maxRatio) return;
+    if (ratio > hopelessRatio) break;
   }
 
   throw new Error(
-    `Expected linear growth, but an input ${GROWTH}x larger cost ${(large / small).toFixed(1)}x the CPU time (${small}us to ${large}us, limit ${MAX_COST_RATIO}x).`
+    `Expected ${order} growth, but an input ${GROWTH}x larger cost ${(large / small).toFixed(1)}x the CPU time (${small}us to ${large}us, limit ${maxRatio}x).`
   );
+}
+
+/**
+ * Asserts that `work` scales linearly: an input 8 times larger may cost at most 16 times the CPU time.
+ * Compares the cheapest runs of two sizes in the same process instead of using a time limit, so a busy
+ * machine only adds attempts. Every run gets an input of a slightly different size, so a cache cannot
+ * hide the cost. `size` is the larger input. A regression shows only when that input then costs well
+ * over 1.6 ms, so pick a size at which a quadratic version would.
+ */
+export function expectLinearGrowth<T>(
+  size: number,
+  createInput: (size: number) => T,
+  work: (input: T) => unknown
+): void {
+  expectGrowth('linear', size, createInput, work);
+}
+
+/** `expectLinearGrowth` for work that is quadratic by design: rejects cubic growth. */
+export function expectQuadraticGrowth<T>(
+  size: number,
+  createInput: (size: number) => T,
+  work: (input: T) => unknown
+): void {
+  expectGrowth('quadratic', size, createInput, work);
 }

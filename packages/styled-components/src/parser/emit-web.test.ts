@@ -1807,7 +1807,7 @@ describe('web emitter', () => {
       expect(rules.every(rule => rule === expectedRule)).toBe(true);
       expect(rules.reduce((total, rule) => total + rule.length, 0)).toBeLessThan(1 << 24);
       expect(warn).toHaveBeenCalledTimes(1);
-      expectLinearGrowth(size, scaled, scaledAst => emitWeb(scaledAst, '.a'));
+      expectLinearGrowth(size, scaled, scaledCss => emitWeb(scaledCss, '.a'));
     });
 
     const ruleSiblings = (count: number) => '.y{top:0;}'.repeat(count);
@@ -1839,7 +1839,7 @@ describe('web emitter', () => {
       expect(rules.length).toBeGreaterThan(0);
       expect(rules.reduce((size, rule) => size + rule.length, 0)).toBeLessThan(1 << 24);
       expect(warn).toHaveBeenCalledTimes(1);
-      expectLinearGrowth(2000, cssOf, scaledAst => emitWeb(scaledAst, '.a', options));
+      expectLinearGrowth(2000, cssOf, scaledCss => emitWeb(scaledCss, '.a', options));
     });
 
     it('reads a deep at-rule without reading its children at every level', () => {

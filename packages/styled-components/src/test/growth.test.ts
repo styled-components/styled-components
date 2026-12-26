@@ -1,9 +1,9 @@
-import { expectLinearGrowth } from './growth';
+import { expectLinearGrowth, expectQuadraticGrowth } from './growth';
+
+const spacesThenX = (size: number) => ' '.repeat(size) + 'x';
+const backtracks = (input: string) => /\s+$/.test(input);
 
 describe('expectLinearGrowth', () => {
-  const spacesThenX = (size: number) => ' '.repeat(size) + 'x';
-  const backtracks = (input: string) => /\s+$/.test(input);
-
   it('accepts a single pass', () => {
     expectLinearGrowth(40000, spacesThenX, input => {
       let found = 0;
@@ -25,7 +25,7 @@ describe('expectLinearGrowth', () => {
   });
 
   it('rejects a regex that backtracks', () => {
-    expect(() => expectLinearGrowth(20000, spacesThenX, backtracks)).toThrow(
+    expect(() => expectLinearGrowth(8000, spacesThenX, backtracks)).toThrow(
       'Expected linear growth'
     );
   });
@@ -34,11 +34,46 @@ describe('expectLinearGrowth', () => {
     const cache = new Map<string, boolean>();
 
     expect(() =>
-      expectLinearGrowth(20000, spacesThenX, input => {
+      expectLinearGrowth(8000, spacesThenX, input => {
         if (!cache.has(input)) cache.set(input, backtracks(input));
 
         return cache.get(input);
       })
     ).toThrow('Expected linear growth');
+  });
+
+  it('rejects quadratic work whose first runs are slow at every size', () => {
+    const slowInput = spacesThenX(8000);
+    let runs = 0;
+
+    expect(() =>
+      expectLinearGrowth(8000, spacesThenX, input => {
+        if (runs++ < 4) backtracks(slowInput);
+
+        return backtracks(input);
+      })
+    ).toThrow('Expected linear growth');
+  });
+});
+
+describe('expectQuadraticGrowth', () => {
+  it('accepts quadratic work', () => {
+    expectQuadraticGrowth(8000, spacesThenX, backtracks);
+  });
+
+  it('rejects cubic work', () => {
+    expect(() =>
+      expectQuadraticGrowth(
+        600,
+        size => size,
+        size => {
+          let steps = 0;
+          for (let i = 0; i < size; i++)
+            for (let j = 0; j < size; j++) for (let k = 0; k < size; k++) steps += k & 1;
+
+          return steps;
+        }
+      )
+    ).toThrow('Expected quadratic growth');
   });
 });

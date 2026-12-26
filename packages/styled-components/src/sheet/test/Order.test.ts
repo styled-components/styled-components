@@ -1,4 +1,4 @@
-import { expectLinearGrowth } from '../../test/growth';
+import { expectLinearGrowth, expectQuadraticGrowth } from '../../test/growth';
 import { resetWarnOnce } from '../../utils/warnOnce';
 import {
   baseGroupOf,
@@ -236,6 +236,19 @@ describe('default placement', () => {
       groups => {
         const order = createOrder();
         for (let g = 1; g <= groups; g++) {
+          placeGroup(order, g, client(g), GROUP_KIND.component);
+        }
+      }
+    );
+  });
+
+  it('places groups arriving in reverse order in quadratic time at worst', () => {
+    expectQuadraticGrowth(
+      3000,
+      groups => groups,
+      groups => {
+        const order = createOrder();
+        for (let g = groups; g >= 1; g--) {
           placeGroup(order, g, client(g), GROUP_KIND.component);
         }
       }

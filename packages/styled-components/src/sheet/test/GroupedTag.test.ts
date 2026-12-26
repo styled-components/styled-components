@@ -1,6 +1,7 @@
 import { SPLITTER } from '../../constants';
+import { expectLinearGrowth } from '../../test/growth';
 import * as GroupIDAllocator from '../GroupIDAllocator';
-import { makeServerGroupedTag } from '../GroupedTag';
+import { makeBrowserGroupedTag, makeServerGroupedTag } from '../GroupedTag';
 import {
   createOrder,
   GROUP_KIND,
@@ -389,5 +390,19 @@ describe('positions', () => {
       expect(groupedTag.getGroup(count)).toBe(`.g${count}{color:red;}/*!sc*/\n`);
       expect(total).toBeGreaterThan(count * 15);
     });
+  });
+});
+
+describe('makeBrowserGroupedTag', () => {
+  it('inserts groups arriving in order in linear time', () => {
+    expectLinearGrowth(
+      40_000,
+      groups => ({ groups, tag: makeBrowserGroupedTag({ isServer: false }, createOrder()) }),
+      ({ groups, tag }) => {
+        for (let g = 1; g <= groups; g++) {
+          tag.insertRules(g, ['.a{color:red;}']);
+        }
+      }
+    );
   });
 });

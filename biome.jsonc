@@ -30,7 +30,12 @@
     },
     {
       "path": "./.biome/no-wall-clock.grit",
-      "includes": ["**/src/**/*.test.ts", "**/src/**/*.test.tsx", "!**/src/bench/**"]
+      "includes": [
+        "**/src/**/*.test.js",
+        "**/src/**/*.test.ts",
+        "**/src/**/*.test.tsx",
+        "!**/src/bench/**"
+      ]
     }
   ],
   "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },

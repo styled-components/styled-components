@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { SPLITTER } from '../../constants';
+import { expectLinearGrowth } from '../../test/growth';
 import { makeServerGroupedTag } from '../GroupedTag';
 import {
   createOrder,
@@ -128,5 +129,22 @@ describe('makeServerGroupedTag (server / node environment)', () => {
     expect(groupedTag.getGroup(1)).toBe('.g1{color:red;}/*!sc*/\n');
     expect(groupedTag.getGroup(count)).toBe(`.g${count}{color:red;}/*!sc*/\n`);
     expect(total).toBeGreaterThan(count * 15);
+  });
+
+  it('inserts, finds, and reads groups arriving in order in linear time', () => {
+    expectLinearGrowth(
+      25_000,
+      groups => groups,
+      groups => {
+        const tag = makeServerGroupedTag(createOrder());
+        for (let g = 1; g <= groups; g++) {
+          tag.insertRules(g, ['.a{color:red;}']);
+        }
+        for (let g = 1; g <= groups; g++) {
+          tag.indexOfGroup(g);
+          tag.getGroup(g);
+        }
+      }
+    );
   });
 });

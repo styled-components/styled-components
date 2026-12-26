@@ -1,10 +1,10 @@
 /**
  * Stress tests for the transform and native compiler caches: large and
- * repeated inputs, checked by output and by cache identity, with heap
- * deltas logged to tune the cache ceilings.
+ * repeated inputs, checked by output, cost growth, and cache identity.
  */
 
 import { toNativeStyles, resetNativeStyleCache } from '../../../models/compileNative';
+import { expectLinearGrowth } from '../../../test/growth';
 import { transformDecl } from '../index';
 
 // Minimal StyleSheet stub;create() just returns the object wrapped.
@@ -61,16 +61,14 @@ describe('transform stress;cache bounds driven by measurement', () => {
     expect(out.fontFamily).toBeDefined();
   });
 
-  it('decodes a quoted family holding 1M escapes in a linear scan', () => {
-    const out = transformDecl('fontFamily', `"${'\\41 '.repeat(250_000)}"`);
+  it.each<[string, (escapes: number) => string]>([
+    ['a quoted', n => `"${'\\41 '.repeat(n)}"`],
+    ['an unquoted', n => '\\41 '.repeat(n)],
+  ])('decodes %s family holding 250k escapes in linear time', (_label, familyOf) => {
+    const decode = (family: string) => transformDecl('fontFamily', family);
 
-    expect(out.fontFamily).toBe('A'.repeat(250_000));
-  });
-
-  it('decodes an unquoted family holding 1M escapes in a linear scan', () => {
-    const out = transformDecl('fontFamily', '\\41 '.repeat(250_000));
-
-    expect(out.fontFamily).toBe('A'.repeat(250_000));
+    expect(decode(familyOf(250_000)).fontFamily).toBe('A'.repeat(250_000));
+    expectLinearGrowth(250_000, familyOf, decode);
   });
 
   it('handles 10k distinct shorthand values (margin: Npx)', () => {
@@ -90,26 +88,18 @@ describe('transform stress;cache bounds driven by measurement', () => {
       (_, i) => `padding: ${i}px; color: rgb(${i}, 0, 0);`
     );
     const first = cssStrings.map(css => toNativeStyles(css, MOCK_SHEET));
-    const start = heapUsedMB();
     for (let pass = 0; pass < 10; pass++) {
       cssStrings.forEach((css, i) => expect(toNativeStyles(css, MOCK_SHEET)).toBe(first[i]));
     }
-    const delta = heapUsedMB() - start;
-    console.log(`[stress] 10×150 cache-hit compiles: Δheap ${delta.toFixed(2)} MB`);
   });
 
   it('toNativeStyles evicts the oldest entry past the cache ceiling and keeps recent ones', () => {
     const cssOf = (i: number) => `padding: ${i}px; margin: ${i}px;`;
-    const start = heapUsedMB();
     const oldest = toNativeStyles(cssOf(0), MOCK_SHEET);
     for (let i = 1; i < 1_999; i++) {
       toNativeStyles(cssOf(i), MOCK_SHEET);
     }
     const recent = toNativeStyles(cssOf(1_999), MOCK_SHEET);
-    const delta = heapUsedMB() - start;
-    console.log(
-      `[stress] 2000 distinct CSS compiles (eviction-heavy): Δheap ${delta.toFixed(2)} MB`
-    );
 
     expect(toNativeStyles(cssOf(1_999), MOCK_SHEET)).toBe(recent);
 

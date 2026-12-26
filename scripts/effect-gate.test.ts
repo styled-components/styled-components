@@ -12,6 +12,9 @@
  * This is the other direction. The set of files that write to the sheet
  * is one fact; the allowlist is a second copy of it, and this is what
  * keeps the copy honest.
+ *
+ * It also runs `.biome/no-wall-clock.grit` on fixtures, since a plugin
+ * that matches nothing is not an error either.
  */
 
 import assert from 'node:assert/strict';
@@ -121,7 +124,14 @@ test('a test file under src may not read the clock, and a bench may', () => {
     'export const b = performance.now();',
     'export const c = process.hrtime();',
     'export const d = process.hrtime.bigint();',
-    "export const e = jest.spyOn(performance, 'now');",
+    'export const e = process.cpuUsage();',
+    'export const f = globalThis.performance.now();',
+    'export const g = new Date().getTime();',
+    'export const h = globalThis.Date.now();',
+    'export const i = global.process.hrtime();',
+    'export const j = +new Date;',
+    "export const k = jest.spyOn(performance, 'now');",
+    'export const l = new Date(0);',
     '',
   ].join('\n');
   const src = 'packages/styled-components/src';
@@ -131,11 +141,12 @@ test('a test file under src may not read the clock, and a bench may', () => {
       [`${src}/bench/clock.test.ts`]: reads,
       [`${src}/models/clock.ts`]: reads,
       [`${src}/parser/clock.test.tsx`]: reads,
+      [`${src}/test/clock.test.js`]: reads,
       [`${src}/utils/test/clock.test.ts`]: reads,
     }),
-    ['parser/clock.test.tsx', 'utils/test/clock.test.ts'].flatMap(file =>
-      [1, 2, 3, 4].map(line => `${src}/${file}:${line}`)
-    )
+    ['parser/clock.test.tsx', 'test/clock.test.js', 'utils/test/clock.test.ts']
+      .flatMap(file => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(line => `${src}/${file}:${line}`))
+      .sort()
   );
 });
 
