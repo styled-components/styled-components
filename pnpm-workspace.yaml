@@ -5,16 +5,11 @@ packages:
   - 'packages/native-showcase/modules/*'
 
 allowBuilds:
+  '@parcel/watcher': false
   sharp: false
   unrs-resolver: false
 autoInstallPeers: true
 minimumReleaseAge: 10080 # Wait 7 days before installing new releases
-minimumReleaseAgeExclude:
-  # Playwright 1.65 is the first release whose bundled Firefox starts on current macOS.
-  # Remove these three once 1.65.0 is older than minimumReleaseAge.
-  - '@playwright/test'
-  - playwright
-  - playwright-core
 # Type packages the published .d.ts files import without declaring. Under the
 # global store TypeScript resolves from a package's real path, so an undeclared
 # @types package is lost and the types silently become any.
@@ -31,12 +26,14 @@ packageExtensions:
 overrides:
   '@types/react': '19'
   '@types/react-dom': '19'
+  # React Native 0.85's renderer throws unless react is exactly the version it was built with.
+  # react-server-dom-webpack stays at 19.2.9 or later regardless: earlier 19.2 releases allow remote code execution.
   react: 19.2.3
   react-dom: 19.2.3
-  fast-xml-parser: '>=5.7.0'
-  postcss: '>=8.5.10'
-  serialize-javascript: '>=7.0.5'
-  shell-quote: '>=1.8.4'
+  fast-xml-parser: '>=5.12.1'
+  postcss: '>=8.5.23'
+  serialize-javascript: '>=7.1.3'
+  shell-quote: '>=1.11.0'
 savePrefix: ''
 strictPeerDependencies: false
 trustPolicy: no-downgrade # Block packages with weaker authentication
@@ -45,7 +42,5 @@ trustPolicy: no-downgrade # Block packages with weaker authentication
 trustPolicyExclude:
   - react-native-worklets@0.8.1
   - rollup@3.30.0
-  - semver@6.3.1
-  - ua-parser-js@1.0.41
   - undici-types@6.21.0
 virtualStoreType: global

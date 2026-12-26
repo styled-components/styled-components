@@ -160,12 +160,11 @@ describe('ssr', () => {
     `);
 
     const cssElements = sheet.getStyleElement();
-    expect(cssElements).toMatchInlineSnapshot(`
+    expect(
+      cssElements.map(({ key, props, type }) => ({ key, props, type }))
+    ).toMatchInlineSnapshot(`
       [
         {
-          "$$typeof": Symbol(react.transitional.element),
-          "_owner": null,
-          "_store": {},
           "key": "sc-0-0",
           "props": {
             "dangerouslySetInnerHTML": {

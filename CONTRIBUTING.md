@@ -73,7 +73,7 @@ For transitive dependency CVEs, pin the patched version in `pnpm-workspace.yaml`
 
 ```yaml
 overrides:
-  shell-quote: '>=1.8.4'
+  some-package: '>=<patched version>'
 ```
 
 Run `pnpm install`, commit the lockfile, and confirm the vulnerable version is gone. Use `>=` to match existing override entries. No changeset needed. If the package is a direct dependency of a workspace package, bump it there instead.
