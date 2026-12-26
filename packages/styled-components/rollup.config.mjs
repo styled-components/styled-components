@@ -1,10 +1,10 @@
 import typescript from '@rollup/plugin-typescript';
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import commonjs from 'rollup-plugin-commonjs';
 import json from 'rollup-plugin-json';
 import nodeResolve from 'rollup-plugin-node-resolve';
 import replace from 'rollup-plugin-replace';
-import sourceMaps from 'rollup-plugin-sourcemaps';
 import terser from '@rollup/plugin-terser';
 const req = createRequire(import.meta.url);
 
@@ -62,8 +62,24 @@ const nativeTypescriptPlugin =
     }
   });
 
+/**
+ * The standalone builds bundle stylis, so its own source map is loaded to trace
+ * back to its original source rather than its bundled file.
+ * @type {import('rollup').Plugin}
+ */
+const stylisSourceMap = {
+  name: 'stylis-source-map',
+  async load(id) {
+    if (!id.endsWith('/stylis/dist/stylis.mjs')) return null;
+
+    const [code, map] = await Promise.all([readFile(id, 'utf8'), readFile(`${id}.map`, 'utf8')]);
+
+    return { code, map };
+  },
+};
+
 const basePlugins = [
-  sourceMaps(),
+  stylisSourceMap,
   json(),
   nodeResolve(),
   commonjs({

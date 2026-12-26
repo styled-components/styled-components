@@ -209,6 +209,20 @@ describe('dead-code elimination: standalone production build', () => {
   });
 });
 
+describe('standalone build source maps', () => {
+  it.each(['styled-components.js.map', 'styled-components.min.js.map'])(
+    '%s traces the bundled stylis back to its original source',
+    file => {
+      const { sources }: { sources: string[] } = JSON.parse(read(file));
+      const stylisFolders = sources
+        .filter(source => source.includes('/stylis/'))
+        .map(source => source.replace(/^.*\/(stylis\/.*)\/[^/]+$/, '$1'));
+
+      expect([...new Set(stylisFolders)]).toEqual(['stylis/src']);
+    }
+  );
+});
+
 describe('native build isolation', () => {
   let nativeCJS: string;
   let nativeESM: string;
