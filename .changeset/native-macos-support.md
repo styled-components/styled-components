@@ -1,5 +1,0 @@
----
-'styled-components': minor
----
-
-React Native on macOS (`react-native-macos` 0.83+): `styled-components/native` maps CSS system colors (`Canvas`, `CanvasText`, `Field`, `Highlight`, `SelectedItem`, `ButtonFace`, `Mark`, `AccentColor`, `LinkText`, and related tokens) to AppKit semantic colors with legible contrast in light and dark modes, resolves CSS generic font families (`serif`, `sans-serif`, `monospace`, `ui-rounded`, `cursive`, `fantasy`, `emoji`, `math`, `fangsong`) to installed macOS system fonts, isolates `isolation: isolate` blend groups on macOS `CALayer`, runs CSS transitions and `@keyframes` animations on the JS driver on macOS Fabric, wires runtime `:hover`, `:focus`, and `:focus-visible` states on `styled.Pressable` and `styled.TextInput` across native platforms, and warns in development when unsupported `filter`, `vertical-align`, `text-wrap: balance` / `pretty`, or `hyphens: auto` declarations are used on macOS. Upstream macOS gaps are tracked in https://styled-components.com/docs/compatibility.
