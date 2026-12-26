@@ -5,7 +5,6 @@ import commonjs from 'rollup-plugin-commonjs';
 import json from 'rollup-plugin-json';
 import nodeResolve from 'rollup-plugin-node-resolve';
 import replace from 'rollup-plugin-replace';
-import sourceMaps from 'rollup-plugin-sourcemaps';
 import terser from '@rollup/plugin-terser';
 const req = createRequire(import.meta.url);
 
@@ -80,7 +79,6 @@ const nativeTypescriptPlugin = typescript({
 });
 
 const basePlugins = [
-  sourceMaps(),
   json(),
   nodeResolve(),
   commonjs({
@@ -364,7 +362,6 @@ const nativeConfig = {
   // `defaultTypescriptPlugin`; `nativeTypescriptPlugin` skips declaration emit.
   plugins: [
     nativeTypescriptPlugin,
-    sourceMaps(),
     json(),
     nodeResolve(),
     replace({

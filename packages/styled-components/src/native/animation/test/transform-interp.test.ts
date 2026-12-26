@@ -10,6 +10,7 @@ import {
   __transformIdentityForTests as transformIdentity,
 } from '../';
 import type { EasingDescriptor } from '../types';
+import { expectLinearGrowth } from '../../../test/growth';
 
 interface FakeInterp {
   inputRange: number[];
@@ -183,16 +184,13 @@ describe('parseTransformString', () => {
     `);
   });
 
-  // Regression guard: the previous /([A-Za-z]+)\s*\(\s*([^)]+?)\s*\)/g
-  // shape exhibited polynomial backtracking. A user-authored value with
-  // a long whitespace run and no closing paren — reachable from any
-  // styled `transform:` animation tick — spun the CPU for ~16 s. The
-  // budget catches any reintroduction of the lazy-quantifier shape.
-  it('rejects whitespace-padded malformed transform within a wall-clock budget', () => {
-    const attack = 'translate(' + ' '.repeat(2000) + 'X';
-    const t0 = Date.now();
-    parseTransformString(attack);
-    expect(Date.now() - t0).toBeLessThan(50);
+  // A transform string reaches this parser on every animation tick, so a long
+  // whitespace run with no closing paren must not backtrack.
+  it('rejects whitespace-padded malformed transform in linear time', () => {
+    const attack = (spaces: number) => 'translate(' + ' '.repeat(spaces) + 'X';
+
+    expect(parseTransformString(attack(2000))).toEqual([]);
+    expectLinearGrowth(2000, attack, parseTransformString);
   });
 });
 

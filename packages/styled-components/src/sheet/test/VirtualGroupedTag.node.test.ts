@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { SPLITTER } from '../../constants';
+import { expectLinearGrowth } from '../../test/growth';
 import { makeServerGroupedTag } from '../GroupedTag';
 import {
   createOrder,
@@ -112,9 +113,8 @@ describe('makeServerGroupedTag (server / node environment)', () => {
     expect(groupedTag.getGroup(1)).toBe('.1a {}/*!sc*/\n.1b {}/*!sc*/\n');
   });
 
-  it('scales linearly for 3,000 reverse-ordered group inserts and reads', () => {
+  it('keeps 3,000 reverse-ordered group inserts and reads in group order', () => {
     const count = 3000;
-    const started = performance.now();
     for (let g = count; g >= 1; g--) {
       groupedTag.insertRules(g, [`.g${g}{color:red;}`]);
     }
@@ -122,7 +122,6 @@ describe('makeServerGroupedTag (server / node environment)', () => {
     for (let i = 0; i < order.posList.length; i++) {
       total += groupedTag.getGroup(order.posList[i]).length;
     }
-    const elapsed = performance.now() - started;
 
     expect(groupedTag.tag.length).toBe(count);
     expect(order.posList[0]).toBe(1);
@@ -130,6 +129,22 @@ describe('makeServerGroupedTag (server / node environment)', () => {
     expect(groupedTag.getGroup(1)).toBe('.g1{color:red;}/*!sc*/\n');
     expect(groupedTag.getGroup(count)).toBe(`.g${count}{color:red;}/*!sc*/\n`);
     expect(total).toBeGreaterThan(count * 15);
-    expect(elapsed).toBeLessThan(500);
+  });
+
+  it('inserts, finds, and reads groups arriving in order in linear time', () => {
+    expectLinearGrowth(
+      25_000,
+      groups => groups,
+      groups => {
+        const tag = makeServerGroupedTag(createOrder());
+        for (let g = 1; g <= groups; g++) {
+          tag.insertRules(g, ['.a{color:red;}']);
+        }
+        for (let g = 1; g <= groups; g++) {
+          tag.indexOfGroup(g);
+          tag.getGroup(g);
+        }
+      }
+    );
   });
 });

@@ -1,13 +1,11 @@
 import { KNOWN_PSEUDOS } from '../../native/pseudoBits';
+import { expectLinearGrowth } from '../../test/growth';
 import {
   alignContentFor,
   rewriteBridgeValue,
   rewriteDisabledTokens,
   wrapComponentNots,
 } from '../bridgeRewrites';
-
-/** A scan takes a few milliseconds on these inputs; a quadratic one takes seconds, so the margin absorbs a loaded machine. */
-const SCAN_BUDGET_MS = 250;
 
 /*
  * CSS Custom Properties for Cascading Variables 2 (https://drafts.csswg.org/css-variables-2/),
@@ -113,21 +111,23 @@ describe('rewriteBridgeValue', () => {
     });
   });
 
-  test.each([
-    ['a long run of padding in a var()', 'padding', 'var(--a,' + ' '.repeat(40000) + '1)px X'],
-    ['a long run of var() with no unit', 'padding', 'var(--a,1) '.repeat(20000)],
-    ['a long run of var() with a unit', 'padding', 'var(--a,1)px '.repeat(20000)],
-    ['a long run of unclosed var()', 'padding', 'var(--a,1'.repeat(20000)],
-    ['a long run of urls and matches', 'background', 'url(a) var(--a,1)px '.repeat(10000)],
-    ['a long string holding matches', 'content', '"' + 'var(--a,1)px '.repeat(10000) + '"'],
-    ['a long run of strings', 'content', '"a" '.repeat(40000) + 'var(--a,1)px'],
-    ['a long run of escapes', 'padding', '\\'.repeat(40000) + 'var(--a,1)px'],
-    ['a long run of open urls', 'background', 'url('.repeat(20000) + 'var(--a,1)px'],
-  ])('scans %s within a wall-clock budget', (_name, prop, value) => {
-    const t0 = Date.now();
-    rewriteBridgeValue(prop, value);
-
-    expect(Date.now() - t0).toBeLessThan(SCAN_BUDGET_MS);
+  test.each<[string, string, number, (size: number) => string]>([
+    [
+      'a long run of padding in a var()',
+      'padding',
+      40000,
+      n => 'var(--a,' + ' '.repeat(n) + '1)px X',
+    ],
+    ['a long run of var() with no unit', 'padding', 20000, n => 'var(--a,1) '.repeat(n)],
+    ['a long run of var() with a unit', 'padding', 20000, n => 'var(--a,1)px '.repeat(n)],
+    ['a long run of unclosed var()', 'padding', 20000, n => 'var(--a,1'.repeat(n)],
+    ['a long run of urls and matches', 'background', 10000, n => 'url(a) var(--a,1)px '.repeat(n)],
+    ['a long string holding matches', 'content', 10000, n => '"' + 'var(--a,1)px '.repeat(n) + '"'],
+    ['a long run of strings', 'content', 40000, n => '"a" '.repeat(n) + 'var(--a,1)px'],
+    ['a long run of escapes', 'padding', 40000, n => '\\'.repeat(n) + 'var(--a,1)px'],
+    ['a long run of open urls', 'background', 20000, n => 'url('.repeat(n) + 'var(--a,1)px'],
+  ])('scans %s in linear time', (_name, prop, size, valueOf) => {
+    expectLinearGrowth(size, valueOf, value => rewriteBridgeValue(prop, value));
   });
 });
 
@@ -308,37 +308,43 @@ describe('wrapComponentNots', () => {
     ).toBe('.c:not([a]) .x,.d:not([b]),.c:not([c]) ~ .y,.c:where(:not([d]))::after');
   });
 
-  test.each([
-    ['a long list of own members', '.c:not([a]),'.repeat(20000) + '.c'],
-    ['a long list of other members', '.d,'.repeat(40000) + '.c:not([a])'],
-    ['a long list of other members that hold groups', '.d:not([a]),'.repeat(20000) + '.c:not([a])'],
-    ['a long run of :not()', '.c' + ':not([a])'.repeat(20000)],
-    ['a long run of :not() before a combinator', '.c' + ':not([a])'.repeat(20000) + ' .d'],
-    ['a long head of unclosed groups', '.c' + ':not(['.repeat(20000)],
-    ['deeply nested parens', '.c:not(' + '('.repeat(40000)],
-    ['deeply nested closed parens', '.c:not(' + '('.repeat(40000) + ')'.repeat(40001)],
-    ['deeply nested brackets', '.c:not([x]):not(' + '[('.repeat(20000)],
-    ['a long string', '.c:not([x="' + 'a)'.repeat(40000) + '"])'],
-    ['a long run of escapes', '.c:not([x]):not(.a' + '\\)'.repeat(40000)],
-    ['a long url-like tail', '.c:not([x]):not(url(' + "a'".repeat(20000)],
+  test.each<[string, number, (size: number) => string]>([
+    ['a long list of own members', 20000, n => '.c:not([a]),'.repeat(n) + '.c'],
+    ['a long list of other members', 40000, n => '.d,'.repeat(n) + '.c:not([a])'],
+    [
+      'a long list of other members that hold groups',
+      20000,
+      n => '.d:not([a]),'.repeat(n) + '.c:not([a])',
+    ],
+    ['a long run of :not()', 20000, n => '.c' + ':not([a])'.repeat(n)],
+    ['a long run of :not() before a combinator', 20000, n => '.c' + ':not([a])'.repeat(n) + ' .d'],
+    ['a long head of unclosed groups', 20000, n => '.c' + ':not(['.repeat(n)],
+    ['deeply nested parens', 40000, n => '.c:not(' + '('.repeat(n)],
+    ['deeply nested closed parens', 40000, n => '.c:not(' + '('.repeat(n) + ')'.repeat(n + 1)],
+    ['deeply nested brackets', 20000, n => '.c:not([x]):not(' + '[('.repeat(n)],
+    ['a long string', 40000, n => '.c:not([x="' + 'a)'.repeat(n) + '"])'],
+    ['a long run of escapes', 40000, n => '.c:not([x]):not(.a' + '\\)'.repeat(n)],
+    ['a long url-like tail', 20000, n => '.c:not([x]):not(url(' + "a'".repeat(n)],
     [
       'a long run of heads that start like the component',
-      '.c.c.c.c,'.repeat(10000) + '.c:not([a])',
+      10000,
+      n => '.c.c.c.c,'.repeat(n) + '.c:not([a])',
     ],
-    ['a long head', '.c' + 'a'.repeat(40000) + ':not([a])'],
-  ])('scans %s within a wall-clock budget', (_name, selector) => {
-    const t0 = Date.now();
-    wrapComponentNots(selector, '.c');
-
-    expect(Date.now() - t0).toBeLessThan(SCAN_BUDGET_MS);
+    ['a long head', 40000, n => '.c' + 'a'.repeat(n) + ':not([a])'],
+  ])('scans %s in linear time', (_name, size, selectorOf) => {
+    expectLinearGrowth(size, selectorOf, selector => wrapComponentNots(selector, '.c'));
   });
 
-  test('scans a head that repeats a long component head within a wall-clock budget', () => {
-    const head = '.' + 'a'.repeat(2000);
-    const t0 = Date.now();
-    wrapComponentNots((head + 'b,').repeat(2000) + head + ':not([a])', head);
+  test('scans a head that repeats a long component head in linear time', () => {
+    const repeatedHead = (headLength: number) => {
+      const head = '.' + 'a'.repeat(headLength);
 
-    expect(Date.now() - t0).toBeLessThan(SCAN_BUDGET_MS);
+      return { head, selector: (head + 'b,').repeat(2000) + head + ':not([a])' };
+    };
+
+    expectLinearGrowth(2000, repeatedHead, ({ head, selector }) =>
+      wrapComponentNots(selector, head)
+    );
   });
 });
 
@@ -412,19 +418,16 @@ describe('rewriteDisabledTokens', () => {
     expect(rewriteDisabledTokens(input)).toBe(input);
   });
 
-  test.each([
-    ['a long run of tokens', ':disabled'.repeat(20000)],
-    ['a long run of escapes', '\\'.repeat(40000) + ':disabled'],
-    ['a long run of near misses', ':disabledx'.repeat(20000)],
-    ['a long run of open strings', '"'.repeat(40000) + ':disabled'],
-    ['a long run of open brackets', '['.repeat(40000) + ':disabled'],
-    ['a long run of colons', ':'.repeat(40000) + 'disabled'],
-    ['a long string holding tokens', '[x="' + ':enabled'.repeat(10000) + '"]:enabled'],
-  ])('scans %s within a wall-clock budget', (_name, input) => {
-    const t0 = Date.now();
-    rewriteDisabledTokens(input);
-
-    expect(Date.now() - t0).toBeLessThan(SCAN_BUDGET_MS);
+  test.each<[string, number, (size: number) => string]>([
+    ['a long run of tokens', 20000, n => ':disabled'.repeat(n)],
+    ['a long run of escapes', 40000, n => '\\'.repeat(n) + ':disabled'],
+    ['a long run of near misses', 20000, n => ':disabledx'.repeat(n)],
+    ['a long run of open strings', 40000, n => '"'.repeat(n) + ':disabled'],
+    ['a long run of open brackets', 40000, n => '['.repeat(n) + ':disabled'],
+    ['a long run of colons', 40000, n => ':'.repeat(n) + 'disabled'],
+    ['a long string holding tokens', 10000, n => '[x="' + ':enabled'.repeat(n) + '"]:enabled'],
+  ])('scans %s in linear time', (_name, size, inputOf) => {
+    expectLinearGrowth(size, inputOf, rewriteDisabledTokens);
   });
 });
 
@@ -526,15 +529,12 @@ describe('alignContentFor', () => {
     expect(alignContentFor(prop, 'top')).toBe(expected);
   });
 
-  test.each([
-    ['a long run of space around the keyword', ' '.repeat(100000) + 'top' + ' '.repeat(100000)],
-    ['a long run of space before the priority', 'top' + ' '.repeat(100000) + '!important'],
-    ['a long run of bangs', '!'.repeat(100000) + 'important'],
-    ['a long run of near-miss priorities', ('! important'.repeat(20000) + 'x').trim()],
-  ])('scans %s within a wall-clock budget', (_name, value) => {
-    const t0 = Date.now();
-    alignContentFor('vertical-align', value);
-
-    expect(Date.now() - t0).toBeLessThan(SCAN_BUDGET_MS);
+  test.each<[string, number, (size: number) => string]>([
+    ['a long run of space around the keyword', 100000, n => ' '.repeat(n) + 'top' + ' '.repeat(n)],
+    ['a long run of space before the priority', 100000, n => 'top' + ' '.repeat(n) + '!important'],
+    ['a long run of bangs', 100000, n => '!'.repeat(n) + 'important'],
+    ['a long run of near-miss priorities', 20000, n => ('! important'.repeat(n) + 'x').trim()],
+  ])('scans %s in linear time', (_name, size, valueOf) => {
+    expectLinearGrowth(size, valueOf, value => alignContentFor('vertical-align', value));
   });
 });

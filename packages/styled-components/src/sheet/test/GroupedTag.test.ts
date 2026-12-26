@@ -1,6 +1,7 @@
 import { SPLITTER } from '../../constants';
+import { expectLinearGrowth } from '../../test/growth';
 import * as GroupIDAllocator from '../GroupIDAllocator';
-import { makeServerGroupedTag } from '../GroupedTag';
+import { makeBrowserGroupedTag, makeServerGroupedTag } from '../GroupedTag';
 import {
   createOrder,
   GROUP_KIND,
@@ -372,9 +373,8 @@ describe('positions', () => {
       expect(groupedTag.indexOfGroup(1)).toBe(2);
     });
 
-    it('scales linearly for 3,000 reverse-ordered group inserts and reads', () => {
+    it('keeps 3,000 reverse-ordered group inserts and reads in group order', () => {
       const count = 3000;
-      const started = performance.now();
       for (let g = count; g >= 1; g--) {
         groupedTag.insertRules(g, [`.g${g}{color:red;}`]);
       }
@@ -382,7 +382,6 @@ describe('positions', () => {
       for (let i = 0; i < order.posList.length; i++) {
         total += groupedTag.getGroup(order.posList[i]).length;
       }
-      const elapsed = performance.now() - started;
 
       expect(groupedTag.tag.length).toBe(count);
       expect(order.posList[0]).toBe(1);
@@ -390,7 +389,20 @@ describe('positions', () => {
       expect(groupedTag.getGroup(1)).toBe('.g1{color:red;}/*!sc*/\n');
       expect(groupedTag.getGroup(count)).toBe(`.g${count}{color:red;}/*!sc*/\n`);
       expect(total).toBeGreaterThan(count * 15);
-      expect(elapsed).toBeLessThan(500);
     });
+  });
+});
+
+describe('makeBrowserGroupedTag', () => {
+  it('inserts groups arriving in order in linear time', () => {
+    expectLinearGrowth(
+      40_000,
+      groups => ({ groups, tag: makeBrowserGroupedTag({ isServer: false }, createOrder()) }),
+      ({ groups, tag }) => {
+        for (let g = 1; g <= groups; g++) {
+          tag.insertRules(g, ['.a{color:red;}']);
+        }
+      }
+    );
   });
 });

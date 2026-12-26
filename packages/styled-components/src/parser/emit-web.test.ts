@@ -1,3 +1,4 @@
+import { expectLinearGrowth } from '../test/growth';
 import { compileWeb } from './compile';
 import { parseSource } from './source';
 import { compileWebString, emitWebCss, type EmitOptions } from './web-compile';
@@ -1739,14 +1740,20 @@ describe('web emitter', () => {
       resetWarnOnce();
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
 
-      const start = performance.now();
       const rules = emitWeb(ast, '.a');
-      const elapsedMs = performance.now() - start;
 
       expect(rules[0]).toBe('.a{color:red;}');
       expect(rules.join('').length).toBeLessThan(1 << 24);
       expect(warn).toHaveBeenCalledTimes(1);
-      expect(elapsedMs).toBeLessThan(500);
+
+      expectLinearGrowth(
+        4096,
+        size =>
+          `${Array(size)
+            .fill(`.${'a'.repeat(20)}`)
+            .join(',')}{${'.x{top:0;}'.repeat(Math.ceil(size / 10))}}`,
+        wide => emitWeb(wide, '.a')
+      );
     });
 
     // An at-rule's children take its parent's selector whole, with nothing composed, so each one
@@ -1755,108 +1762,120 @@ describe('web emitter', () => {
     const composedHead = Array.from({ length: 4 ** 8 }, () => `.a${' a'.repeat(8)}`).join(',');
     const longHead = `.a ${'x'.repeat(60000)}`;
 
-    it.each<[string, string, string]>([
+    const underWideList = (items: number, children: string) =>
+      `${'a,'.repeat(items)}a{${children}}`;
+    const underLongSelector = (length: number, children: string) =>
+      `${'x'.repeat(length)}{${children}}`;
+
+    it.each<[string, string, string, number, (size: number) => string]>([
       [
         'at-rule siblings under a selector list',
         `${composedList}${'@media x{top:0;}'.repeat(2000)}${'}'.repeat(8)}`,
         `@media x{${composedHead}{top:0;}}`,
+        2000,
+        n => underWideList(8 * n, '@media x{top:0;}'.repeat(n)),
       ],
       [
         'nested at-rule siblings under a selector list',
         `${composedList}${'@media x{@media y{top:0;}}'.repeat(2000)}${'}'.repeat(8)}`,
         `@media x{@media y{${composedHead}{top:0;}}}`,
+        2000,
+        n => underWideList(8 * n, '@media x{@media y{top:0;}}'.repeat(n)),
       ],
       [
         'at-rule siblings under a long selector',
-        `${'x'.repeat(60000)}{${'@media x{top:0;}'.repeat(20000)}}`,
+        underLongSelector(60000, '@media x{top:0;}'.repeat(20000)),
         `@media x{${longHead}{top:0;}}`,
+        20000,
+        n => underLongSelector(3 * n, '@media x{top:0;}'.repeat(n)),
       ],
       [
         'empty selector lists under a long selector',
-        `${'x'.repeat(60000)}{${',{top:0;}'.repeat(20000)}}`,
+        underLongSelector(60000, ',{top:0;}'.repeat(20000)),
         `${longHead}{top:0;}`,
+        20000,
+        n => underLongSelector(3 * n, ',{top:0;}'.repeat(n)),
       ],
-    ])('bounds what one emit writes for %s', (_label, css, expectedRule) => {
+    ])('bounds what one emit writes for %s', (_label, css, expectedRule, size, scaled) => {
       const ast = parse(css);
       resetWarnOnce();
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
 
-      const start = performance.now();
       const rules = emitWeb(ast, '.a');
-      const elapsedMs = performance.now() - start;
 
       expect(rules.length).toBeGreaterThan(0);
       expect(rules.every(rule => rule === expectedRule)).toBe(true);
-      expect(rules.reduce((size, rule) => size + rule.length, 0)).toBeLessThan(1 << 24);
+      expect(rules.reduce((total, rule) => total + rule.length, 0)).toBeLessThan(1 << 24);
       expect(warn).toHaveBeenCalledTimes(1);
-      expect(elapsedMs).toBeLessThan(500);
+      expectLinearGrowth(size, scaled, scaledCss => emitWeb(scaledCss, '.a'));
     });
 
+    const ruleSiblings = (count: number) => '.y{top:0;}'.repeat(count);
+
     // Text a namespace or a plugin adds to a head reaches the output as well as what was composed.
-    it.each<[string, string, EmitOptions]>([
+    it.each<[string, (size: number) => string, EmitOptions]>([
       [
         'a namespace',
-        `${'a,'.repeat(30000)}a{${'.y{top:0;}'.repeat(2000)}}`,
+        n => underWideList(15 * n, ruleSiblings(n)),
         { rw: nsTransform(`.${'n'.repeat(100)}`) },
       ],
       [
         'a plugin that returns several selectors',
-        `${'x'.repeat(60000)}{${'.y{top:0;}'.repeat(2000)}}`,
+        n => underLongSelector(30 * n, ruleSiblings(n)),
         { rw: selector => Array.from({ length: 10 }, () => selector) },
       ],
       [
         'a plugin that lengthens a selector',
-        `${'x'.repeat(60000)}{${'.y{top:0;}'.repeat(2000)}}`,
-        { rw: selector => selector + ' '.repeat(600000) + '.z' },
+        n => underLongSelector(30 * n, ruleSiblings(n)),
+        { rw: selector => selector + ' '.repeat(10 * selector.length) + '.z' },
       ],
-    ])('counts the head text %s writes', (_label, css, options) => {
-      const ast = parse(css);
+    ])('counts the head text %s writes', (_label, cssOf, options) => {
+      const ast = parse(cssOf(2000));
       resetWarnOnce();
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
 
-      const start = performance.now();
       const rules = emitWeb(ast, '.a', options);
-      const elapsedMs = performance.now() - start;
 
       expect(rules.length).toBeGreaterThan(0);
       expect(rules.reduce((size, rule) => size + rule.length, 0)).toBeLessThan(1 << 24);
       expect(warn).toHaveBeenCalledTimes(1);
-      expect(elapsedMs).toBeLessThan(1_000);
+      expectLinearGrowth(2000, cssOf, scaledCss => emitWeb(scaledCss, '.a', options));
     });
 
     it('reads a deep at-rule without reading its children at every level', () => {
-      const depth = 500;
-      const css = '@media a{'.repeat(depth) + '.x{a:b;}'.repeat(60000) + '}'.repeat(depth);
-      const ast = parse(css);
-
-      const start = performance.now();
-      emitWeb(ast, '.a');
-      expect(performance.now() - start).toBeLessThan(1_000);
+      expectLinearGrowth(
+        500,
+        depth =>
+          '@media a{'.repeat(depth) +
+          `.x{a:${'b'.repeat(200)};}`.repeat(20 * depth) +
+          '}'.repeat(depth),
+        css => emitWeb(parse(css), '.a')
+      );
     });
 
     // Judging a namespace reads each character once, whatever hides inside a group.
-    it.each<[string, string]>([
-      ['whitespace inside one group', `:is(${'.a '.repeat(80000)})`],
-      ['pseudo-elements inside one group', `:is(${'::before'.repeat(30000)})`],
-      ['a chain of pseudo-classes', ':a'.repeat(120000)],
-    ])('judges a namespace holding %s in linear time', (_label, namespace) => {
-      const start = performance.now();
-      namespaceForm(namespace);
-
-      expect(performance.now() - start).toBeLessThan(500);
+    it.each<[string, number, (size: number) => string]>([
+      ['whitespace inside one group', 80000, n => `:is(${'.a '.repeat(n)})`],
+      ['pseudo-elements inside one group', 30000, n => `:is(${'::before'.repeat(n)})`],
+      ['a chain of pseudo-classes', 120000, n => ':a'.repeat(n)],
+    ])('judges a namespace holding %s in linear time', (_label, size, namespaceOf) => {
+      expectLinearGrowth(size, namespaceOf, namespaceForm);
     });
 
-    it('joins a long list of root-anchored items within budget', () => {
-      const indexes = Array.from({ length: 20000 }, (_, i) => i);
-      const ast = parse(normalize(`${indexes.map(i => `html.a${i} &`).join(',')}{top:0;}`));
+    it('joins a long list of root-anchored items in linear time', () => {
+      const listOf = (count: number) => {
+        const indexes = Array.from({ length: count }, (_, i) => i);
+
+        return {
+          ast: parse(normalize(`${indexes.map(i => `html.a${i} &`).join(',')}{top:0;}`)),
+          joined: `${indexes.map(i => `html#app.a${i} .c`).join(',')}{top:0;}`,
+        };
+      };
       const rw = nsTransform('#app');
+      const { ast, joined } = listOf(20000);
 
-      const start = performance.now();
-      const rules = emitWeb(ast, '.c', { rw });
-      const elapsedMs = performance.now() - start;
-
-      expect(rules).toEqual([`${indexes.map(i => `html#app.a${i} .c`).join(',')}{top:0;}`]);
-      expect(elapsedMs).toBeLessThan(500);
+      expect(emitWeb(ast, '.c', { rw })).toEqual([joined]);
+      expectLinearGrowth(20000, listOf, list => emitWeb(list.ast, '.c', { rw }));
     });
 
     it.each<[string, string]>([
@@ -2068,15 +2087,14 @@ describe('namespace on root-anchored items', () => {
   });
 
   it('evaluates container-type and view-transition-name in linear time on long interior spaces', () => {
-    const spaces = 'x' + ' '.repeat(40_000) + 'y';
-    const start = performance.now();
-    const ct = compileWeb(parseSource(['container-type: ', ';'], [spaces]), {}, '.a', {
-      componentId: 'sc',
-    });
-    const vt = compileWeb(parseSource(['view-transition-name: ', ';'], [spaces]), {}, '.a', {
-      componentId: 'sc',
-    });
-    expect(performance.now() - start).toBeLessThan(200);
+    const spacesOf = (length: number) => 'x' + ' '.repeat(length) + 'y';
+    const compileNamed = (prop: string, value: string) =>
+      compileWeb(parseSource([`${prop}: `, ';'], [value]), {}, '.a', { componentId: 'sc' });
+    const spaces = spacesOf(40_000);
+    const ct = compileNamed('container-type', spaces);
+    const vt = compileNamed('view-transition-name', spaces);
+    expectLinearGrowth(40_000, spacesOf, value => compileNamed('container-type', value));
+    expectLinearGrowth(40_000, spacesOf, value => compileNamed('view-transition-name', value));
     expect(ct).toEqual([`.a{container-type:${spaces};container-name:sc;}`]);
     expect(vt).toEqual([`.a{view-transition-name:${spaces};view-transition-class:sc;}`]);
   });

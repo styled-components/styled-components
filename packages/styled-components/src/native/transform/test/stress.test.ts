@@ -1,18 +1,10 @@
 /**
- * Stress tests for the transform + native compiler caches.
- *
- * Purpose: every cache ceiling in the native path should be justified
- * by a real measurement, not a guess. These tests capture the actual
- * memory / time curve so we can iterate the limit thresholds with
- * evidence.
- *
- * They run as regular jest cases (fast enough at their current size)
- * but deliberately avoid hard assertions on absolute timings;CI
- * machines vary. Instead they assert sensible upper bounds that would
- * only fail on a real regression.
+ * Stress tests for the transform and native compiler caches: large and
+ * repeated inputs, checked by output, cost growth, and cache identity.
  */
 
 import { toNativeStyles, resetNativeStyleCache } from '../../../models/compileNative';
+import { expectLinearGrowth } from '../../../test/growth';
 import { transformDecl } from '../index';
 
 // Minimal StyleSheet stub;create() just returns the object wrapped.
@@ -64,81 +56,55 @@ describe('transform stress;cache bounds driven by measurement', () => {
   });
 
   it('tokenizes a 1MB single declaration value without OOM', () => {
-    // Pathological input;a single huge identifier. Runs to completion or
-    // throws; either outcome is captured in CI. (We don't assert on timing.)
     const huge = 'a'.repeat(1_000_000);
-    const t0 = Date.now();
     const out = transformDecl('fontFamily', huge);
-    const ms = Date.now() - t0;
-    console.log(`[stress] 1MB ident fontFamily: ${ms}ms`);
     expect(out.fontFamily).toBeDefined();
   });
 
-  it('decodes a quoted family holding 1M escapes in a linear scan', () => {
-    const out = transformDecl('fontFamily', `"${'\\41 '.repeat(250_000)}"`);
+  it.each<[string, (escapes: number) => string]>([
+    ['a quoted', n => `"${'\\41 '.repeat(n)}"`],
+    ['an unquoted', n => '\\41 '.repeat(n)],
+  ])('decodes %s family holding 250k escapes in linear time', (_label, familyOf) => {
+    const decode = (family: string) => transformDecl('fontFamily', family);
 
-    expect(out.fontFamily).toBe('A'.repeat(250_000));
-  });
-
-  it('decodes an unquoted family holding 1M escapes in a linear scan', () => {
-    const out = transformDecl('fontFamily', '\\41 '.repeat(250_000));
-
-    expect(out.fontFamily).toBe('A'.repeat(250_000));
+    expect(decode(familyOf(250_000)).fontFamily).toBe('A'.repeat(250_000));
+    expectLinearGrowth(250_000, familyOf, decode);
   });
 
   it('handles 10k distinct shorthand values (margin: Npx)', () => {
-    const t0 = Date.now();
     for (let i = 0; i < 10_000; i++) {
-      transformDecl('margin', `${i}px ${i + 1}px`);
+      expect(transformDecl('margin', `${i}px ${i + 1}px`)).toEqual({
+        marginBottom: i,
+        marginLeft: i + 1,
+        marginRight: i + 1,
+        marginTop: i,
+      });
     }
-    const ms = Date.now() - t0;
-    console.log(`[stress] 10k distinct shorthand expansions: ${ms}ms`);
-    expect(ms).toBeLessThan(5000);
   });
 
-  // ─── compileNative cache-layer stress ─────────────────────────────────
-  //
-  // The CSS-string compile cache (`compileCache`, default LIMIT=200) and
-  // the per-pair cache (`pairCache`, default LIMIT=1000) in
-  // compileNative.ts were inherited as round numbers. These tests
-  // exercise them at realistic + pathological scale so we can
-  // evidence-tune the ceilings.
-
-  it('toNativeStyles caches repeated CSS hits efficiently', () => {
-    // Build 150 distinct CSS strings;below the compileCache LIMIT (200)
-    // so every call hits the cache after the first.
+  it('toNativeStyles returns the cached object for every repeated CSS string', () => {
     const cssStrings = Array.from(
       { length: 150 },
       (_, i) => `padding: ${i}px; color: rgb(${i}, 0, 0);`
     );
-    // Prime the cache.
-    for (const css of cssStrings) toNativeStyles(css, MOCK_SHEET);
-    const start = heapUsedMB();
-    const t0 = Date.now();
-    // 10 repeat passes;all cache hits.
+    const first = cssStrings.map(css => toNativeStyles(css, MOCK_SHEET));
     for (let pass = 0; pass < 10; pass++) {
-      for (const css of cssStrings) toNativeStyles(css, MOCK_SHEET);
+      cssStrings.forEach((css, i) => expect(toNativeStyles(css, MOCK_SHEET)).toBe(first[i]));
     }
-    const ms = Date.now() - t0;
-    const delta = heapUsedMB() - start;
-    console.log(`[stress] 10×150 cache-hit compiles: ${ms}ms, Δheap ${delta.toFixed(2)} MB`);
-    expect(ms).toBeLessThan(100); // should be sub-100ms given pure cache hits
   });
 
-  it('toNativeStyles evicts at the LIMIT threshold without unbounded growth', () => {
-    // Generate 2,000 distinct CSS strings;forces many evictions at LIMIT=200.
-    const start = heapUsedMB();
-    const t0 = Date.now();
-    for (let i = 0; i < 2_000; i++) {
-      toNativeStyles(`padding: ${i}px; margin: ${i}px;`, MOCK_SHEET);
+  it('toNativeStyles evicts the oldest entry past the cache ceiling and keeps recent ones', () => {
+    const cssOf = (i: number) => `padding: ${i}px; margin: ${i}px;`;
+    const oldest = toNativeStyles(cssOf(0), MOCK_SHEET);
+    for (let i = 1; i < 1_999; i++) {
+      toNativeStyles(cssOf(i), MOCK_SHEET);
     }
-    const ms = Date.now() - t0;
-    const delta = heapUsedMB() - start;
-    console.log(
-      `[stress] 2000 distinct CSS compiles (eviction-heavy): ${ms}ms, Δheap ${delta.toFixed(2)} MB`
-    );
-    // No hard ceiling;this is data capture. A leak would show up as
-    // heap > number-of-compiles × bytes-per-entry.
-    expect(ms).toBeLessThan(10_000);
+    const recent = toNativeStyles(cssOf(1_999), MOCK_SHEET);
+
+    expect(toNativeStyles(cssOf(1_999), MOCK_SHEET)).toBe(recent);
+
+    const recompiled = toNativeStyles(cssOf(0), MOCK_SHEET);
+    expect(recompiled).not.toBe(oldest);
+    expect(recompiled).toEqual(oldest);
   });
 });

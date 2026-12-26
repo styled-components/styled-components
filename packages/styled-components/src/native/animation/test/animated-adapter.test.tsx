@@ -26,6 +26,7 @@ import {
   animatedAdapter,
 } from '../';
 import { setAnimationAdapter } from '../types';
+import { expectLinearGrowth } from '../../../test/growth';
 
 describe('Animated adapter;transitions', () => {
   let timingSpy: jest.SpyInstance;
@@ -2247,10 +2248,10 @@ describe('Animated adapter: lifecycle events (CSS Animations §5.1 / Transitions
       expect(__parseAnimColorForTests('rgb(100 50)')).toBeNull();
       expect(__parseAnimColorForTests('#zzzzzz')).toBeNull();
       expect(__parseAnimColorForTests('#ggg')).toBeNull();
-      const attack = 'rgb(' + '1'.repeat(2000) + 'x)';
-      const t0 = Date.now();
-      expect(__parseAnimColorForTests(attack)).toBeNull();
-      expect(Date.now() - t0).toBeLessThan(50);
+      const attack = (digits: number) => 'rgb(' + '1'.repeat(digits) + 'x)';
+
+      expect(__parseAnimColorForTests(attack(2000))).toBeNull();
+      expectLinearGrowth(2000, attack, __parseAnimColorForTests);
     });
 
     it('interpolates non-linear color transitions smoothly instead of snapping on sample 1', () => {

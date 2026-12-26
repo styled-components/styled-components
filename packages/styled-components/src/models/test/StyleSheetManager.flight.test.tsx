@@ -333,7 +333,7 @@ describe('StyleSheetManager scope by position', () => {
     );
 
     expect(result.errors).toEqual(['iterator broke']);
-  }, 2000);
+  });
 
   it('scopes two async subtrees under different managers that resume in the same tick', async () => {
     const gate = tick();
@@ -734,11 +734,17 @@ describe('StyleSheetManager scope across a client component', () => {
     const data: Record<string, unknown> = JSON.parse('{"__proto__":{"polluted":true}}');
     data.probe = <Probe id="proto-key" />;
 
+    // React itself warns that its client parser will drop the key.
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     const result = await renderFlight(
       <StyleSheetManager plugins={[outer]}>
         <Frame data={data} />
       </StyleSheetManager>
     );
+
+    expect(errorSpy.mock.calls.map(([message]) => message)).toEqual([
+      'Expected not to serialize an object with own property `__proto__`. When parsed this property will be omitted.%s',
+    ]);
 
     expectScopes(result, { 'proto-key': { tag: 'outer' } });
     const [props] = result.clientProps.filter(sent => 'data' in sent);

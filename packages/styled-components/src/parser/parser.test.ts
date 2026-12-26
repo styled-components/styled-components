@@ -1,4 +1,5 @@
 import { SPLITTER } from '../constants';
+import { expectLinearGrowth } from '../test/growth';
 import { InterpolationKind, NodeKind } from './ast';
 import { resetWarnOnce } from '../utils/warnOnce';
 import {
@@ -310,10 +311,10 @@ describe('parser', () => {
       ['rule', 'a{'],
       ['at-rule', '@media x{'],
     ])('skips a %s chain nested 80k deep without overflowing the stack', (_label, opener) => {
-      const css = 'b: c; ' + opener.repeat(80_000) + 'color:red;' + '}'.repeat(80_000) + ' d: e;';
-      const start = performance.now();
-      const ast = parse(css);
-      expect(performance.now() - start).toBeLessThan(200);
+      const cssOf = (depth: number) =>
+        'b: c; ' + opener.repeat(depth) + 'color:red;' + '}'.repeat(depth) + ' d: e;';
+      const ast = parse(cssOf(80_000));
+      expectLinearGrowth(80_000, cssOf, parse);
 
       expect(ast[0]).toEqual({ kind: NodeKind.Decl, prop: 'b', value: 'c' });
       expect(ast[2]).toEqual({ kind: NodeKind.Decl, prop: 'd', value: 'e' });
@@ -876,23 +877,25 @@ describe('parser', () => {
       expect(parse(css)).toEqual([{ kind: NodeKind.Decl, prop: 'color', value: 'blue' }]);
     });
 
-    it.each([
-      ['stray closers', 'a:b; } c:d;\n'.repeat(80_000), 80_000],
-      ['unclosed openers', '{'.repeat(80_000), 1],
-      ['unclosed at-rule openers', '@media x{'.repeat(80_000), 1],
-      ['unclosed parens', 'a:b;'.repeat(80_000) + 'c:' + '('.repeat(80_000), 80_000],
-      ['unclosed urls', 'a:b;'.repeat(80_000) + 'c:' + 'url(a '.repeat(80_000), 80_000],
-      ['escaped names', 'a:b;'.repeat(80_000) + 'c:' + '\\a b('.repeat(80_000), 80_000],
-      ['unclosed brackets', 'a:b;'.repeat(80_000) + 'c:' + '['.repeat(80_000), 80_000],
-      ['braces in parens', 'a:b;'.repeat(80_000) + 'c:' + '({'.repeat(80_000), 80_000],
-      ['closed brackets', 'a:[b];'.repeat(80_000), 80_000],
-      ['one bracket after many statements', 'a:b;'.repeat(80_000) + 'c:[d];', 80_001],
-      ['closed braces in parens', 'a:f({});'.repeat(80_000), 80_000],
-      ['strings ended by a newline', 'a:b;'.repeat(80_000) + 'c:"\n'.repeat(80_000), 80_000],
-    ])('repairs %s in linear time', (_label, css, nodes) => {
-      const start = performance.now();
-      expect(parse(css)).toHaveLength(nodes);
-      expect(performance.now() - start).toBeLessThan(200);
+    const onePerUnit = (units: number) => units;
+    const oneNode = () => 1;
+
+    it.each<[string, (units: number) => string, (units: number) => number]>([
+      ['stray closers', n => 'a:b; } c:d;\n'.repeat(n), onePerUnit],
+      ['unclosed openers', n => '{'.repeat(n), oneNode],
+      ['unclosed at-rule openers', n => '@media x{'.repeat(n), oneNode],
+      ['unclosed parens', n => 'a:b;'.repeat(n) + 'c:' + '('.repeat(n), onePerUnit],
+      ['unclosed urls', n => 'a:b;'.repeat(n) + 'c:' + 'url(a '.repeat(n), onePerUnit],
+      ['escaped names', n => 'a:b;'.repeat(n) + 'c:' + '\\a b('.repeat(n), onePerUnit],
+      ['unclosed brackets', n => 'a:b;'.repeat(n) + 'c:' + '['.repeat(n), onePerUnit],
+      ['braces in parens', n => 'a:b;'.repeat(n) + 'c:' + '({'.repeat(n), onePerUnit],
+      ['closed brackets', n => 'a:[b];'.repeat(n), onePerUnit],
+      ['one bracket after many statements', n => 'a:b;'.repeat(n) + 'c:[d];', n => n + 1],
+      ['closed braces in parens', n => 'a:f({});'.repeat(n), onePerUnit],
+      ['strings ended by a newline', n => 'a:b;'.repeat(n) + 'c:"\n'.repeat(n), onePerUnit],
+    ])('repairs %s in linear time', (_label, cssOf, nodesOf) => {
+      expect(parse(cssOf(80_000))).toHaveLength(nodesOf(80_000));
+      expectLinearGrowth(80_000, cssOf, parse);
     });
   });
 
@@ -1151,10 +1154,12 @@ describe('parser', () => {
       expect(isCustomProperty('--a\\')).toBe(false);
       expect(isCustomProperty('--a\\\nb')).toBe(false);
       // Linear-time guard against catastrophic regex backtracking on repeated hex escapes.
-      const t0 = performance.now();
-      expect(isCustomProperty('--' + '\\a'.repeat(500) + '!')).toBe(false);
-      expect(isCustomProperty('--' + '\\aa'.repeat(500) + '!')).toBe(false);
-      expect(performance.now() - t0).toBeLessThan(50);
+      const oneDigitEscapes = (escapes: number) => '--' + '\\a'.repeat(escapes) + '!';
+      const twoDigitEscapes = (escapes: number) => '--' + '\\aa'.repeat(escapes) + '!';
+      expect(isCustomProperty(oneDigitEscapes(500))).toBe(false);
+      expect(isCustomProperty(twoDigitEscapes(500))).toBe(false);
+      expectLinearGrowth(40_000, oneDigitEscapes, isCustomProperty);
+      expectLinearGrowth(40_000, twoDigitEscapes, isCustomProperty);
 
       expect(parse('--a, .b:hover { color: red; }')).toEqual([
         {
