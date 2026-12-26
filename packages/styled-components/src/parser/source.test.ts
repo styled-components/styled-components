@@ -1,4 +1,5 @@
 import css, { cssWithInterpolations } from '../constructors/css';
+import { expectLinearGrowth } from '../test/growth';
 import { InterpolationKind, NodeKind, TemplateValue } from './ast';
 import { ensureAst } from './parser';
 import { getSource, parseSource } from './source';
@@ -32,14 +33,14 @@ describe('parseSource', () => {
       ['commented declarations', ';\n  top: 0; /* note */\n'],
       ['a value slot in each statement', ';\n  top: 0px '],
     ])('reads a template of many slots between %s in linear time', (_title, gap) => {
-      const slots = 20_000;
-      const strings = ['', ...Array.from({ length: slots }, () => gap)];
-      const start = performance.now();
-      parseSource(
-        strings,
-        Array.from({ length: slots }, () => () => '')
+      const template = (slots: number) => ({
+        interpolations: Array.from({ length: slots }, () => () => ''),
+        strings: ['', ...Array.from({ length: slots }, () => gap)],
+      });
+
+      expectLinearGrowth(20_000, template, ({ interpolations, strings }) =>
+        parseSource(strings, interpolations)
       );
-      expect(performance.now() - start).toBeLessThan(1_000);
     });
 
     it('finishes reading a template with an unquoted NUL character', () => {

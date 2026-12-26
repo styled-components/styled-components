@@ -15,8 +15,18 @@
  */
 
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative, resolve } from 'node:path';
 import test from 'node:test';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -76,6 +86,58 @@ function sourceFiles(dir: string, found: string[] = []): string[] {
   }
   return found;
 }
+
+function pluginReports(fixtures: Record<string, string>): string[] {
+  const dir = mkdtempSync(join(tmpdir(), 'lint-gate-'));
+  try {
+    cpSync(join(ROOT, 'biome.jsonc'), join(dir, 'biome.jsonc'));
+    cpSync(join(ROOT, '.biome'), join(dir, '.biome'), { recursive: true });
+    for (const [path, source] of Object.entries(fixtures)) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), source);
+    }
+
+    const { stdout } = spawnSync(
+      join(ROOT, 'node_modules/.bin/biome'),
+      ['lint', '--vcs-enabled=false', '--reporter=json', '.'],
+      { cwd: dir, encoding: 'utf8' }
+    );
+    const { diagnostics } = JSON.parse(stdout) as {
+      diagnostics: { category: string; location: { path: string; start: { line: number } } }[];
+    };
+
+    return diagnostics
+      .filter(d => d.category === 'plugin')
+      .map(d => `${d.location.path}:${d.location.start.line}`)
+      .sort();
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
+}
+
+test('a test file under src may not read the clock, and a bench may', () => {
+  const reads = [
+    'export const a = Date.now();',
+    'export const b = performance.now();',
+    'export const c = process.hrtime();',
+    'export const d = process.hrtime.bigint();',
+    "export const e = jest.spyOn(performance, 'now');",
+    '',
+  ].join('\n');
+  const src = 'packages/styled-components/src';
+
+  assert.deepEqual(
+    pluginReports({
+      [`${src}/bench/clock.test.ts`]: reads,
+      [`${src}/models/clock.ts`]: reads,
+      [`${src}/parser/clock.test.tsx`]: reads,
+      [`${src}/utils/test/clock.test.ts`]: reads,
+    }),
+    ['parser/clock.test.tsx', 'utils/test/clock.test.ts'].flatMap(file =>
+      [1, 2, 3, 4].map(line => `${src}/${file}:${line}`)
+    )
+  );
+});
 
 test('the useInsertionEffect allowlist names exactly the files that write to the stylesheet', () => {
   const users = sourceFiles(SRC)

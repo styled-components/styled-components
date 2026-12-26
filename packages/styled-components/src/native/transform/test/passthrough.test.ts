@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import { expectLinearGrowth } from '../../../test/growth';
 import { maybeExpandBackgroundImageSystemColors } from '../backgroundGradientNative';
 import { maybeExpandBoxShadowSystemColors } from '../boxShadowSystemColors';
 import { resetWarningsForTest } from '../dev';
@@ -603,16 +604,24 @@ describe('passthrough mapping', () => {
       }
     });
 
-    it('runs in linear time on adversarial unclosed-paren inputs', () => {
-      const adversarialSpaces = '1px '.repeat(25_000) + ')';
-      const adversarialCommas = 'linear-gradient(' + 'red,'.repeat(25_000) + ')';
-      const adversarialFilter = 'drop-shadow(' + '1px '.repeat(25_000) + ')';
-      const start = performance.now();
-      maybeExpandBoxShadowSystemColors(adversarialSpaces);
-      maybeExpandBackgroundImageSystemColors(adversarialCommas);
-      maybeExpandFilterDropShadowSystemColors(adversarialFilter);
-      const elapsed = performance.now() - start;
-      expect(elapsed).toBeLessThan(200);
+    it.each<[string, (value: string) => unknown, (size: number) => string]>([
+      [
+        'maybeExpandBoxShadowSystemColors',
+        maybeExpandBoxShadowSystemColors,
+        n => '1px '.repeat(n) + ')',
+      ],
+      [
+        'maybeExpandBackgroundImageSystemColors',
+        maybeExpandBackgroundImageSystemColors,
+        n => 'linear-gradient(' + 'red,'.repeat(n) + ')',
+      ],
+      [
+        'maybeExpandFilterDropShadowSystemColors',
+        maybeExpandFilterDropShadowSystemColors,
+        n => 'drop-shadow(' + '1px '.repeat(n) + ')',
+      ],
+    ])('runs %s in linear time on adversarial unclosed-paren inputs', (_name, expand, inputOf) => {
+      expectLinearGrowth(25_000, inputOf, expand);
     });
   });
 });

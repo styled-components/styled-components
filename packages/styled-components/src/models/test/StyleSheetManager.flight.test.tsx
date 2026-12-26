@@ -333,7 +333,7 @@ describe('StyleSheetManager scope by position', () => {
     );
 
     expect(result.errors).toEqual(['iterator broke']);
-  }, 2000);
+  });
 
   it('scopes two async subtrees under different managers that resume in the same tick', async () => {
     const gate = tick();

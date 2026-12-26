@@ -36,4 +36,4 @@ Guarded by `"keeps rules inside the scope past a bad url with %s"` and `"emits n
 The in-house parser and native transform regexes run on user-influenced input and must stay linear-time:
 - Never write a regex that can backtrack catastrophically: no `\s` inside a quantified class flanked by outer `\s*`, no lazy `[^X]+?` with a trailing `\s*`, no adjacent greedy-then-lazy `[^{}]` runs across a delimiter.
 - Prefer `indexOf` plus anchored single-pass scanning over nested quantifiers.
-- Give any hot-path regex a wall-clock-budget regression test.
+- Give every hot-path regex an `expectLinearGrowth` regression test ([AGENTS.md](../AGENTS.md) "Mandates").

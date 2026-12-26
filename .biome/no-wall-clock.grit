@@ -1,0 +1,9 @@
+`$fn($args)` where {
+  $fn <: or {
+    `Date.now`,
+    `performance.now`,
+    `process.hrtime`,
+    `process.hrtime.bigint`
+  },
+  register_diagnostic(span=$fn, message="A test that reads the clock fails on a busy machine. Use expectLinearGrowth from src/test/growth.ts, or assert the behavior directly.")
+}

@@ -682,7 +682,9 @@ describe('createTheme;native theme values read as authored CSS', () => {
   describe('a themed value an extractor reads', () => {
     // Handlers are fresh per instance; their presence is what matters.
     const rendered = (Component: React.ComponentType) => {
-      const json = TestRenderer.create(<Component />).toJSON();
+      const tree = TestRenderer.create(<Component />);
+      const json = tree.toJSON();
+      tree.unmount();
       const props: Record<string, unknown> = {};
       if (json !== null && !Array.isArray(json)) {
         for (const [key, value] of Object.entries(json.props)) {

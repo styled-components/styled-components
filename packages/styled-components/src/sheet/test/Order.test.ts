@@ -1,3 +1,4 @@
+import { expectLinearGrowth } from '../../test/growth';
 import { resetWarnOnce } from '../../utils/warnOnce';
 import {
   baseGroupOf,
@@ -209,16 +210,14 @@ describe('default placement', () => {
     expect(order.posList).toEqual([20, 30, 10, 15]);
   });
 
-  it('places 3,000 reverse-ordered and interleaved groups accurately and quickly', () => {
+  it('places 3,000 reverse-ordered and interleaved groups accurately', () => {
     const count = 3000;
     const order = createOrder();
-    const started = performance.now();
     for (let g = count; g >= 1; g--) {
       const tier = g % 2 === 0 ? TIER.clientGlobal : TIER.client;
       const kind = g % 2 === 0 ? GROUP_KIND.global : GROUP_KIND.component;
       placeGroup(order, g, makeKey(tier, g), kind);
     }
-    const elapsed = performance.now() - started;
 
     expect(order.posList).toHaveLength(count);
     expect(order.posList[0]).toBe(2);
@@ -228,7 +227,19 @@ describe('default placement', () => {
     for (let i = 0; i < count; i++) {
       expect(positionOf(order, order.posList[i])).toBe(i);
     }
-    expect(elapsed).toBeLessThan(500);
+  });
+
+  it('places groups arriving in order in linear time', () => {
+    expectLinearGrowth(
+      100_000,
+      groups => groups,
+      groups => {
+        const order = createOrder();
+        for (let g = 1; g <= groups; g++) {
+          placeGroup(order, g, client(g), GROUP_KIND.component);
+        }
+      }
+    );
   });
 
   it('keeps the first key a group arrives with, and its place', () => {
@@ -1092,7 +1103,6 @@ describe('enumeration gate', () => {
   };
 
   it('holds I4 after every operation of every E1 and E2 sequence and a fixed sample of E4 and E5', () => {
-    const started = Date.now();
     const counts: Record<string, number> = {};
     const failures: string[] = [];
     const gate = (label: string, sequences: Iterable<Op[]>, groups: number, prePlace: boolean) => {
@@ -1114,11 +1124,9 @@ describe('enumeration gate', () => {
 
     expect(failures).toEqual([]);
     expect(counts).toEqual({ E1: 20736, E2: 46656, E4: 50000, E5: 50000 });
-    expect(Date.now() - started).toBeLessThan(5000);
   });
 
   it('holds I4, bijection, and pinned sync across 500 randomized upfront and late registerBase trials', () => {
-    const started = Date.now();
     const random = seeded(0x5c07de2);
     const trials = 500;
     const failures: string[] = [];
@@ -1219,7 +1227,6 @@ describe('enumeration gate', () => {
     }
 
     expect(failures).toEqual([]);
-    expect(Date.now() - started).toBeLessThan(500);
   });
 });
 

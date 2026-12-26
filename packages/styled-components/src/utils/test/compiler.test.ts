@@ -2,6 +2,7 @@ import { emitWebCss } from '../../parser/web-compile';
 import { parseSource } from '../../parser/source';
 import prefixPlugin from '../../plugins/prefix';
 import rtl from '../../plugins/rtl';
+import { expectLinearGrowth } from '../../test/growth';
 import createCompiler, { ICreateCompiler, mainCompiler, normalize } from '../compiler';
 
 function runCssCompile(css: string, options: ICreateCompiler = {}): string[] {
@@ -425,11 +426,10 @@ background-color: green;`)
       });
 
       it('scans a long whitespace run before // in linear time', () => {
-        const css = 'a: b;' + ' '.repeat(200_000) + '// c\ncolor: red;';
-        const start = performance.now();
+        const css = (spaces: number) => 'a: b;' + ' '.repeat(spaces) + '// c\ncolor: red;';
 
-        expect(normalize(css)).toBe('a: b;' + ' '.repeat(200_000) + '\ncolor: red;');
-        expect(performance.now() - start).toBeLessThan(500);
+        expect(normalize(css(200_000))).toBe('a: b;' + ' '.repeat(200_000) + '\ncolor: red;');
+        expectLinearGrowth(200_000, css, normalize);
       });
     });
   });
@@ -1485,22 +1485,21 @@ background-color: green;`)
   });
 
   it('strips many block comments in linear time', () => {
-    const start = performance.now();
-
     expect(normalize('a/**/b;'.repeat(80_000))).toBe('a b;'.repeat(80_000));
     expect(normalize('a/**/.b;'.repeat(80_000))).toBe('a.b;'.repeat(80_000));
-    expect(performance.now() - start).toBeLessThan(200);
+    expectLinearGrowth(80_000, units => 'a/**/b;'.repeat(units), normalize);
+    expectLinearGrowth(80_000, units => 'a/**/.b;'.repeat(units), normalize);
   });
 
   it.each([
-    ['comments inside a function call', 'f(1/**/);'.repeat(80_000), 'f(1);'.repeat(80_000)],
-    ['unquoted urls', 'url(x/*);'.repeat(80_000), 'url(x/*);'.repeat(80_000)],
-    ['urls left open', 'url(a '.repeat(80_000) + '/**/', 'url(a '.repeat(80_000) + '/**/'],
-  ])('scans many %s in linear time', (_label, css, expected) => {
-    const start = performance.now();
+    ['comments inside a function call', 'f(1/**/);', '', 'f(1);', ''],
+    ['unquoted urls', 'url(x/*);', '', 'url(x/*);', ''],
+    ['urls left open', 'url(a ', '/**/', 'url(a ', '/**/'],
+  ])('scans many %s in linear time', (_label, unit, tail, expectedUnit, expectedTail) => {
+    const css = (units: number) => unit.repeat(units) + tail;
 
-    expect(normalize(css)).toBe(expected);
-    expect(performance.now() - start).toBeLessThan(200);
+    expect(normalize(css(80_000))).toBe(expectedUnit.repeat(80_000) + expectedTail);
+    expectLinearGrowth(80_000, css, normalize);
   });
 
   describe('normalize unified-path edge cases', () => {

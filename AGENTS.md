@@ -38,6 +38,7 @@ This file is the repo's only agent instructions file; there is no CLAUDE.md. It 
 - Backward compatibility binds only public API surfaces; rewrite internals freely for emergent complexity.
 - Strict TDD: add failing tests encoding the contract before editing production code; prove red with an unfiltered run of the whole test file (`-t` skips cache-warming tests). No user-visible behavior change ships without failing-before tests.
 - Tests cover logic, edge cases, and failure modes, never visual appearance or brittle CSS/class presentation snapshots (except units computing those strings). Prefer full-output or inline-snapshot assertions with volatile regions normalized. Read existing tests first, extend before creating, derive expectations from contract, and treat snapshot drift as a suspected regression.
+- Tests never assert on elapsed time, because a busy machine fails them with correct code: test a linear-time claim with `expectLinearGrowth` (`packages/styled-components/src/test/growth.ts`), which compares CPU cost at two input sizes in one process, and assert any other behavior directly. Guarded by the Biome plugin `.biome/no-wall-clock.grit` (benchmarks in `src/bench/` are exempt).
 - Keep branch coverage above 80% (no gate enforces it; `PULL_REQUEST=1 pnpm --filter styled-components test:web` prints it) and local suites well under 30s.
 - Hot paths never pay for edge cases (guard rare shapes cheaply), optimize for low memory pressure and monomorphism, and prove wins with realistic microbenchmarks (revert regressions). See [docs/performance.md](docs/performance.md).
 - Mirror render-path, interpolation, and `attrs` changes across web (`models/StyledComponent.ts`, `models/WebStyle.ts`) and native (`models/StyledNativeComponent.ts`, `models/NativeStyle.ts`), or state why one is exempt.
@@ -56,7 +57,7 @@ This file is the repo's only agent instructions file; there is no CLAUDE.md. It 
 
 - Authored template CSS and style-object keys are developer-trusted; interpolated `${...}` and style-object values are untrusted runtime data that can add declarations or rules but cannot alter template-authored blocks or leave template-opened delimiters unclosed. Preserve all four structural guards (`parser/scan.ts` + `parser/web-compile.ts` + `fillAst`, `wholeRule`/`formatDecl` re-validation, `utils/escapeStyleSink.ts`, React `createElement` escaping); text rewritten after them must never insert `(`, quotes, or brackets. See [docs/security.md](docs/security.md).
 - `scanQPB` must tokenize strings, blocks, and `url(...)` identically to a browser (guarded in `packages/styled-components/src/utils/test/compiler.test.ts`). See [docs/security.md](docs/security.md).
-- Parser and native-transform regexes must stay linear-time (no catastrophic backtracking; prefer `indexOf` + single-pass scanning, with a wall-clock-budget regression test on hot-path regexes). See [docs/security.md](docs/security.md).
+- Parser and native-transform regexes must stay linear-time (no catastrophic backtracking; prefer `indexOf` + single-pass scanning). See [docs/security.md](docs/security.md), including the regression test each hot-path regex needs.
 
 ## Agent Rules
 
