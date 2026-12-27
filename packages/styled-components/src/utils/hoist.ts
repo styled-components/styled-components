@@ -2,7 +2,7 @@ import React from 'react';
 import type { AnyComponent } from '../types';
 
 const REACT_FORWARD_REF_TYPE = Symbol.for('react.forward_ref');
-const REACT_MEMO_TYPE = Symbol.for('react.memo');
+export const REACT_MEMO_TYPE = Symbol.for('react.memo');
 
 const KNOWN_STATICS_RE =
   /^(\$\$(async|bound|id|typeof)|arguments|arity|calle[er]|defaultProps|displayName|length|name|propTypes|prototype)$/;

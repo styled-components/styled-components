@@ -5,11 +5,7 @@ import { fifoSet } from './fifoMap';
 /** Most `className` strings whose scan is remembered; the oldest goes first. */
 const SCAN_LIMIT = 500;
 
-type Scan = {
-  hits: readonly string[];
-  /** The register version the scan ran against: a new id since then can turn a miss into a hit. */
-  version: number;
-};
+type Scan = [hits: readonly string[], version: number];
 
 const scans = new Map<string, Scan>();
 
@@ -22,7 +18,7 @@ export function registeredIdsIn(className: string): readonly string[] {
   const version = getRegisterVersion();
   const known = scans.get(className);
   if (known !== undefined) {
-    if (known.version === version) return known.hits;
+    if (known[1] === version) return known[0];
 
     scans.delete(className);
   }
@@ -45,7 +41,7 @@ export function registeredIdsIn(className: string): readonly string[] {
   }
 
   const found = hits === null ? EMPTY_ARRAY : hits;
-  fifoSet(scans, className, { hits: found, version }, SCAN_LIMIT);
+  fifoSet(scans, className, [found, version], SCAN_LIMIT);
 
   return found;
 }

@@ -1012,6 +1012,8 @@ describe('bundle size', () => {
     console.log(`  styled-components.min.js: ${sizeKB.toFixed(2)}kB gzip`);
 
     expect(minified).toContain(version);
+    // Dev-only warning dedupe must not leave a top-level globalThis side effect in prod bundles.
+    expect(minified).not.toContain('warnOnce');
 
     // Carries every export, so this is the widest surface: the in-house parser,
     // arity-2 attrs tracing with its runtime fallback, and the server entry
@@ -1040,6 +1042,8 @@ describe('bundle size', () => {
     // since minified identifiers disappear whether retained or dropped).
     expect(bundle).not.toContain('WithTheme');
     expect(bundle).not.toContain('isStyledComponent');
+    // Dev-only warning dedupe must not leave a top-level globalThis side effect in prod bundles.
+    expect(bundle).not.toContain('warnOnce');
     // Sheet serialization (`outputSheet`) is gated to `__SERVER__ || __DEV__` and dropped from prod browser bundles.
     expect(bundle).not.toContain('{content:"');
     // Plugins live on the `styled-components/plugins` subpath;no plugin

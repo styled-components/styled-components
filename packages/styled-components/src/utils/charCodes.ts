@@ -116,14 +116,11 @@ export function skipCssEscape(s: string, i: number, end: number): number {
 }
 
 /** Whether the `(` at `paren` follows the three letters `url`, in any case. */
-export function followsUrl(s: string, paren: number): boolean {
+export const followsUrl = (s: string, paren: number): boolean =>
   // `| 32` lowercases an ASCII letter; no other code lands on these three.
-  return (
-    (s.charCodeAt(paren - 1) | 32) === 108 &&
-    (s.charCodeAt(paren - 2) | 32) === 114 &&
-    (s.charCodeAt(paren - 3) | 32) === 117
-  );
-}
+  (s.charCodeAt(paren - 1) | 32) === 108 &&
+  (s.charCodeAt(paren - 2) | 32) === 114 &&
+  (s.charCodeAt(paren - 3) | 32) === 117;
 
 /**
  * Index of the `)` ending the unquoted url token whose `(` is at `i`, `end` when

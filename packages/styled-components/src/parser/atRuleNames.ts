@@ -3,8 +3,6 @@
  * (native at-rule classification). Kept in its own module so neither
  * emitter pulls in the other.
  */
-export function isKeyframesName(name: string): boolean {
-  if (name === 'keyframes') return true;
+export const isKeyframesName = (name: string): boolean =>
   // vendor prefixes: -webkit-keyframes, -moz-keyframes, -o-keyframes
-  return /^(?:-[a-z]+-)?keyframes$/i.test(name);
-}
+  name === 'keyframes' || /^(?:-[a-z]+-)?keyframes$/i.test(name);

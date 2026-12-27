@@ -438,11 +438,13 @@ function runChild(
   ctx: ScanContext,
   emMode: EmitMode,
   emSelector = '',
-  emWalk = WalkState.Off
+  emWalk = WalkState.Off,
+  stackEntry: string[] | null = null
 ): EmitFrame {
   const prev = f;
   let prevCompanions = '';
   const child = (f = makeFrame(emSelector, emMode, emWalk));
+  if (emWalk) scanStack.push(stackEntry);
   if (emMode === EmitMode.Normal) {
     if (__NATIVE_WEB__) {
       prevCompanions = curCompanions;
@@ -458,6 +460,7 @@ function runChild(
       curCompanions = prevCompanions;
     }
   }
+  if (emWalk) scanStack.pop();
   f = prev;
   return child;
 }
@@ -598,10 +601,7 @@ function emitRuleBody(selectors: string[], ctx: ScanContext): void {
     return;
   }
 
-  const childWalk = f.emWalk ? WalkState.On : WalkState.Off;
-  if (childWalk) scanStack.push(selectors);
-  const child = runChild(ctx, mode, resolved, childWalk);
-  if (childWalk) scanStack.pop();
+  const child = runChild(ctx, mode, resolved, f.emWalk ? WalkState.On : WalkState.Off, selectors);
   const childResults = flushFrame(child);
   if (childResults.length) {
     if (!f.emOther) f.emOther = childResults;
@@ -648,11 +648,12 @@ function emitAtRuleBody(name: string, prelude: string, hasBody: boolean, ctx: Sc
   }
 
   if (lowerName === 'scope' || f.emMode === EmitMode.Scope) {
-    const scopeWalk =
-      f.emWalk && (lowerName !== 'scope' || prelude === '(&)') ? WalkState.On : WalkState.Off;
-    if (scopeWalk) scanStack.push(null);
-    const child = runChild(ctx, EmitMode.Scope, '', scopeWalk);
-    if (scopeWalk) scanStack.pop();
+    const child = runChild(
+      ctx,
+      EmitMode.Scope,
+      '',
+      f.emWalk && (lowerName !== 'scope' || prelude === '(&)') ? WalkState.On : WalkState.Off
+    );
     const body = child.emBody + (child.emOther ? child.emOther.join('') : '');
     if (body) {
       const rule = wholeRule(header, '{' + body + '}', child.emBody);
@@ -663,16 +664,18 @@ function emitAtRuleBody(name: string, prelude: string, hasBody: boolean, ctx: Sc
   }
 
   const bodySelector = f.emSelector;
-  const bodyWalk = f.emWalk ? WalkState.On : WalkState.Off;
   composedSize += bodySelector.length;
   if (exceededSize(bodySelector)) {
     skipNested(ctx);
     return;
   }
 
-  if (bodyWalk) scanStack.push(null);
-  const child = runChild(ctx, EmitMode.Normal, bodySelector, bodyWalk);
-  if (bodyWalk) scanStack.pop();
+  const child = runChild(
+    ctx,
+    EmitMode.Normal,
+    bodySelector,
+    f.emWalk ? WalkState.On : WalkState.Off
+  );
 
   const childStrings = flushFrame(child);
   if (childStrings.length || (lowerName === 'layer' && prelude)) {

@@ -29,7 +29,6 @@ export default function hyphenateStyleName(string: string): string {
     }
   }
 
-  if (last === 0) return string.startsWith('ms-') ? '-' + string : string;
-  output += string.slice(last);
-  return output.startsWith('ms-') ? '-' + output : output;
+  const result = last ? output + string.slice(last) : string;
+  return result.startsWith('ms-') ? '-' + result : result;
 }

@@ -1,12 +1,5 @@
 import React, { createElement, Ref } from 'react';
 import isPropValid from '../utils/isPropValid';
-
-/** React.memo's `$$typeof` symbol; constructed in-place to skip the
- *  `React.memo()` call's allocation + the per-static property transition
- *  that mutating its result would force. Pre-shaping the wrapper as a
- *  single object literal keeps every styled component on a single hidden
- *  class. */
-const REACT_MEMO_TYPE = Symbol.for('react.memo');
 import { ScStyle } from 'styled-components/server-styles';
 import { SC_VERSION } from '../constants';
 import { IS_RSC } from '../utils/isRsc';
@@ -40,7 +33,7 @@ import { EMPTY_ARRAY, EMPTY_OBJECT } from '../utils/empties';
 import escape from '../utils/escape';
 import generateComponentId from '../utils/generateComponentId';
 import getComponentName from '../utils/getComponentName';
-import hoist from '../utils/hoist';
+import hoist, { REACT_MEMO_TYPE } from '../utils/hoist';
 import hyphenateStyleName from '../utils/hyphenateStyleName';
 import isFunction from '../utils/isFunction';
 import isStyledComponent from '../utils/isStyledComponent';
@@ -98,18 +91,15 @@ function styledToString(this: { styledComponentId: string }): string {
 /**
  * SC-specific statics are copied explicitly into the wrapper, so the
  * hoist pass must skip them or it would stomp the wrapper's own values.
+ * (`$$typeof`, `compare`, `displayName`, `toString`, and `type` are already
+ * skipped by `hoist` itself.)
  */
 const HOIST_EXCLUDE = {
-  $$typeof: true,
   attrs: true,
-  compare: true,
-  displayName: true,
   foldedComponentIds: true,
   shouldForwardProp: true,
   styledComponentId: true,
   target: true,
-  toString: true,
-  type: true,
   webStyle: true,
 } as const;
 
