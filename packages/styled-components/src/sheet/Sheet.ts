@@ -1,5 +1,6 @@
 import { IS_BROWSER } from '../constants';
 import { InsertionTarget } from '../types';
+import { AT } from '../utils/charCodes';
 import { EMPTY_OBJECT } from '../utils/empties';
 import { makeBrowserGroupedTag, makeServerGroupedTag } from './GroupedTag';
 import { groupForId, lookupGroup, registerBase } from './GroupIDAllocator';
@@ -91,7 +92,10 @@ export default class StyleSheet implements Sheet {
       ...options,
     };
 
-    this.names = new Map(names);
+    this.names = new Map();
+    if (names) {
+      for (const [k, v] of names) this.names.set(k, new Set(v));
+    }
     this.server = !!options.isServer;
     this._order = withTagFollowing(this, createOrder());
     if (__SERVER__ && this.server) attachStreamFlush(this);
@@ -159,7 +163,7 @@ export default class StyleSheet implements Sheet {
 
     if (__DEV__) {
       for (let i = 0; i < rules.length; i++) {
-        if (rules[i].charCodeAt(0) === 64) noteLayers(_order, group, rules[i]);
+        if (rules[i].charCodeAt(0) === AT) noteLayers(_order, group, rules[i]);
       }
     }
 

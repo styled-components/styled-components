@@ -1,6 +1,14 @@
 import { Dict } from '../../../types';
 import { warnOnce } from '../dev';
-import { CSS_LINE_STYLES, RN_OUTLINE_STYLES, WEB_ONLY_OUTLINE_STYLES } from '../handlers/border';
+import {
+  CSS_LINE_STYLES,
+  RN_OUTLINE_STYLES,
+  WEB_ONLY_OUTLINE_STYLES,
+  consumeWidthStyleColor,
+  matchBorderStyle,
+  warnNoPerEdgeStyle,
+  warnOutlineHidden,
+} from '../handlers/border';
 import { register } from '../shorthands';
 import {
   colorTokenToRnStyleValue,
@@ -36,19 +44,6 @@ const EDGE_MAP: Record<'inline-start' | 'inline-end' | 'block-start' | 'block-en
   'block-start': { width: 'borderTopWidth', color: 'borderTopColor' },
   'block-end': { width: 'borderBottomWidth', color: 'borderBottomColor' },
 };
-
-function warnNoPerEdgeStyle(edge: string, value: string): void {
-  if (!__DEV__) return;
-  warnOnce(
-    'native-border-per-edge-style',
-    'Per-edge `border-' +
-      edge +
-      '-style: ' +
-      value +
-      '` is ignored on React Native because iOS and Android only support one `border-style` for the whole element. Use `border-style` for a uniform style.',
-    edge + ':' + value
-  );
-}
 
 /* ─────────── 12 single-edge longhands ─────────── */
 
@@ -154,39 +149,10 @@ function parseEdgeAttrs(
   tokens: Token[]
 ): { width: Token | null; style: string | null; color: Token | null } | null {
   const stream = new TokenStream(withoutSlashes(tokens));
-  let width: Token | null = null;
-  let style: string | null = null;
-  let color: Token | null = null;
-
-  while (!stream.eof()) {
-    const t = stream.peek();
-    if (!t) break;
-    if (t.kind === TokenKind.Ident && CSS_LINE_STYLES.has(t.name)) {
-      if (style !== null) return null;
-      style = t.name;
-      stream.consume();
-      continue;
-    }
-    if (width === null) {
-      const w = consumeDimensionLike(stream);
-      if (w !== null) {
-        width = w;
-        continue;
-      }
-    }
-    if (color === null) {
-      const c = consumeColor(stream);
-      if (c !== null) {
-        color = c;
-        continue;
-      }
-    }
-    return null;
-  }
-
-  if (width === null && style === null && color === null) return null;
-
-  return { width, style, color };
+  const parsed = consumeWidthStyleColor(stream, matchBorderStyle);
+  if (parsed === null) return null;
+  if (parsed.width === null && parsed.style === null && parsed.color === null) return null;
+  return parsed;
 }
 
 function compositeEdge(
@@ -242,13 +208,7 @@ function outlineStyleHandler(tokens: Token[]): Dict<unknown> | null {
   // `outline-style: hidden` is invalid (the `hidden` keyword only
   // applies to `border-style`, not outline).
   if (name === 'hidden') {
-    if (__DEV__) {
-      warnOnce(
-        'native-outline-style-hidden-invalid',
-        '`outline-style: hidden` is not a valid outline value. Use `outline: none` to suppress the outline.',
-        name
-      );
-    }
+    if (__DEV__) warnOutlineHidden('outline-style');
     return {};
   }
 

@@ -1,14 +1,6 @@
 import { InsertionTarget } from '../types';
 import type { Order, Placement } from './Order';
 
-/** CSSStyleSheet-like Tag abstraction for CSS rules */
-export interface Tag {
-  deleteRule(index: number): void;
-  getRule(index: number): string;
-  insertRule(index: number, rule: string): boolean;
-  length: number;
-}
-
 /** Group-aware Tag that lays rules out in the order's position order */
 export interface GroupedTag {
   /** @internal */
@@ -25,7 +17,7 @@ export interface GroupedTag {
   groupSizes: Uint32Array;
   insertRules(group: number, rules: string[]): void;
   length: number;
-  tag: Tag | { readonly length: number };
+  tag: { readonly length: number };
 }
 
 export type SheetOptions = {

@@ -9,7 +9,7 @@ import {
   placeGroup,
   positionOf,
 } from './Order';
-import { GroupedTag, SheetOptions, Tag } from './types';
+import { GroupedTag, SheetOptions } from './types';
 
 /** @internal */
 export interface InternalGroupedTag extends GroupedTag {
@@ -98,10 +98,6 @@ export const makeServerGroupedTag = (order: Order): InternalGroupedTag => {
 
   return gt;
 };
-
-/** @internal */
-export const makeGroupedTag = (_tag: Tag, order: Order): InternalGroupedTag =>
-  makeServerGroupedTag(order);
 
 /** Flat browser GroupedTag backed directly by a CSSStyleSheet. @internal */
 export const makeBrowserGroupedTag = (

@@ -329,19 +329,19 @@ function resolveRuleSelectors(selectors: string[], parent: string): string | nul
 
   let out: string;
   if (selectors.length === 1 && parent.indexOf(',') === -1) {
-    out = resolveSingle(selectors[0], parent);
+    out = applySelfRef(resolveSingle(selectors[0], parent));
   } else {
     const parents = parent ? splitTopLevelCommas(parent) : [parent];
     const resolved: string[] = [];
     for (const c of selectors) {
       for (const p of parents) {
         if (composedSize > MAX_COMPOSED_SIZE) break;
-        resolved.push(resolveSingle(c, p));
+        resolved.push(applySelfRef(resolveSingle(c, p)));
       }
     }
     out = resolved.join(',');
   }
-  return exceededSize(parent) ? null : applySelfRef(out);
+  return exceededSize(parent) ? null : out;
 }
 
 function applySelfRef(compiledSelector: string): string {

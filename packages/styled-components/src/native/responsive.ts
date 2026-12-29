@@ -1,5 +1,6 @@
 import React, { useContext, useMemo } from 'react';
 import type { ColorSchemeName, EmitterSubscription, NativeEventSubscription } from 'react-native';
+import { splitTopLevelCommas } from '../parser/scan';
 import { fifoSet } from '../utils/fifoMap';
 import type { AnimatedApi, ReactNativeModule } from './animation/animatedTypes';
 import {
@@ -205,7 +206,7 @@ export function parseMediaQuery(raw: string): Query {
 }
 
 function compileQuery(raw: string, visited: Set<string>): Query {
-  const clauses = splitTopLevelComma(raw);
+  const clauses = splitTopLevelCommas(raw, true);
   const out: Query = [];
   for (let i = 0; i < clauses.length; i++) {
     const features = parseClause(clauses[i], visited);
@@ -233,8 +234,10 @@ function parseClause(clause: string, visited: Set<string>): Feature[] {
 
   if (split.op === 'and') {
     const first = split.terms[0].trim();
-    const afterNot = startsWithBoolKeyword(first, 'not') ? first.slice(3).trim().toLowerCase() : '';
+    const startsWithNot = startsWithBoolKeyword(first, 'not');
+    const afterNot = startsWithNot ? first.slice(3).trim().toLowerCase() : '';
     const isMediaTypeNot = afterNot === 'all' || afterNot === 'screen' || afterNot === 'print';
+    if (startsWithNot && !isMediaTypeNot && afterNot.startsWith('(')) return [];
     const terms: Feature[] = [];
     for (let i = 0; i < split.terms.length; i++) {
       const rawTerm = i === 0 && isMediaTypeNot ? first.slice(3).trim() : split.terms[i];
@@ -674,24 +677,6 @@ function parseLength(v: string): number {
   const unit = m[2]?.toLowerCase();
   if (unit === 'em' || unit === 'rem') return num * 16;
   return num;
-}
-
-function splitTopLevelComma(s: string): string[] {
-  const out: string[] = [];
-  const len = s.length;
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < len; i++) {
-    const c = s.charCodeAt(i);
-    if (c === 0x28) depth++;
-    else if (c === 0x29) depth > 0 && depth--;
-    else if (depth === 0 && c === 0x2c) {
-      out.push(s.substring(start, i).trim());
-      start = i + 1;
-    }
-  }
-  out.push(s.substring(start).trim());
-  return out;
 }
 
 function hasTopLevelBool(s: string): boolean {

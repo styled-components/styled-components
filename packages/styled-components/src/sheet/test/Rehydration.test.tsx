@@ -1352,8 +1352,7 @@ describe('late adoption while the document loads', () => {
   it('checks the target document readyState and DOMContentLoaded when a Document node is passed as target', () =>
     jest.isolateModulesAsync(async () => {
       const { default: Sheet } = await import('../Sheet');
-      const { makeGroupedTag } = await import('../GroupedTag');
-      const { makeTag } = await import('../Tag');
+      const { makeServerGroupedTag } = await import('../GroupedTag');
       setReadyState('complete');
       const iframe = document.createElement('iframe');
       document.body.appendChild(iframe);
@@ -1365,7 +1364,7 @@ describe('late adoption while the document loads', () => {
           isServer: false,
           target: iframeDoc as unknown as HTMLElement,
         });
-        sheet.tag = makeGroupedTag(makeTag({ isServer: true }), sheet._order);
+        sheet.tag = makeServerGroupedTag(sheet._order);
         iframeDoc.body.innerHTML = serverTag(
           '.doc-late {}',
           'data-styled.g7[id="docLate"]{content:"late,"}'

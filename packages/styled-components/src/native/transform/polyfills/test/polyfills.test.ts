@@ -1720,11 +1720,11 @@ describe('color-mix() spec compliance (CSS Color Module Level 5 §3)', () => {
       expect(mix('color-mix(in srgb, red 50%, blue -10%)')).toBeNull();
     });
 
-    // CSS Values / Color 5: percentages above 100% clamp.
-    it('clips a weight above 100% down to full stop at first color', () => {
-      expect(mix('color-mix(in srgb, red 150%, blue)')).toBe(
-        mix('color-mix(in srgb, red 100%, blue)')
-      );
+    // CSS Color 5 §3.2: "Percentages are required to be in the range 0% to 100%.
+    // Negative percentages are specifically disallowed."
+    it('rejects a weight above 100%', () => {
+      expect(mix('color-mix(in srgb, red 150%, blue)')).toBeNull();
+      expect(mix('color-mix(in srgb, red 50%, blue 101%)')).toBeNull();
     });
   });
 
@@ -6237,5 +6237,23 @@ describe('Linux (react-native-gtk and generic linux) platform parity', () => {
     expect(warnSpy).toHaveBeenCalledTimes(2);
     expect(warnSpy.mock.calls[0][0]).toMatch(/text-decoration-style: dotted/);
     expect(warnSpy.mock.calls[1][0]).toMatch(/text-decoration-style: dashed/);
+  });
+});
+
+describe('oklab non-finite channel termination', () => {
+  it('terminates cleanly on non-finite oklch and oklab chroma channels', () => {
+    const infOklch = staticColorFunctionToHex(tokenize('oklch(0.5 calc(infinity) 120)')[0]);
+    const overflowOklab = staticColorFunctionToHex(tokenize('oklab(0.5 calc(1e308 * 2) 0)')[0]);
+    expect(infOklch).toMatch(/^#[0-9a-f]{6}$/);
+    expect(overflowOklab).toMatch(/^#[0-9a-f]{6}$/);
+  });
+
+  it('converges to the saturated gamut boundary for huge finite chroma', () => {
+    const hugeOklab = staticColorFunctionToHex(tokenize('oklab(0.6 1e12 0)')[0]);
+    const hugeOklch = staticColorFunctionToHex(tokenize('oklch(0.6 1e12 0)')[0]);
+    const refOklab = staticColorFunctionToHex(tokenize('oklab(0.6 0.5 0)')[0]);
+    const refOklch = staticColorFunctionToHex(tokenize('oklch(0.6 0.5 0)')[0]);
+    expect(hugeOklab).toBe(refOklab);
+    expect(hugeOklch).toBe(refOklch);
   });
 });

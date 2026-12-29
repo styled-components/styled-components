@@ -8,7 +8,7 @@ import { SEED, phash } from './hash';
 import { createNamespaceTransform, namespaceForm } from './namespace';
 import { warnOnce } from './warnOnce';
 
-export { normalize } from './normalize';
+export { normalize } from '../parser/scan';
 
 /** One rewritten declaration pair. */
 export type DeclResult = { prop: string; value: string };

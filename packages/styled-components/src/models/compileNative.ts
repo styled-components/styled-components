@@ -29,6 +29,7 @@ import {
 } from '../native/transform/passthrough';
 import {
   buildResolver,
+  CUSTOM_PROP_INITIAL,
   ResolveEnv,
   Resolver,
   substituteVars,
@@ -74,9 +75,11 @@ import {
 import { AUTO_TIMELINE } from '../native/animation/types';
 import { parse } from '../parser/parser';
 import { Dict, StyleSheet } from '../types';
-import { normalize } from '../utils/normalize';
+import { normalize } from '../parser/scan';
 import { fifoSet } from '../utils/fifoMap';
 import { isWS, UPPER_TO_LOWER } from '../utils/charCodes';
+
+export { CUSTOM_PROP_INITIAL };
 
 export const RN_UNSUPPORTED_VALUES = ['fit-content', 'min-content', 'max-content'];
 
@@ -1448,12 +1451,20 @@ function pickCycled(list: unknown[] | null, i: number, fallback: unknown): unkno
   return list[i % list.length];
 }
 
-function hasOwnKeys(o: object): boolean {
+/** Returns true if the object has at least one enumerable key. */
+export function hasOwnKeys(o: object): boolean {
   for (const _k in o) {
     void _k;
     return true;
   }
   return false;
+}
+
+function removeResolverByKey(list: Array<[string, Resolver]> | null, key: string): void {
+  if (list === null) return;
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i][0] === key) list.splice(i, 1);
+  }
 }
 
 /**
@@ -1779,9 +1790,11 @@ function processDecls(decls: StaticDeclNode[]): {
     if (prop.charCodeAt(0) === 0x2d && prop.charCodeAt(1) === 0x2d) {
       if (prop.length === 2) continue;
       const cleaned = stripImportant(value);
-      if (cleaned === 'initial') continue;
       if (customProperties === null) customProperties = new Map();
-      customProperties.set(prop, cleaned);
+      customProperties.set(
+        prop,
+        cleaned.toLowerCase() === 'initial' ? CUSTOM_PROP_INITIAL : cleaned
+      );
       continue;
     }
     const bangPos = findImportantStart(value);
@@ -1854,16 +1867,22 @@ function processDecls(decls: StaticDeclNode[]): {
       if (isImportant) {
         if (important === null) important = {};
         if (r !== null) {
+          delete important[k];
           if (importantResolvers === null) importantResolvers = [];
+          else removeResolverByKey(importantResolvers, k);
           importantResolvers.push([k, r]);
         } else {
+          removeResolverByKey(importantResolvers, k);
           important[k] = v;
         }
         continue;
       }
       if (r !== null) {
+        delete base[k];
+        removeResolverByKey(resolvers, k);
         resolvers.push([k, r]);
       } else {
+        removeResolverByKey(resolvers, k);
         base[k] = v;
       }
     }
@@ -2994,7 +3013,7 @@ function handleAtRule(
   whenChains: WhenBranch[][],
   layerState: LayerState
 ): void {
-  const name = node.name;
+  const name = node.name.toLowerCase();
 
   if (name === 'layer') {
     if (node.children === null) {
@@ -3070,7 +3089,7 @@ function handleAtRule(
     return;
   }
 
-  if (cls.kind !== 'unsupported' && cls.kind !== 'layer') {
+  if (cls.kind !== 'unsupported') {
     if (!node.children) return;
     const outer = {
       type: cls.kind,
@@ -3107,7 +3126,6 @@ function handleAtRule(
     return;
   }
 
-  if (cls.kind === 'layer') return;
   const warnKind = cls.warn;
   if (__DEV__) {
     if (warnKind === 'web-only') {

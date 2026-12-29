@@ -167,18 +167,68 @@ function splitTopLevelCommas(selector: string): string[] {
   return parts;
 }
 
+function replacePseudo(sel: string, target: string, replacement: string): string | null {
+  const len = sel.length;
+  const targetLen = target.length;
+  let out = '';
+  let last = 0;
+  let inString = 0;
+  let bracketDepth = 0;
+
+  for (let i = 0; i < len; i++) {
+    const c = sel.charCodeAt(i);
+    if (c === $.BACKSLASH) {
+      i = $.skipCssEscape(sel, i, len) - 1;
+      continue;
+    }
+    if (inString !== 0) {
+      if (c === inString || c === $.LF || c === $.CR || c === $.FF) inString = 0;
+      continue;
+    }
+    if (c === $.DOUBLE_QUOTE || c === $.SINGLE_QUOTE) {
+      inString = c;
+      continue;
+    }
+    if (c === $.OPEN_BRACKET) {
+      bracketDepth++;
+      continue;
+    }
+    if (c === $.CLOSE_BRACKET) {
+      if (bracketDepth > 0) bracketDepth--;
+      continue;
+    }
+    if (bracketDepth === 0 && c === $.COLON) {
+      if (sel.charCodeAt(i + 1) === $.COLON) {
+        i++;
+        continue;
+      }
+      if (sel.startsWith(target, i)) {
+        const end = i + targetLen;
+        const next = sel.charCodeAt(end);
+        if (!$.isIdentChar(next) && !(next >= 128) && next !== $.BACKSLASH) {
+          out += sel.slice(last, i) + replacement;
+          last = end;
+          i = end - 1;
+        }
+      }
+    }
+  }
+
+  return last === 0 ? null : out + sel.slice(last);
+}
+
 function rewriteSingleSelector(sel: string): string[] | null {
-  const hasReadOnly = sel.indexOf(':read-only') !== -1;
-  const hasReadWrite = sel.indexOf(':read-write') !== -1;
-  if (!hasReadOnly && !hasReadWrite) return null;
+  const mozReadOnly =
+    sel.indexOf(':read-only') !== -1 ? replacePseudo(sel, ':read-only', ':-moz-read-only') : null;
+  const mozReadWrite =
+    sel.indexOf(':read-write') !== -1
+      ? replacePseudo(sel, ':read-write', ':-moz-read-write')
+      : null;
+  if (!mozReadOnly && !mozReadWrite) return null;
 
   const out: string[] = [];
-  if (hasReadOnly) {
-    out.push(sel.split(':read-only').join(':-moz-read-only'));
-  }
-  if (hasReadWrite) {
-    out.push(sel.split(':read-write').join(':-moz-read-write'));
-  }
+  if (mozReadOnly) out.push(mozReadOnly);
+  if (mozReadWrite) out.push(mozReadWrite);
   out.push(sel);
   return out;
 }

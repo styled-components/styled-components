@@ -1856,6 +1856,12 @@ background-color: green;`)
       expect(runCssCompile(css)).toEqual([expected]);
     });
 
+    it('keeps a non-url function with nested parens after a hex escape and space', () => {
+      expect(runCssCompile('a: \\20 calc(1 + (2));')).toEqual(['.a{a:\\20 calc(1 + (2));}']);
+      expect(runCssCompile('a: \\20 min(1px, (2px));')).toEqual(['.a{a:\\20 min(1px, (2px));}']);
+      expect(runCssCompile('a: \\20 var(--x, (1));')).toEqual(['.a{a:\\20 var(--x, (1));}']);
+    });
+
     // CSS Syntax, "Consume a url token", whitespace: "If the next input code point is
     // U+0029 RIGHT PARENTHESIS ()) or EOF, consume it and return the <url-token> [...];
     // otherwise, consume the remnants of a bad url, create a <bad-url-token>, and return

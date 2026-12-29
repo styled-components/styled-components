@@ -690,6 +690,16 @@ describe('web emitter', () => {
     ]);
   });
 
+  it('applies self-reference rewrite per selector regardless of list order', () => {
+    const opts = { componentId: 'sc-box', selfRefSelector: '.a' };
+    expect(emitWeb(parse(normalize('&:hover, & + & { color: red; }')), '.a', opts)).toEqual([
+      '.a:hover,.sc-box + .sc-box{color:red;}',
+    ]);
+    expect(emitWeb(parse(normalize('& + &, &:hover { color: red; }')), '.a', opts)).toEqual([
+      '.sc-box + .sc-box,.a:hover{color:red;}',
+    ]);
+  });
+
   describe('container auto-name', () => {
     const options: EmitOptions = { componentId: 'sc-id' };
 

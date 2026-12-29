@@ -1,10 +1,9 @@
-import { staysOneField, wholeStatements } from '../parser/scan';
+import { normalize, staysOneField, wholeStatements } from '../parser/scan';
 import { isCssProduct } from '../parser/source';
 import addUnitIfNeeded from './addUnitIfNeeded';
 import hyphenate from './hyphenateStyleName';
 import isFunction from './isFunction';
 import isPlainObject from './isPlainObject';
-import { normalize } from './normalize';
 import { CAN_HOLD_REFERENCE, isServerOpaqueReference, referenceText } from './serverReference';
 
 const hasOwn = Object.prototype.hasOwnProperty;

@@ -850,7 +850,6 @@ describe('sheet streaming and reconstruction tree-shaking', () => {
     const sources = await mappedSources();
 
     expect(sources.has('src/sheet/Order.ts')).toBe(true);
-    expect(sources.has('src/sheet/Tag.ts')).toBe(false);
     expect(sources.has('src/sheet/serverOrder.ts')).toBe(false);
     expect(sources.has('src/sheet/reconstructSheet.ts')).toBe(false);
     expect(sources.has('src/models/ScStyle.ts')).toBe(false);

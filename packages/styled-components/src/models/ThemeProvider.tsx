@@ -61,6 +61,7 @@ export const ThemeConsumer = ThemeContext.Consumer;
  */
 function isPlainObject(o: unknown): o is Record<string, unknown> {
   if (o === null || typeof o !== 'object') return false;
+  if ('$$typeof' in o && o.$$typeof) return false;
   const proto = Object.getPrototypeOf(o);
   return proto === null || proto === Object.prototype;
 }

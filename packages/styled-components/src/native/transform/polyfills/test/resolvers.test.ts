@@ -2700,4 +2700,18 @@ describe('resolver case-insensitivity, quoting, absolute units, and WeakMap cach
     );
     expect(substituteVars('my-var(--c)', map)).toBe('my-var(--c)');
   });
+
+  it('caps cumulative output length on exponential var() diamond DAGs', () => {
+    const map = new Map<string, string>([['--v0', '1px 1px']]);
+    for (let i = 1; i <= 20; i++) {
+      map.set(`--v${i}`, `var(--v${i - 1}) var(--v${i - 1})`);
+    }
+    expect(substituteVars('var(--v20)', map)).toBeNull();
+  });
+
+  it('treats the initial sentinel as unset in substituteVars', () => {
+    const map = new Map<string, string>([['--foo', '\0']]);
+    expect(substituteVars('var(--foo, green)', map)).toBe('green');
+    expect(substituteVars('var(--foo)', map)).toBeNull();
+  });
 });

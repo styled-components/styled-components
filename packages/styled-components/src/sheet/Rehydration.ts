@@ -7,6 +7,7 @@ import {
   SPLITTER,
 } from '../constants';
 import { InsertionTarget } from '../types';
+import { AT } from '../utils/charCodes';
 import { warnOnce } from '../utils/warnOnce';
 import { isCSSStyleSheet } from './dom';
 import { makeBrowserGroupedTag } from './GroupedTag';
@@ -194,7 +195,7 @@ const adoptTag = (sheet: Sheet, style: HTMLStyleElement, allowInPlace: boolean):
     if (sizes || state !== 1) {
       if (__DEV__) {
         for (let j = 0; j < blockRules.length; j++) {
-          if (blockRules[j].charCodeAt(0) === 64) noteLayers(sheet._order, group, blockRules[j]);
+          if (blockRules[j].charCodeAt(0) === AT) noteLayers(sheet._order, group, blockRules[j]);
         }
       }
       if (sizes) {

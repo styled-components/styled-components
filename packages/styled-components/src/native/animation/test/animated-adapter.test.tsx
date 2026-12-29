@@ -1415,8 +1415,151 @@ describe('Animated adapter;@keyframes', () => {
     });
     expect(timingSpy).toHaveBeenCalledTimes(1);
     const config = timingSpy.mock.calls[0][1];
-    // The negative delay is consumed: Animated.timing receives delay=0.
+    // The negative delay is consumed: Animated.timing receives delay=0
+    // and plays only the remaining 500ms of the 1s iteration.
     expect(config.delay).toBe(0);
+    expect(config.duration).toBe(500);
+  });
+
+  it('plays partial first iteration before looping on infinite negative-delay animation', () => {
+    const Box = styled.View`
+      animation: spin 1s -500ms linear infinite;
+      @keyframes spin {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+    `;
+    act(() => {
+      track(TestRenderer.create(<Box />));
+    });
+    const durations = timingSpy.mock.calls.map(c => c[1].duration);
+    expect(durations[0]).toBe(500);
+    expect(durations).toContain(1000);
+  });
+
+  it('skips full iterations on finite negative-delay animation', () => {
+    const Box = styled.View`
+      animation: fade 1s -2500ms linear 3;
+      @keyframes fade {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+    `;
+    act(() => {
+      track(TestRenderer.create(<Box />));
+    });
+    expect(timingSpy).toHaveBeenCalledTimes(1);
+    expect(timingSpy.mock.calls[0][1].duration).toBe(500);
+    expect(timingSpy.mock.calls[0][1].delay).toBe(0);
+  });
+
+  it('starts on the reverse leg when negative delay skips into an odd alternate iteration', () => {
+    const Box = styled.View`
+      animation: fade 1s -1250ms linear 3 alternate;
+      @keyframes fade {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+    `;
+    act(() => {
+      track(TestRenderer.create(<Box />));
+    });
+    expect(timingSpy).toHaveBeenCalledTimes(2);
+    expect(timingSpy.mock.calls[0][1].toValue).toBe(0);
+    expect(timingSpy.mock.calls[0][1].duration).toBe(750);
+    expect(timingSpy.mock.calls[1][1].toValue).toBe(1);
+    expect(timingSpy.mock.calls[1][1].duration).toBe(1000);
+  });
+
+  it('shortens remaining duration for single-iteration alternate negative delay', () => {
+    const Box = styled.View`
+      animation: fade 1s -500ms linear 1 alternate;
+      @keyframes fade {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+    `;
+    act(() => {
+      track(TestRenderer.create(<Box />));
+    });
+    expect(timingSpy).toHaveBeenCalledTimes(1);
+    expect(timingSpy.mock.calls[0][1].delay).toBe(0);
+    expect(timingSpy.mock.calls[0][1].duration).toBe(500);
+    expect(timingSpy.mock.calls[0][1].toValue).toBe(1);
+  });
+
+  it('shortens remaining duration and keeps reverse leg when alternate negative delay lands in last odd iteration', () => {
+    const Box = styled.View`
+      animation: fade 1s -1250ms linear 2 alternate;
+      @keyframes fade {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+    `;
+    act(() => {
+      track(TestRenderer.create(<Box />));
+    });
+    expect(timingSpy).toHaveBeenCalledTimes(1);
+    expect(timingSpy.mock.calls[0][1].delay).toBe(0);
+    expect(timingSpy.mock.calls[0][1].duration).toBe(750);
+    expect(timingSpy.mock.calls[0][1].toValue).toBe(0);
+  });
+
+  it('sets terminal progress from iteration parity when alternate animation completes during negative delay', () => {
+    const EvenAlt = styled.View`
+      animation: fade 1s -3000ms linear 2 alternate;
+      @keyframes fade {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+    `;
+    const EvenAltRev = styled.View`
+      animation: fade 1s -3000ms linear 2 alternate-reverse;
+      @keyframes fade {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+    `;
+    act(() => {
+      track(TestRenderer.create(<EvenAlt />));
+    });
+    expect(timingSpy.mock.calls[0][1].duration).toBe(0);
+    expect(timingSpy.mock.calls[0][1].toValue).toBe(0);
+
+    timingSpy.mockClear();
+    act(() => {
+      track(TestRenderer.create(<EvenAltRev />));
+    });
+    expect(timingSpy.mock.calls[0][1].duration).toBe(0);
+    expect(timingSpy.mock.calls[0][1].toValue).toBe(1);
   });
 
   it('starts both timings for multiple animations', () => {

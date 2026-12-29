@@ -245,7 +245,6 @@ export type NativeAtClass =
     }
   | { kind: 'custom-media'; name: string; query: string }
   | { kind: 'else'; condition: string | null }
-  | { kind: 'layer'; name: string }
   | { kind: 'starting-style' }
   | { kind: 'keyframes' }
   | { kind: 'property' }

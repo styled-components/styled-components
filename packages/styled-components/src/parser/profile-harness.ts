@@ -13,7 +13,7 @@
 import '../native/bunProfileGlobals';
 
 import { emitWebCss } from './web-compile';
-import { normalize } from '../utils/normalize';
+import { normalize } from './scan';
 
 // This harness profiles the web parser, so the native-only rule stamping stays off.
 globalThis.__NATIVE__ = false;

@@ -1531,4 +1531,47 @@ describe('compiling a filled AST', () => {
     const resolvedTransform = applyVarDeferred(transform.varDeferred!, new Map([['--dx', '10px']]));
     expect(resolvedTransform.normal?.transform).toBe('translateX(10px) rotate(45deg)');
   });
+
+  it('keeps normal and !important cascade order when static and dynamic declarations supersede each other', () => {
+    const staticWins = compile('width: 50vw; width: 100px;');
+    expect(staticWins.base.width).toBe(100);
+    expect((staticWins.resolvers ?? []).filter(([k]) => k === 'width')).toEqual([]);
+
+    const dynamicWins = compile('width: 100px; width: 50vw;');
+    expect(dynamicWins.base.width).toBeUndefined();
+    expect((dynamicWins.resolvers ?? []).filter(([k]) => k === 'width')).toHaveLength(1);
+
+    const dynamicReplace = compile('width: 50vw; width: 80vw;');
+    expect((dynamicReplace.resolvers ?? []).filter(([k]) => k === 'width')).toHaveLength(1);
+
+    const impStaticWins = compile('width: 50vw !important; width: 100px !important;');
+    expect(impStaticWins.important?.width).toBe(100);
+    expect((impStaticWins.importantResolvers ?? []).filter(([k]) => k === 'width')).toEqual([]);
+
+    const impDynamicWins = compile('width: 100px !important; width: 50vw !important;');
+    expect(impDynamicWins.important?.width).toBeUndefined();
+    expect((impDynamicWins.importantResolvers ?? []).filter(([k]) => k === 'width')).toHaveLength(
+      1
+    );
+
+    const impDynamicReplace = compile('width: 50vw !important; width: 80vw !important;');
+    expect(
+      (impDynamicReplace.importantResolvers ?? []).filter(([k]) => k === 'width')
+    ).toHaveLength(1);
+  });
+
+  it('stores the initial sentinel for --foo: initial (case-insensitive)', () => {
+    const lower = compile('--foo: red; --foo: initial;');
+    expect(lower.customProperties?.get('--foo')).toBe('\0');
+
+    const upper = compile('--foo: red; --foo: INITIAL;');
+    expect(upper.customProperties?.get('--foo')).toBe('\0');
+  });
+
+  it('handles @MEDIA, @SUPPORTS, and @CONTAINER case-insensitively', () => {
+    const r = compile(
+      '@MEDIA (min-width: 600px) { color: red; } @SUPPORTS (display: flex) { opacity: 0.5; } @CONTAINER (min-width: 200px) { padding: 8px; }'
+    );
+    expect(r.conditional.map(c => c.type)).toEqual(['media', 'supports', 'container']);
+  });
 });

@@ -836,18 +836,22 @@ function flattenThemeToVars(
   theme: unknown,
   out: Record<string, string>,
   varPrefix: string,
-  path?: string
+  path?: string,
+  visited: WeakSet<object> = new WeakSet()
 ): void {
   if (theme == null || typeof theme !== 'object') return;
+  if (visited.has(theme)) return;
+  visited.add(theme);
   for (const key in theme as Record<string, unknown>) {
     const val = (theme as Record<string, unknown>)[key];
     const fullPath = path ? path + '-' + key : key;
     if (val != null && typeof val === 'object') {
-      flattenThemeToVars(val, out, varPrefix, fullPath);
+      flattenThemeToVars(val, out, varPrefix, fullPath, visited);
     } else if (val !== undefined && typeof val !== 'function') {
       out[varPrefix + fullPath] = String(val);
     }
   }
+  visited.delete(theme);
 }
 
 type ThemeFn = (outerTheme?: DefaultTheme | undefined) => DefaultTheme;
@@ -867,25 +871,33 @@ function BridgeThemeProvider(props: {
 }): React.JSX.Element | null {
   const outerTheme = React.useContext(ThemeContext);
   const prefixCount = themePrefixes.size;
-  const wrapperStyle = React.useMemo(() => {
+  const { contextTheme, wrapperStyle } = React.useMemo(() => {
     let resolved: unknown = props.theme;
-    if (typeof resolved === 'function') {
+    let threw = false;
+    const isFn = typeof resolved === 'function';
+    if (isFn) {
       try {
         resolved = (resolved as ThemeFn)(outerTheme);
       } catch {
-        return null;
+        threw = true;
       }
     }
-    if (typeof resolved !== 'object' || resolved === null || Array.isArray(resolved)) return null;
+    if (threw || typeof resolved !== 'object' || resolved === null || Array.isArray(resolved)) {
+      return { contextTheme: props.theme, wrapperStyle: null };
+    }
     const cssVars: Record<string, string> = {};
     for (const prefix of themePrefixes) {
       flattenThemeToVars(resolved, cssVars, '--' + prefix + '-');
     }
-    if (Object.keys(cssVars).length === 0) return null;
-    return { display: 'contents' as const, ...cssVars };
+    const resolvedObj = resolved as DefaultTheme;
+    return {
+      contextTheme: isFn ? () => resolvedObj : resolvedObj,
+      wrapperStyle:
+        Object.keys(cssVars).length === 0 ? null : { display: 'contents' as const, ...cssVars },
+    };
   }, [props.theme, outerTheme, prefixCount]);
   if (props.children == null) return null;
-  const inner = React.createElement(RawThemeProvider, { theme: props.theme }, props.children);
+  const inner = React.createElement(RawThemeProvider, { theme: contextTheme }, props.children);
   if (wrapperStyle === null) return inner;
   return React.createElement('div', { style: wrapperStyle }, inner);
 }

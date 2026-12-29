@@ -114,6 +114,10 @@ export function writeInstance(
     flushKeyframes(styleSheet, keyframes, placement?.server ? SERVER_PLACEMENT : undefined);
     instances.set(instance, entry);
 
+    if (!prev && !styleSheet.server && styleSheet.hasNameForId(componentId, name)) {
+      return;
+    }
+
     if (sharesName || (styleSheet.server && !prev)) {
       if (!known) styleSheet.insertRules(componentId, name, rules, placement);
     } else if (

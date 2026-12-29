@@ -85,20 +85,9 @@ function extendsName(c: number): boolean {
   return isIdentChar(c) || c > 127 || c === 0 || c === AMPERSAND || c === AT || c === HASH;
 }
 
-function isHexDigit(c: number): boolean {
+export function isHexDigit(c: number): boolean {
   const lower = c | UPPER_TO_LOWER;
   return (c >= DIGIT_0 && c <= DIGIT_9) || (lower >= LOWER_A && lower <= LOWER_F);
-}
-
-/**
- * Check if a quote at position i is escaped. A quote is escaped when preceded
- * by an ODD number of backslashes (\", \\\", etc.). An even number means the
- * backslashes themselves are escaped and the quote is real (\\", \\\\", etc.).
- */
-export function isEscaped(css: string, i: number): boolean {
-  let backslashes = 0;
-  while (--i >= 0 && css.charCodeAt(i) === BACKSLASH) backslashes++;
-  return (backslashes & 1) === 1;
 }
 
 /**
@@ -138,11 +127,13 @@ export function urlTokenEnd(s: string, i: number, end: number, escape: number): 
     let start = i - 1;
     while (extendsName(s.charCodeAt(start))) start--;
 
-    // Whitespace joins the name only as the end of a hex escape. Walking back stays linear.
-    let j = start;
-    while (isSpace(s.charCodeAt(j))) j--;
-    while (isHexDigit(s.charCodeAt(j))) j--;
-    unsure = escape >= start - 1 || j === escape;
+    if (escape >= start - 1 || i - 1 - start < 3 || (i - 1 - start === 3 && followsUrl(s, i))) {
+      // Whitespace joins the name only as the end of a hex escape. Walking back stays linear.
+      let j = start;
+      while (isSpace(s.charCodeAt(j))) j--;
+      while (isHexDigit(s.charCodeAt(j))) j--;
+      unsure = escape >= start - 1 || j === escape;
+    }
   }
 
   const spellsUrl = followsUrl(s, i);

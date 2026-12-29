@@ -1,6 +1,7 @@
 import React from 'react';
 import { Appearance } from 'react-native';
 import TestRenderer from 'react-test-renderer';
+import { splitTopLevelKeyword } from '../boolCondition';
 import {
   matchMedia,
   MediaQueryEnv,
@@ -312,6 +313,31 @@ describe('matchMedia', () => {
 
     it('treats bare features with no colon as always-true (css-like `all`)', () => {
       expect(matchMedia('(all)', env())).toBe(true);
+    });
+
+    it('keeps commas and parens inside quoted style() values intact', () => {
+      const styleEnv = {
+        ...env(),
+        customProperties: new Map([['--label', '"a), b"']]),
+      };
+      expect(matchMedia('style(--label: "a), b")', styleEnv)).toBe(true);
+    });
+
+    it('requires whitespace after boolean keywords', () => {
+      expect(splitTopLevelKeyword('(a)and(b)')).toEqual({
+        op: null,
+        terms: ['(a)and(b)'],
+      });
+      expect(splitTopLevelKeyword('(a)or(b)')).toEqual({
+        op: null,
+        terms: ['(a)or(b)'],
+      });
+    });
+
+    it('rejects unparenthesized not (<feature>) and (<feature>)', () => {
+      expect(matchMedia('not (min-width: 800px) and (max-width: 900px)', env({ width: 500 }))).toBe(
+        false
+      );
     });
   });
 });

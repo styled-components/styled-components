@@ -38,7 +38,26 @@ const UNITLESS_NUMERIC_PROPS = new Set([
   'shadowOpacity',
 ]);
 
-const ABS_LENGTH_RE = /^(-?(?:\d*\.)?\d+(?:e[+-]?\d+)?)(px|pt|pc|in|cm|mm|q)?$/i;
+const ABS_LENGTH_RE = /^([+-]?(?:\d*\.)?\d+(?:e[+-]?\d+)?)(px|pt|pc|in|cm|mm|q)?$/i;
+
+/**
+ * Convert an angle value in `deg`, `rad`, `grad`, or `turn` to degrees,
+ * returning `null` for unrecognized units.
+ */
+export function angleToDeg(value: number, unit: string): number | null {
+  switch (unit) {
+    case 'deg':
+      return value;
+    case 'rad':
+      return (value * 180) / Math.PI;
+    case 'grad':
+      return value * 0.9;
+    case 'turn':
+      return value * 360;
+    default:
+      return null;
+  }
+}
 
 /**
  * Convert a raw post-tokenize string to React Native's preferred form for a

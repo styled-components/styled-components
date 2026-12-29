@@ -42,12 +42,14 @@ export type ScGlobalStyleProps = {
   seq: number;
 };
 
-const NO_REGISTRY_MESSAGE =
-  'Server component styles were not collected, so this page has no styles for them until it hydrates. Render the page inside a style registry (see the Next.js recipe at https://styled-components.com/docs/faqs), and check that only one copy of styled-components is installed.';
-
 /** A render outside every registry (not a server sheet, and not in the browser) has nowhere to write. */
 function warnWithoutRegistry(): void {
-  if (__DEV__ && !IS_BROWSER) warnOnce('no-registry', NO_REGISTRY_MESSAGE);
+  if (__DEV__ && !IS_BROWSER) {
+    warnOnce(
+      'no-registry',
+      'Server component styles were not collected, so this page has no styles for them until it hydrates. Render the page inside a style registry (see the Next.js recipe at https://styled-components.com/docs/faqs), and check that only one copy of styled-components is installed.'
+    );
+  }
 }
 
 /** Records each level's pin to the level before it, so the sheet orders them before any other edge touches them. */

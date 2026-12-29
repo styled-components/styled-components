@@ -456,6 +456,44 @@ describe('Workstream E: Selectors, Pseudo-Elements & Wave 2 Runtime Glue', () =>
       ).toBe(1);
     });
 
+    it('unwraps React.Fragment inside &:has(Component) and &:has([attr])', () => {
+      const Icon = styled.View.withConfig({ componentId: 'sc-ws-e-frag-icon' })``;
+      const CompCard = styled.View`
+        opacity: 1;
+        &:has(${Icon}) {
+          opacity: 0.4;
+        }
+      `;
+      const AttrCard = styled.View`
+        opacity: 1;
+        &:has([data-hit]) {
+          opacity: 0.3;
+        }
+      `;
+      expect(
+        flatOf(
+          styleOf(
+            <CompCard>
+              <>
+                <Icon />
+              </>
+            </CompCard>
+          )
+        ).opacity
+      ).toBe(0.4);
+      expect(
+        flatOf(
+          styleOf(
+            <AttrCard>
+              <>
+                <Icon data-hit="1" />
+              </>
+            </AttrCard>
+          )
+        ).opacity
+      ).toBe(0.3);
+    });
+
     it('supports &:has(A B) ancestor-descendant chains inside children', () => {
       const Group = styled.View.withConfig({ componentId: 'sc-ws-e-group' })``;
       const Badge = styled.View.withConfig({ componentId: 'sc-ws-e-badge' })``;

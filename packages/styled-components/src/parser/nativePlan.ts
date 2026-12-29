@@ -23,8 +23,9 @@ import { scanQPB, STOP_RBRACKET, STOP_RPAREN } from './parser';
  * Cached lazily per static AtRuleNode inside `compileNative.ts`.
  */
 export function classifyAtRuleNow(name: string, prelude: string): NativeAtClass {
-  if (name === 'starting-style') return { kind: 'starting-style' };
-  if (name === 'custom-media') {
+  const lowerName = name.toLowerCase();
+  if (lowerName === 'starting-style') return { kind: 'starting-style' };
+  if (lowerName === 'custom-media') {
     const trimmed = prelude.trim();
     let i = 0;
     while (i < trimmed.length && !$.isWS(trimmed.charCodeAt(i))) i++;
@@ -35,15 +36,15 @@ export function classifyAtRuleNow(name: string, prelude: string): NativeAtClass 
     }
     return { kind: 'custom-media', name: cmName, query: cmQuery };
   }
-  if (name === 'when') {
+  if (lowerName === 'when') {
     return { condition: prelude.trim(), kind: 'when' };
   }
-  if (name === 'else') {
+  if (lowerName === 'else') {
     const trimmed = prelude.trim();
     return { condition: trimmed.length > 0 ? trimmed : null, kind: 'else' };
   }
-  if (name === 'media' || name === 'container' || name === 'supports') {
-    if (name === 'container') {
+  if (lowerName === 'media' || lowerName === 'container' || lowerName === 'supports') {
+    if (lowerName === 'container') {
       // `${Component}` interpolation pre-stringifies as a class selector
       // (`.sc-aBcDeF`) for normal selector contexts; in the `@container
       // <name>` slot the bare ident is wanted. Strip a leading dot from
@@ -58,11 +59,11 @@ export function classifyAtRuleNow(name: string, prelude: string): NativeAtClass 
         : normalizedPrelude;
       return { kind: 'container', containerName, condition };
     }
-    return { kind: name, containerName: undefined, condition: prelude };
+    return { kind: lowerName, containerName: undefined, condition: prelude };
   }
-  if (isKeyframesName(name)) return { kind: 'keyframes' };
-  if (name === 'property') return { kind: 'property' };
-  if (name === 'font-face' || name === 'page') {
+  if (isKeyframesName(lowerName)) return { kind: 'keyframes' };
+  if (lowerName === 'property') return { kind: 'property' };
+  if (lowerName === 'font-face' || lowerName === 'page') {
     return { kind: 'unsupported', warn: 'web-only' };
   }
   return { kind: 'unsupported', warn: 'unknown' };
@@ -246,7 +247,7 @@ function parseHasInner(raw: string): HasInner | null {
  * grammar with whitespace tolerance.
  */
 /** Anchored with no overlapping quantifiers, so matching is linear. Groups: integer | sign, digits, `n`, b sign, b digits. */
-const AN_PLUS_B_RE = /^(?:([+-]?\d+)|([+-]?)(\d*)\s*n\s*(?:([+-])\s*(\d+))?)$/;
+const AN_PLUS_B_RE = /^(?:([+-]?\d+)|([+-]?)(\d*)n\s*(?:([+-])\s*(\d+))?)$/;
 
 function parseAnPlusB(raw: string): { a: number; b: number } | null {
   const s = raw.trim().toLowerCase();
@@ -270,6 +271,19 @@ function splitNthInner(inner: string): { formula: string; ofRaw: string } | null
   let depth = 0;
   for (let i = 0; i < inner.length - 3; i++) {
     const c = inner.charCodeAt(i);
+    if (c === $.DOUBLE_QUOTE || c === $.SINGLE_QUOTE) {
+      i++;
+      while (i < inner.length) {
+        const ch = inner.charCodeAt(i);
+        if (ch === $.BACKSLASH) {
+          i += 2;
+          continue;
+        }
+        if (ch === c) break;
+        i++;
+      }
+      continue;
+    }
     if (c === $.OPEN_BRACKET) {
       depth++;
       continue;
@@ -679,29 +693,45 @@ function parseAttrInner(inner: string): ConditionalAttr | null {
   }
   const name = inner.substring(0, nameEnd).trim();
   if (!isAttrName(name)) return null;
-  let raw = inner.substring(eqIdx + 1).trim();
-  // Case-sensitivity flag suffix (` i` / ` s`). `i` makes the
-  // comparison ASCII case-insensitive; `s` is the (default) sensitive
-  // form and is dropped.
+  const raw = inner.substring(eqIdx + 1).trim();
+  if (raw.length === 0) return null;
+  let value = '';
+  let restIdx = 0;
+  const first = raw.charCodeAt(0);
+  if (first === $.SINGLE_QUOTE || first === $.DOUBLE_QUOTE) {
+    let i = 1;
+    let closed = false;
+    while (i < raw.length) {
+      const ch = raw.charCodeAt(i);
+      if (ch === $.BACKSLASH && i + 1 < raw.length) {
+        value += raw[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === first) {
+        closed = true;
+        restIdx = i + 1;
+        break;
+      }
+      value += raw[i];
+      i++;
+    }
+    if (!closed) return null;
+  } else {
+    let i = 0;
+    while (i < raw.length && !$.isWS(raw.charCodeAt(i))) i++;
+    value = raw.substring(0, i);
+    restIdx = i;
+  }
+  while (restIdx < raw.length && $.isWS(raw.charCodeAt(restIdx))) restIdx++;
   let caseFlag: 'i' | undefined;
-  if (raw.length >= 2 && $.isWS(raw.charCodeAt(raw.length - 2))) {
-    const flag = raw.charCodeAt(raw.length - 1);
+  if (restIdx < raw.length) {
+    if (restIdx !== raw.length - 1) return null;
+    const flag = raw.charCodeAt(restIdx);
     if (flag === $.LOWER_I || flag === $.UPPER_I) {
       caseFlag = 'i';
-      raw = raw.substring(0, raw.length - 2).trim();
-    } else if (flag === $.LOWER_S || flag === $.UPPER_S) {
-      raw = raw.substring(0, raw.length - 2).trim();
-    }
-  }
-  let value = raw;
-  if (value.length >= 2) {
-    const first = value.charCodeAt(0);
-    const last = value.charCodeAt(value.length - 1);
-    if (
-      (first === $.SINGLE_QUOTE && last === $.SINGLE_QUOTE) ||
-      (first === $.DOUBLE_QUOTE && last === $.DOUBLE_QUOTE)
-    ) {
-      value = value.substring(1, value.length - 1);
+    } else if (flag !== $.LOWER_S && flag !== $.UPPER_S) {
+      return null;
     }
   }
   const out: ConditionalAttr = { name, value };

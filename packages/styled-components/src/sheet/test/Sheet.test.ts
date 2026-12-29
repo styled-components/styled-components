@@ -793,5 +793,18 @@ describe('reconstructSheet', () => {
         document.body.removeChild(iframe);
       }
     });
+
+    it('deep-copies inner name Sets so mutating the new sheet does not alias the parent', () => {
+      const parent = new StyleSheet({ isServer: true });
+      parent.registerName('compA', 'name1');
+
+      const child = new StyleSheet({ isServer: true }, parent.names);
+      child.registerName('compA', 'name2');
+
+      expect(parent.hasNameForId('compA', 'name1')).toBe(true);
+      expect(parent.hasNameForId('compA', 'name2')).toBe(false);
+      expect(child.hasNameForId('compA', 'name1')).toBe(true);
+      expect(child.hasNameForId('compA', 'name2')).toBe(true);
+    });
   });
 });

@@ -1,6 +1,6 @@
 import { splitTopLevelCommas } from '../../parser/parser';
 import { tokenize } from './tokenize';
-import { Token, TokenKind } from './tokens';
+import { Token, TokenKind, toLowerIfMixed } from './tokens';
 
 /**
  * Properties that are handed to React Native unchanged: the value
@@ -285,7 +285,7 @@ const SIZE_KEYWORD_NATIVE_SUBSTITUTE = 'auto';
 const SIZE_KEYWORD_PATTERN = /\b(?:cover|contain)\b/gi;
 
 export function substituteBackgroundSizeKeywordsForNative(value: string): string {
-  const lower = value.toLowerCase();
+  const lower = toLowerIfMixed(value);
   if (lower.indexOf('cover') === -1 && lower.indexOf('contain') === -1) return value;
   return value.replace(SIZE_KEYWORD_PATTERN, SIZE_KEYWORD_NATIVE_SUBSTITUTE);
 }

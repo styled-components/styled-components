@@ -8,6 +8,7 @@ import WebGlobalStyle, {
   deleteInstance,
   getInstance,
   liveInstanceCount,
+  writeInstance,
 } from '../../models/WebGlobalStyle';
 import { mainCompiler, mainSheet, StyleSheetManager } from '../../models/StyleSheetManager';
 import ThemeProvider from '../../models/ThemeProvider';
@@ -1975,6 +1976,26 @@ describe('WebGlobalStyle.renderStyles (unit)', () => {
 
     // Cache should match original
     expect(getInstance(sheet, gs.componentId, '1')?.rules).toEqual(entry1?.rules);
+  });
+
+  it('hydrating one dynamic global instance does not clear still-unhydrated SSR sibling instances', () => {
+    const browserSheet = new StyleSheet({ isServer: false });
+    const id = 'sc-global-hydrate-sibling';
+    const rule1 = 'body { color: red; }';
+    const rule2 = 'html { color: blue; }';
+    browserSheet.insertRules(id, id + '1', [rule1]);
+    browserSheet.insertRules(id, id + '2', [rule2]);
+
+    const clearSpy = jest.spyOn(browserSheet, 'clearRules');
+    writeInstance(browserSheet, id, '1', {
+      keyframes: [],
+      name: id + '1',
+      rules: [rule1],
+    });
+
+    expect(clearSpy).not.toHaveBeenCalled();
+    expect(browserSheet.hasNameForId(id, id + '2')).toBe(true);
+    expect(getInstance(browserSheet, id, '1')?.rules).toEqual([rule1]);
   });
 
   it('removeStyles triggers rebuildGroup with surviving instances', () => {

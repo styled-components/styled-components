@@ -805,5 +805,30 @@ describe('theming', () => {
         JSON.stringify(mainTheme)
       );
     });
+
+    it('does not deep-merge React elements when __NATIVE__ is true', () => {
+      const nativeGlobal = globalThis as { __NATIVE__?: boolean };
+      const priorNative = nativeGlobal.__NATIVE__;
+      nativeGlobal.__NATIVE__ = true;
+      try {
+        const outerNode = <div id="outer" />;
+        const innerNode = <span id="inner" />;
+        let received: DefaultTheme | undefined;
+        const Reader = () => {
+          received = useTheme();
+          return null;
+        };
+        render(
+          <ThemeProvider theme={{ node: outerNode }}>
+            <ThemeProvider theme={{ node: innerNode }}>
+              <Reader />
+            </ThemeProvider>
+          </ThemeProvider>
+        );
+        expect(received?.node).toBe(innerNode);
+      } finally {
+        nativeGlobal.__NATIVE__ = priorNative;
+      }
+    });
   });
 });

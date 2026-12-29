@@ -1,7 +1,17 @@
+import {
+  type LinearRGB,
+  hexNibble,
+  linearRgbToOklab,
+  linearToSrgb,
+  oklabToRgb,
+  srgbToLinear,
+  srgbToOklab,
+} from '../../oklab';
 import { warnOnce } from '../dev';
 import { NAMED_COLOR_HEX } from '../shorthandHelpers';
 import { numberToken, Token, TokenKind } from '../tokens';
 import { tokenizeFunctionArgs } from '../tokenize';
+import { angleToDeg as sharedAngleToDeg } from '../units';
 import { resolveStaticMathFunction } from './mathFns';
 
 /**
@@ -142,86 +152,11 @@ const OKLCH_SCALES: [number, number, number] = [1, 0.4, NaN];
 const LAB_SCALES: [number, number, number] = [100, 125, 125];
 const LCH_SCALES: [number, number, number] = [100, 150, NaN];
 
-interface LinearRGB {
-  r: number;
-  g: number;
-  b: number;
-}
-
-/** Pure Oklab → linear sRGB conversion (Bottosson's matrices). No clipping. */
-function oklabToLinearRgb(L: number, a: number, b: number): LinearRGB {
-  const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
-  const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
-  const s_ = L - 0.0894841775 * a - 1.291485548 * b;
-  const l = l_ * l_ * l_;
-  const m = m_ * m_ * m_;
-  const s = s_ * s_ * s_;
-  return {
-    r: 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
-    g: -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
-    b: -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
-  };
-}
-
-/** Linear sRGB → Oklab. Inverse of {@link oklabToLinearRgb}. */
-function linearRgbToOklab(r: number, g: number, b: number): { L: number; a: number; b: number } {
-  const l = 0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b;
-  const m = 0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b;
-  const s = 0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b;
-  const l_ = Math.cbrt(l);
-  const m_ = Math.cbrt(m);
-  const s_ = Math.cbrt(s);
-  return {
-    L: 0.2104542553 * l_ + 0.793617785 * m_ - 0.0040720468 * s_,
-    a: 1.9779984951 * l_ - 2.428592205 * m_ + 0.4505937099 * s_,
-    b: 0.0259040371 * l_ + 0.7827717662 * m_ - 0.808675766 * s_,
-  };
-}
-
 function inSrgbGamut(c: LinearRGB): boolean {
   // Tiny epsilon absorbs the float noise that linear-light conversion
   // accumulates after roundtripping through OKLab and back.
   const E = 1e-6;
   return c.r >= -E && c.r <= 1 + E && c.g >= -E && c.g <= 1 + E && c.b >= -E && c.b <= 1 + E;
-}
-
-/**
- * OKLab → sRGB. In-gamut input goes straight through {@link finalizeSrgb}.
- * Out-of-gamut input runs OKLCh chroma bisection (see {@link mapOklchToSrgb}).
- *
- * Exported so the animation runtime can interpolate keyframe colors in oklab
- * without duplicating Bottosson's matrices.
- */
-export function oklabToRgb(L: number, a: number, b: number, alpha: number): RGB {
-  if (L >= 1) return { r: 1, g: 1, b: 1, a: alpha };
-  if (L <= 0) return { r: 0, g: 0, b: 0, a: alpha };
-  const lin = oklabToLinearRgb(L, a, b);
-  if (inSrgbGamut(lin)) return finalizeSrgb(lin, alpha);
-  return mapOklchToSrgb(L, a, b, alpha);
-}
-
-/**
- * OKLCh chroma-reduction toward sRGB. Holds L and hue direction constant,
- * bisects C on [0, |chroma|] for the largest C whose linear sRGB conversion
- * fits in gamut. {@link linearToSrgb} clamps any sub-epsilon residual.
- */
-function mapOklchToSrgb(L: number, a: number, b: number, alpha: number): RGB {
-  const cHi = Math.hypot(a, b);
-  // hue as unit vector so we can rebuild oklab(L, a, b) from any C
-  const ax = cHi === 0 ? 0 : a / cHi;
-  const ay = cHi === 0 ? 0 : b / cHi;
-  let lo = 0;
-  let hi = cHi;
-  // ε in chroma. 0.0001 ≈ JND/30 in OKLab units; ~14 iterations on a
-  // typical OOG input. Cheaper than the spec's ΔE-OK early termination
-  // (which is asymptotically the same shape but requires a per-step Lab
-  // back-conversion).
-  while (hi - lo > 0.0001) {
-    const mid = (lo + hi) * 0.5;
-    if (inSrgbGamut(oklabToLinearRgb(L, ax * mid, ay * mid))) lo = mid;
-    else hi = mid;
-  }
-  return finalizeSrgb(oklabToLinearRgb(L, ax * lo, ay * lo), alpha);
 }
 
 /** Linear sRGB → display-space sRGB with gamma correction; final 8-bit-ready. */
@@ -232,11 +167,6 @@ function finalizeSrgb(c: LinearRGB, alpha: number): RGB {
     b: linearToSrgb(c.b),
     a: alpha,
   };
-}
-
-function linearToSrgb(v: number): number {
-  const x = v < 0 ? 0 : v > 1 ? 1 : v;
-  return x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055;
 }
 
 function parseLch(tok: Token): RGB | null {
@@ -662,11 +592,7 @@ function readHsParts(tok: Token): [number, number, number, number] | null {
 }
 
 function angleToDeg(value: number, unit: string | undefined): number {
-  if (unit === 'deg' || unit === '' || unit === undefined) return value;
-  if (unit === 'rad') return (value * 180) / Math.PI;
-  if (unit === 'grad') return value * 0.9;
-  if (unit === 'turn') return value * 360;
-  return NaN;
+  return sharedAngleToDeg(value, unit || 'deg') ?? NaN;
 }
 
 function hslToRgb(h: number, sPct: number, lPct: number): { r: number; g: number; b: number } {
@@ -874,16 +800,6 @@ interface LchTriple {
   C: number;
   h: number;
   alpha: number;
-}
-
-/**
- * sRGB display-space → Oklab. Inputs are 0..1 channels; alpha passes through
- * unchanged. Exported alongside {@link oklabToRgb} for the animation runtime as
- * the conversion pair for the modern keyframe color interpolation space.
- */
-export function srgbToOklab(r: number, g: number, b: number, alpha: number): LabTriple {
-  const ok = linearRgbToOklab(srgbToLinear(r), srgbToLinear(g), srgbToLinear(b));
-  return { L: ok.L, a: ok.a, b: ok.b, alpha };
 }
 
 function srgbToCieLab(r: number, g: number, b: number, alpha: number): LabTriple {
@@ -1485,9 +1401,8 @@ function parseColorMix(tok: Token): RGB | null {
   for (let i = 0; i < colorParts.length; i++) {
     const [c, p] = parseColorPct(colorParts[i]);
     if (c === null) return null;
-    if (p !== null && p < 0) return null; // negative % is disallowed
-    // Clamp percentages > 100.
-    items.push({ color: c, pct: p === null ? null : Math.min(p, 100) });
+    if (p !== null && (p < 0 || p > 100)) return null;
+    items.push({ color: c, pct: p });
   }
 
   // color-mix uses non-forced normalization: sums > 100 still scale, sums < 100
@@ -1873,36 +1788,18 @@ function parseHex(hex: string): RGB {
   const len = hex.length;
   const inv255 = 1 / 255;
   if (len === 6 || len === 8) {
-    const r = (nibble(hex.charCodeAt(0)) << 4) | nibble(hex.charCodeAt(1));
-    const g = (nibble(hex.charCodeAt(2)) << 4) | nibble(hex.charCodeAt(3));
-    const b = (nibble(hex.charCodeAt(4)) << 4) | nibble(hex.charCodeAt(5));
+    const r = (hexNibble(hex.charCodeAt(0)) << 4) | hexNibble(hex.charCodeAt(1));
+    const g = (hexNibble(hex.charCodeAt(2)) << 4) | hexNibble(hex.charCodeAt(3));
+    const b = (hexNibble(hex.charCodeAt(4)) << 4) | hexNibble(hex.charCodeAt(5));
     const a =
-      len === 8 ? ((nibble(hex.charCodeAt(6)) << 4) | nibble(hex.charCodeAt(7))) * inv255 : 1;
+      len === 8 ? ((hexNibble(hex.charCodeAt(6)) << 4) | hexNibble(hex.charCodeAt(7))) * inv255 : 1;
     return { r: r * inv255, g: g * inv255, b: b * inv255, a };
   }
-  // 3 / 4 digit short form: expand each nibble to a byte (×17).
-  const r = nibble(hex.charCodeAt(0)) * 17;
-  const g = nibble(hex.charCodeAt(1)) * 17;
-  const b = nibble(hex.charCodeAt(2)) * 17;
-  const a = len === 4 ? nibble(hex.charCodeAt(3)) * 17 * inv255 : 1;
+  const r = hexNibble(hex.charCodeAt(0)) * 17;
+  const g = hexNibble(hex.charCodeAt(1)) * 17;
+  const b = hexNibble(hex.charCodeAt(2)) * 17;
+  const a = len === 4 ? hexNibble(hex.charCodeAt(3)) * 17 * inv255 : 1;
   return { r: r * inv255, g: g * inv255, b: b * inv255, a };
-}
-
-/** charCode → nibble (0-15). Returns 0 for any non-hex input; callers
- *  should validate the hex character set upstream (the tokenizer does).
- *  Exported for the animation hex fast-path in `parseAnimColor`. */
-export function nibble(c: number): number {
-  // '0'..'9' = 48..57 → 0..9
-  if (c <= 57) return c - 48;
-  // 'A'..'F' = 65..70 → 10..15
-  if (c <= 70) return c - 55;
-  // 'a'..'f' = 97..102 → 10..15
-  return c - 87;
-}
-
-function srgbToLinear(v: number): number {
-  const x = Math.max(0, Math.min(1, v));
-  return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
 }
 
 /**
