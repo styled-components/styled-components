@@ -1847,23 +1847,47 @@ describe('evaluateForFastPath buffers', () => {
 describe('reference marker inline dropping', () => {
   const M = REFERENCE_MARKER;
 
-  it('drops the declaration, selector item, at-rule and keyframes stop holding the marker', () => {
+  it('drops the declaration, selector item, at-rule and keyframes stop holding the marker under RSC', () => {
     const cssText = `color: ${M}; width: 1px; .a, .${M} { margin: 0; } .${M} { top: 0; } @media (${M}) { .c { top: 0; } } @keyframes k { from, ${M} { top: 0; left: ${M}; } ${M} { top: 1px; } }`;
     const kept = emitWebCss(
       'width: 1px; .a { margin: 0; } @keyframes k { from { top: 0; } }',
       '.s'
     );
     let actual: string[] = [];
-    jest.isolateModules(() => {
-      jest.doMock('../utils/serverReference', () => ({
-        ...jest.requireActual('../utils/serverReference'),
-        CAN_HOLD_REFERENCE: true,
-      }));
-      const { emitWebCss: emitServer } = require('./web-compile') as typeof import('./web-compile');
-      actual = emitServer(cssText, '.s');
-    });
+    const globals = globalThis as unknown as { __SERVER__: boolean };
+    const prev = globals.__SERVER__;
+    globals.__SERVER__ = true;
+    try {
+      jest.isolateModules(() => {
+        jest.doMock('../utils/isRsc', () => ({ IS_RSC: true }));
+        const { emitWebCss: emitRsc } = require('./web-compile') as typeof import('./web-compile');
+        actual = emitRsc(cssText, '.s');
+      });
+    } finally {
+      jest.dontMock('../utils/isRsc');
+      globals.__SERVER__ = prev;
+    }
 
     expect(actual).toEqual(kept);
+  });
+
+  it('does not scan or drop reference markers during plain SSR (IS_RSC false)', () => {
+    const globals = globalThis as unknown as { __SERVER__: boolean };
+    const prev = globals.__SERVER__;
+    globals.__SERVER__ = true;
+    let actual: string[] = [];
+    try {
+      jest.isolateModules(() => {
+        jest.doMock('../utils/isRsc', () => ({ IS_RSC: false }));
+        const { emitWebCss: emitSsr } = require('./web-compile') as typeof import('./web-compile');
+        actual = emitSsr(`color: ${M}; width: 1px;`, '.s');
+      });
+    } finally {
+      jest.dontMock('../utils/isRsc');
+      globals.__SERVER__ = prev;
+    }
+
+    expect(actual).toEqual([`.s{color:${M};width:1px;}`]);
   });
 });
 
@@ -1874,7 +1898,7 @@ describe('buildInterpKey', () => {
     const fragments: (FastPathFragment | null)[] = [];
     const filled = evaluateForFastPath(source, {}, undefined, compiler, fragments);
     if (!filled) throw new Error('expected resolved filled values');
-    return { source, filled, fragments };
+    return { _src: source, filled, fragments };
   };
 
   it('keeps the zero-allocation 1-slot fast path when there is no prefix, fragment, or NUL', () => {

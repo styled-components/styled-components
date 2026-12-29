@@ -805,5 +805,90 @@ describe('theming', () => {
         JSON.stringify(mainTheme)
       );
     });
+
+    it('does not deep-merge React elements when __NATIVE__ is true', () => {
+      const nativeGlobal = globalThis as { __NATIVE__?: boolean };
+      const priorNative = nativeGlobal.__NATIVE__;
+      nativeGlobal.__NATIVE__ = true;
+      try {
+        const outerNode = <div id="outer" />;
+        const innerNode = <span id="inner" />;
+        let received: DefaultTheme | undefined;
+        const Reader = () => {
+          received = useTheme();
+          return null;
+        };
+        render(
+          <ThemeProvider theme={{ node: outerNode }}>
+            <ThemeProvider theme={{ node: innerNode }}>
+              <Reader />
+            </ThemeProvider>
+          </ThemeProvider>
+        );
+        expect(received?.node).toBe(innerNode);
+      } finally {
+        nativeGlobal.__NATIVE__ = priorNative;
+      }
+    });
+
+    it('handles cyclic theme objects without throwing when __NATIVE__ is true', () => {
+      const nativeGlobal = globalThis as { __NATIVE__?: boolean };
+      const priorNative = nativeGlobal.__NATIVE__;
+      nativeGlobal.__NATIVE__ = true;
+      try {
+        const outer: Record<string, unknown> = { a: 1 };
+        outer.self = outer;
+        const inner: Record<string, unknown> = { b: 2 };
+        inner.self = inner;
+        let received: DefaultTheme | undefined;
+        const Reader = () => {
+          received = useTheme();
+          return null;
+        };
+        render(
+          <ThemeProvider theme={outer}>
+            <ThemeProvider theme={inner}>
+              <Reader />
+            </ThemeProvider>
+          </ThemeProvider>
+        );
+        expect(received?.a).toBe(1);
+        expect(received?.b).toBe(2);
+      } finally {
+        nativeGlobal.__NATIVE__ = priorNative;
+      }
+    });
+
+    it('preserves outer keys when an inner theme shares a plain object across sibling keys', () => {
+      const nativeGlobal = globalThis as { __NATIVE__?: boolean };
+      const priorNative = nativeGlobal.__NATIVE__;
+      nativeGlobal.__NATIVE__ = true;
+      try {
+        const shared = { accent: 'blue' };
+        const outer = {
+          primary: { base: 'white', accent: 'red' },
+          secondary: { base: 'black', accent: 'green' },
+        };
+        const inner = { primary: shared, secondary: shared };
+        let received: DefaultTheme | undefined;
+        const Reader = () => {
+          received = useTheme();
+          return null;
+        };
+        render(
+          <ThemeProvider theme={outer}>
+            <ThemeProvider theme={inner}>
+              <Reader />
+            </ThemeProvider>
+          </ThemeProvider>
+        );
+        expect(received).toEqual({
+          primary: { base: 'white', accent: 'blue' },
+          secondary: { base: 'black', accent: 'blue' },
+        });
+      } finally {
+        nativeGlobal.__NATIVE__ = priorNative;
+      }
+    });
   });
 });

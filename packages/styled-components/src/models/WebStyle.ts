@@ -117,12 +117,7 @@ export default class WebStyle {
     StyleSheet.registerId(componentId, baseStyle?.componentId);
   }
 
-  /**
-   * Produce per-level compiled CSS without writing any rules to the tag.
-   * Reuses `{ name, rules }` via `tupleCache` across client re-renders,
-   * concurrent siblings, SSR sheets, and RSC requests; the CSSOM write happens
-   * in {@link inject}.
-   */
+  /** @internal */
   generate(
     executionContext: ExecutionContext,
     styleSheet: StyleSheet,
@@ -143,15 +138,13 @@ export default class WebStyle {
         : (this.resolvedSource = synthesizeSourceForRuleSet(this.rules));
     const noInterps = !!source && !source.interpolations.length;
     const isStatic = noInterps && (!baseStyle || baseStyle.staticResult !== undefined);
-    let fastFilled: ReadonlyArray<string> | null = null;
+    let fastFilled: ReadonlyArray<string> | null = noInterps ? EMPTY_ARRAY : null;
     let fastFragments: (FastPathFragment | null)[] | null = null;
     let interpKey = compiler.hash;
     let localKf: ReadonlyArray<CompiledKeyframes> = EMPTY_LIST;
 
-    if (noInterps) {
-      fastFilled = EMPTY_ARRAY;
-    } else if (source) {
-      const bufs = this.filledBuffer || (this.filledBuffer = [[], [], []]);
+    if (!noInterps && source) {
+      const bufs = (this.filledBuffer ||= [[], [], []]);
       bufs[2].length = 0;
       const filled = evaluateForFastPath(
         source,
@@ -179,23 +172,28 @@ export default class WebStyle {
 
     const baseKf = baseGenerated?.keyframes ?? EMPTY_LIST;
     const keyframes = baseKf.length || localKf.length ? baseKf.concat(localKf) : EMPTY_LIST;
+    const isSingle = !baseStyle && !keyframes.length;
 
-    const cached = source && fastFilled ? this.tupleCache?.get(interpKey) : undefined;
-    if (cached?.cachedResult && !baseStyle && !keyframes.length) return cached.cachedResult;
+    if (!source || !fastFilled) {
+      return {
+        className: baseGenerated ? baseGenerated.className : '',
+        keyframes,
+        levels: baseGenerated ? baseGenerated.levels.slice() : [],
+      };
+    }
+
+    const cached = this.tupleCache?.get(interpKey);
+    if (cached?.cachedResult && isSingle) return cached.cachedResult;
 
     const levels = baseGenerated ? baseGenerated.levels.slice() : [];
     let className = baseGenerated ? baseGenerated.className : '';
-
-    if (!source || !fastFilled) {
-      return { className, keyframes, levels };
-    }
 
     let name: string | undefined;
     let rules: string[] = EMPTY_LIST;
     let emit: (() => string[]) | undefined;
     let entry = cached;
 
-    if (cached !== undefined) {
+    if (cached) {
       name = cached.name;
       rules =
         cached.rules ??
@@ -206,11 +204,12 @@ export default class WebStyle {
       const css = buildHashCSS(source.strings, fastFilled, fastFragments);
       if (css) {
         name = generateName(phash(phash(this.baseHash, compiler.hash), css) >>> 0);
+        const cache = this.tupleCache;
         if (
           IS_RSC &&
           source.interpolations.length > 0 &&
-          this.tupleCache !== undefined &&
-          this.tupleCache.size >= MAX_DYNAMIC_NAME_CACHE &&
+          cache !== undefined &&
+          cache.size >= MAX_DYNAMIC_NAME_CACHE &&
           getRscRequestState !== null &&
           getRscRequestState().styleElements.size > 0
         ) {
@@ -227,7 +226,7 @@ export default class WebStyle {
               compiler
             );
             fifoSet(
-              this.tupleCache || (this.tupleCache = new Map()),
+              (this.tupleCache ||= new Map()),
               capturedKey,
               { name: classNameForEmit, rules: emitted },
               MAX_DYNAMIC_NAME_CACHE
@@ -242,7 +241,7 @@ export default class WebStyle {
           if (!isStatic || this.staticCompiler !== undefined) {
             entry = { name, rules: needsRules ? rules : null };
             fifoSet(
-              this.tupleCache || (this.tupleCache = new Map()),
+              cache || (this.tupleCache = new Map()),
               interpKey,
               entry,
               MAX_DYNAMIC_NAME_CACHE
@@ -261,7 +260,7 @@ export default class WebStyle {
     }
 
     const result: GeneratedStyle = { className, keyframes, levels };
-    if (entry?.rules && !baseStyle && !keyframes.length) entry.cachedResult = result;
+    if (entry?.rules && isSingle) entry.cachedResult = result;
     return isStatic ? ((this.staticCompiler = compiler), (this.staticResult = result)) : result;
   }
 
@@ -280,19 +279,18 @@ export default class WebStyle {
     });
   }
 
+  /** @internal */
   inject(styleSheet: StyleSheet, generated: GeneratedStyle): string {
-    if (generated.keyframes.length > 0) flushKeyframes(styleSheet, generated.keyframes);
-    const levels = generated.levels;
-    for (let i = 0; i < levels.length; i++) {
-      const level = levels[i];
-      if (level.rules.length > 0 && !styleSheet.hasNameForId(level.componentId, level.name)) {
+    if (generated.keyframes.length) flushKeyframes(styleSheet, generated.keyframes);
+    for (const level of generated.levels) {
+      if (level.rules.length && !styleSheet.hasNameForId(level.componentId, level.name)) {
         styleSheet.insertRules(level.componentId, level.name, level.rules);
       }
     }
     return generated.className;
   }
 
-  /** Compute the inheritance plan and write any new rules to the sheet in one call. */
+  /** @internal */
   flush(executionContext: ExecutionContext, styleSheet: StyleSheet, compiler: Compiler): string {
     return this.inject(styleSheet, this.generate(executionContext, styleSheet, compiler));
   }

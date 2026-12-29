@@ -2,7 +2,7 @@ import { skipQuotedString } from '../../boolCondition';
 import { warnOnce } from '../dev';
 import { opToken, Token, TokenKind } from '../tokens';
 import { tokenizeFunctionArgs } from '../tokenize';
-import { ABSOLUTE_LENGTH_PX_PER_UNIT } from '../units';
+import { ABSOLUTE_LENGTH_PX_PER_UNIT, angleToDeg } from '../units';
 
 /**
  * Compile-time resolution for `min()` / `max()` / `clamp()` / `calc()`
@@ -616,13 +616,8 @@ function toNumeric(
   if (t.kind === TokenKind.Angle) {
     // Normalise to degrees so `calc(20deg * 2)` resolves to a bare-number
     // degree value the lch/oklch hue channel can consume.
-    const unit = t.unit || 'deg';
-    let deg: number;
-    if (unit === 'deg') deg = t.value;
-    else if (unit === 'rad') deg = (t.value * 180) / Math.PI;
-    else if (unit === 'grad') deg = t.value * 0.9;
-    else if (unit === 'turn') deg = t.value * 360;
-    else return null;
+    const deg = angleToDeg(t.value, t.unit || 'deg');
+    if (deg === null) return null;
     return { value: deg, unit: 'deg' };
   }
   if (t.kind === TokenKind.Ident) return identToNumeric(t.name, t.raw, permitNonFinite);

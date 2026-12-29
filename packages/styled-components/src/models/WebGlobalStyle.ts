@@ -1,7 +1,8 @@
 import { evaluateForFastPath, FastPathFragment, hasAnyFragment } from '../parser/compile';
 import { getSource, synthesizeSourceForRuleSet } from '../parser/source';
 import StyleSheet from '../sheet';
-import { type Placement, SERVER_PLACEMENT } from '../sheet/Order';
+import { groupForId } from '../sheet/GroupIDAllocator';
+import type { Placement } from '../sheet/Order';
 import { Compiler, ExecutionContext, RuleSet } from '../types';
 import isFunction from '../utils/isFunction';
 import isPlainObject from '../utils/isPlainObject';
@@ -34,9 +35,12 @@ function isStaticValue(val: unknown): boolean {
  */
 const registry = new WeakMap<StyleSheet, Map<string, InstanceMap>>();
 
+const getInstances = (styleSheet: StyleSheet, componentId: string): InstanceMap | undefined =>
+  registry.get(styleSheet)?.get(componentId);
+
 /** Test-only. Live instances sharing a component id on a sheet; bundles drop it as unused. */
 export function liveInstanceCount(styleSheet: StyleSheet, componentId: string): number {
-  return registry.get(styleSheet)?.get(componentId)?.size || 0;
+  return getInstances(styleSheet, componentId)?.size || 0;
 }
 
 export function getInstance(
@@ -44,7 +48,7 @@ export function getInstance(
   componentId: string,
   instance: string
 ): InstanceEntry | undefined {
-  return registry.get(styleSheet)?.get(componentId)?.get(instance);
+  return getInstances(styleSheet, componentId)?.get(instance);
 }
 
 export function deleteInstance(
@@ -60,13 +64,6 @@ export function deleteInstance(
   }
 }
 
-/**
- * Clear the id's group on the sheet and re-insert every surviving instance in
- * mount order (docs/global-styles.md "Rebuild order"). Must run
- * synchronously; no yielding between clear and re-insert. Only static entries
- * are named `componentId` (dynamic ones append the instance), and their CSS is
- * identical, so the first one is inserted alone.
- */
 function rebuildGroup(
   styleSheet: StyleSheet,
   componentId: string,
@@ -74,7 +71,6 @@ function rebuildGroup(
 ): void {
   styleSheet.clearRules(componentId);
   if (!instances) return;
-
   let staticInserted = false;
   for (const { name, placement, rules } of instances.values()) {
     if (name === componentId) {
@@ -94,12 +90,12 @@ export function removeInstance(
   rebuildGroup(styleSheet, componentId, deleteInstance(styleSheet, componentId, instance));
 }
 
-/** Write an instance's entry to the sheet: its keyframes first, then its rules. */
 export function writeInstance(
   styleSheet: StyleSheet,
   componentId: string,
   instance: string,
-  entry: InstanceEntry
+  entry: InstanceEntry,
+  kfPlacement?: Placement
 ): void {
   const { keyframes, name, placement, rules } = entry;
   let byId = registry.get(styleSheet);
@@ -107,23 +103,31 @@ export function writeInstance(
   let instances = byId.get(componentId);
   if (!instances) byId.set(componentId, (instances = new Map()));
   const prev = instances.get(instance);
-
-  const sharesName = name === componentId;
-  const known = sharesName && styleSheet.hasNameForId(componentId, componentId);
-  if (!known || !prev) {
-    flushKeyframes(styleSheet, keyframes, placement?.server ? SERVER_PLACEMENT : undefined);
-    instances.set(instance, entry);
-
-    if (sharesName || (styleSheet.server && !prev)) {
-      if (!known) styleSheet.insertRules(componentId, name, rules, placement);
-    } else if (
-      styleSheet.server ||
-      !prev ||
-      prev.rules.length !== rules.length ||
-      prev.rules.some((r, i) => r !== rules[i])
-    ) {
-      rebuildGroup(styleSheet, componentId, instances);
-    }
+  const isServer = styleSheet.server;
+  const isStatic = name === componentId;
+  const known = isStatic && styleSheet.hasNameForId(componentId, componentId);
+  if (known && prev) return;
+  flushKeyframes(styleSheet, keyframes, kfPlacement);
+  instances.set(instance, entry);
+  if (
+    !prev &&
+    !isServer &&
+    styleSheet.hasNameForId(componentId, name) &&
+    rules.length > 0 &&
+    (styleSheet.getTag().groupSizes[groupForId(componentId)] | 0) > 0 &&
+    (styleSheet.names.get(componentId)?.size ?? 0) > 1
+  ) {
+    return;
+  }
+  if (isStatic || (isServer && !prev)) {
+    if (!known) styleSheet.insertRules(componentId, name, rules, placement);
+  } else if (
+    isServer ||
+    !prev ||
+    prev.rules.length !== rules.length ||
+    prev.rules.some((r, i) => r !== rules[i])
+  ) {
+    rebuildGroup(styleSheet, componentId, instances);
   }
 }
 

@@ -11,7 +11,7 @@
  * Run: pnpm --filter styled-components bench:web -- order.bench
  */
 import { performance } from 'perf_hooks';
-import { makeGroupedTag } from '../sheet/GroupedTag';
+import { makeServerGroupedTag } from '../sheet/GroupedTag';
 import {
   createOrder,
   GROUP_KIND,
@@ -22,7 +22,6 @@ import {
   TIER,
 } from '../sheet/Order';
 import { createStreamFlush } from '../sheet/serverOrder';
-import { VirtualTag } from '../sheet/Tag';
 import { bench as _bench } from './bench-utils';
 
 const GROUPS = 1000;
@@ -34,12 +33,9 @@ const bench = (name: string, iterations: number, fn: (i: number) => void) =>
 /** An order of `count` client components defined in order, with a tag that follows its moves. */
 const buildSheet = (count: number) => {
   const order = createOrder();
-  const tag = makeGroupedTag(new VirtualTag(), order);
+  const tag = makeServerGroupedTag(order);
 
-  order.moveListener = {
-    afterMove: groups => tag.attachGroups(groups),
-    beforeMove: groups => tag.detachGroups(groups),
-  };
+  order.moveListener = { tag };
 
   for (let group = 1; group <= count; group++) {
     placeGroup(order, group, makeKey(TIER.client, group), GROUP_KIND.component);
@@ -165,7 +161,7 @@ describe('order', () => {
       const runMultiFlush = () => {
         const order = createOrder();
         const stream = (order.streamFlush = createStreamFlush(order));
-        const tag = makeGroupedTag(new VirtualTag(), order);
+        const tag = makeServerGroupedTag(order);
         let reemitMs = 0;
 
         for (let f = 0; f < flushes; f++) {

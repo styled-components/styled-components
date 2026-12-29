@@ -1126,7 +1126,7 @@ describe('CSS injection ordering', () => {
         }
       });
 
-      it('preserves key order and sortedByKey on bottom-up wrapper mount, matching SSR', () => {
+      it('preserves key order on bottom-up wrapper mount, matching SSR', () => {
         const Inner = styled.div`
           color: red;
         `;

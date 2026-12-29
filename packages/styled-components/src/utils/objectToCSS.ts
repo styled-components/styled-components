@@ -1,10 +1,9 @@
-import { staysOneField, wholeStatements } from '../parser/scan';
+import { normalize, staysOneField, wholeStatements } from '../parser/scan';
 import { isCssProduct } from '../parser/source';
 import addUnitIfNeeded from './addUnitIfNeeded';
 import hyphenate from './hyphenateStyleName';
 import isFunction from './isFunction';
 import isPlainObject from './isPlainObject';
-import { normalize } from './normalize';
 import { CAN_HOLD_REFERENCE, isServerOpaqueReference, referenceText } from './serverReference';
 
 const hasOwn = Object.prototype.hasOwnProperty;
@@ -61,20 +60,20 @@ function walkStyleObject(
       write('}');
       continue;
     }
-    const direct =
+    const isSlot =
       isFunction(val) || isCssProduct(val) || (CAN_HOLD_REFERENCE && isServerOpaqueReference(val));
-    const formatted = direct ? '' : addUnitIfNeeded(key, val);
-    if (!direct && !formatted) continue;
+    const out = isSlot ? val : addUnitIfNeeded(key, val);
+    if (!isSlot && !out) continue;
     write(hyphenate(key) + ':');
     if (
-      !direct &&
-      formatted.indexOf('\0') === -1 &&
-      (formatted.indexOf('//') === -1 || normalize('a:' + formatted) === 'a:' + formatted) &&
-      staysOneField(formatted)
+      isSlot ||
+      (out as string).includes('\0') ||
+      ((out as string).includes('//') && normalize('a:' + out) !== 'a:' + out) ||
+      !staysOneField(out as string)
     ) {
-      write(formatted);
-    } else if (!slot(direct ? val : formatted)) {
-      return false;
+      if (!slot(out)) return false;
+    } else {
+      write(out as string);
     }
     write(';');
   }

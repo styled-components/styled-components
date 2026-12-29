@@ -150,10 +150,7 @@ let groupedTag: ReturnType<typeof makeServerGroupedTag>;
 
 /** Wire the order's moves to the tag the way a sheet does. */
 const followMoves = () => {
-  order.moveListener = {
-    afterMove: groups => groupedTag.attachGroups(groups),
-    beforeMove: groups => groupedTag.detachGroups(groups),
-  };
+  order.moveListener = { tag: groupedTag };
 };
 
 const placeAll = (...groups: number[]) => {
@@ -177,7 +174,7 @@ it('inserts and retrieves rules by groups correctly', () => {
 
   groupedTag.insertRules(2, ['.g2-c {}', '.g2-d {}']);
 
-  expect(groupedTag.length).toBeGreaterThan(2);
+  expect(groupedTag.groupSizes.length).toBeGreaterThan(2);
   expect(groupedTag.tag.length).toBe(6);
 
   // Expect groups to contain inserted rules
@@ -211,14 +208,14 @@ it('inserts and deletes groups correctly', () => {
 });
 
 it('does supports large group numbers', () => {
-  const baseSize = groupedTag.length;
+  const baseSize = groupedTag.groupSizes.length;
   const group = 1 << 10;
   groupedTag.insertRules(group, ['.test {}']);
 
   // We expect the internal buffer to have grown beyond its initial size
-  expect(groupedTag.length).toBeGreaterThan(baseSize);
+  expect(groupedTag.groupSizes.length).toBeGreaterThan(baseSize);
 
-  expect(groupedTag.length).toBeGreaterThan(group);
+  expect(groupedTag.groupSizes.length).toBeGreaterThan(group);
   expect(groupedTag.tag.length).toBe(1);
   expect(groupedTag.indexOfGroup(group)).toBe(0);
   expect(groupedTag.getGroup(group)).toBe('.test {}/*!sc*/\n');

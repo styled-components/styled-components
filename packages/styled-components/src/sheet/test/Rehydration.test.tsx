@@ -6,6 +6,7 @@ import { SC_ATTR, SC_ATTR_ACTIVE, SC_ATTR_VERSION, SC_VERSION, SPLITTER } from '
 import { resetStyled } from '../../test/utils';
 import extractCSS from '../../utils/extractCSS';
 import { resetWarnOnce } from '../../utils/warnOnce';
+import { getGroup } from '../GroupedTag';
 import * as GroupIDAllocator from '../GroupIDAllocator';
 import { keyOf, makeKey, serverSeqOf, TIER } from '../Order';
 import { MARKER_RE, outputSheet, rehydrateSheet } from '../Rehydration';
@@ -475,9 +476,9 @@ describe('rehydrateSheet', () => {
     expect(sheet.instance.hasNameForId('idB', 'nameB')).toBe(true);
     // Populates the underlying tag
     expect(sheet.instance.getTag().tag.length).toBe(2);
-    expect(sheet.instance.getTag().getGroup(11)).toBe('.a {}/*!sc*/\n');
-    expect(sheet.instance.getTag().getGroup(22)).toBe('.b {}/*!sc*/\n');
-    expect(sheet.instance.getTag().getGroup(33)).toBe('');
+    expect(getGroup(sheet.instance.getTag(), 11)).toBe('.a {}/*!sc*/\n');
+    expect(getGroup(sheet.instance.getTag(), 22)).toBe('.b {}/*!sc*/\n');
+    expect(getGroup(sheet.instance.getTag(), 33)).toBe('');
     // Groups sit in the order their tags list them, not by number
     expect(idsInOrder(sheet.instance)).toEqual(['idA', 'empty', 'idB']);
     // Removes the old tags
@@ -553,14 +554,14 @@ describe('rehydrateSheet', () => {
     expect(overflowGroup).toBe(2);
     expect(u32OverflowGroup).toBe(3);
     expect(sOverflowGroup).toBe(5);
-    expect(sheet.getTag().length).toBeLessThanOrEqual(1024);
+    expect(sheet.getTag().groupSizes.length).toBeLessThanOrEqual(1024);
     expect(sheet.hasNameForId('sparseId', 's1')).toBe(true);
     expect(sheet.hasNameForId('overflowId', 'o1')).toBe(true);
     expect(sheet.hasNameForId('u32OverflowId', 'u1')).toBe(true);
     expect(sheet.hasNameForId('sOverflowId', 'so1')).toBe(true);
-    expect(sheet.getTag().getGroup(sparseGroup)).toBe('.sparse {}/*!sc*/\n');
-    expect(sheet.getTag().getGroup(overflowGroup)).toBe('.overflow {}/*!sc*/\n');
-    expect(sheet.getTag().getGroup(u32OverflowGroup)).toBe('.u32overflow {}/*!sc*/\n');
+    expect(getGroup(sheet.getTag(), sparseGroup)).toBe('.sparse {}/*!sc*/\n');
+    expect(getGroup(sheet.getTag(), overflowGroup)).toBe('.overflow {}/*!sc*/\n');
+    expect(getGroup(sheet.getTag(), u32OverflowGroup)).toBe('.u32overflow {}/*!sc*/\n');
     expect(keyOf(sheet._order, sparseGroup)).toBe(makeKey(TIER.client, 9999999));
     expect(serverSeqOf(keyOf(sheet._order, overflowGroup))).toBeUndefined();
     expect(keyOf(sheet._order, overflowGroup)).toBe(makeKey(TIER.client, 2147483649));
@@ -744,7 +745,7 @@ describe('rehydrateSheet', () => {
       expect(GroupIDAllocator.idForGroup(11)).toBe('shadowIdA');
       expect(sheet.hasNameForId('shadowIdA', 'shadowNameA')).toBe(true);
       expect(sheet.getTag().tag.length).toBe(1);
-      expect(sheet.getTag().getGroup(11)).toBe('.shadow-a {}/*!sc*/\n');
+      expect(getGroup(sheet.getTag(), 11)).toBe('.shadow-a {}/*!sc*/\n');
 
       // Verify the old tag was removed from shadow root
       expect(styleInShadow!.parentNode).toBe(null);
@@ -828,7 +829,7 @@ describe('adoption', () => {
   };
 
   const groupText = (sheet: StyleSheet, id: string) =>
-    sheet.getTag().getGroup(GroupIDAllocator.groupForId(id));
+    getGroup(sheet.getTag(), GroupIDAllocator.groupForId(id));
 
   describe('the key of a group', () => {
     it.each([
@@ -1352,8 +1353,7 @@ describe('late adoption while the document loads', () => {
   it('checks the target document readyState and DOMContentLoaded when a Document node is passed as target', () =>
     jest.isolateModulesAsync(async () => {
       const { default: Sheet } = await import('../Sheet');
-      const { makeGroupedTag } = await import('../GroupedTag');
-      const { makeTag } = await import('../Tag');
+      const { makeServerGroupedTag } = await import('../GroupedTag');
       setReadyState('complete');
       const iframe = document.createElement('iframe');
       document.body.appendChild(iframe);
@@ -1365,7 +1365,7 @@ describe('late adoption while the document loads', () => {
           isServer: false,
           target: iframeDoc as unknown as HTMLElement,
         });
-        sheet.tag = makeGroupedTag(makeTag({ isServer: true }), sheet._order);
+        sheet.tag = makeServerGroupedTag(sheet._order);
         iframeDoc.body.innerHTML = serverTag(
           '.doc-late {}',
           'data-styled.g7[id="docLate"]{content:"late,"}'
@@ -1586,11 +1586,11 @@ describe('in-place SSR style adoption', () => {
       expect(sheet.hasNameForId('idA', 'nameA')).toBe(true);
       expect(sheet.hasNameForId('idB', 'nameB')).toBe(true);
       expect(idsInOrder(sheet)).toEqual(['idA', 'empty', 'idB']);
-      expect(sheet.getTag().getGroup(11)).toBe(
+      expect(getGroup(sheet.getTag(), 11)).toBe(
         '.a {color: red;}/*!sc*/\n.a:hover {color: blue;}/*!sc*/\n'
       );
-      expect(sheet.getTag().getGroup(33)).toBe('');
-      expect(sheet.getTag().getGroup(22)).toBe('.b {color: green;}/*!sc*/\n');
+      expect(getGroup(sheet.getTag(), 33)).toBe('');
+      expect(getGroup(sheet.getTag(), 22)).toBe('.b {color: green;}/*!sc*/\n');
       expect(extractCSS(sheet)).not.toContain('data-styled.g');
       expect(extractCSS(sheet)).toContain('.a {color: red;}');
       expect(extractCSS(sheet)).toContain('.b {color: green;}');
@@ -1616,19 +1616,25 @@ describe('in-place SSR style adoption', () => {
     // Insert a new dynamic rule into group A
     sheet.insertRules('A', 'a2', ['.a2 { color: pink; }']);
     expect(document.head.querySelectorAll('style')).toHaveLength(1);
-    expect(sheet.getTag().getGroup(1)).toBe('.a {color: red;}/*!sc*/\n.a2 {color: pink;}/*!sc*/\n');
+    expect(getGroup(sheet.getTag(), 1)).toBe(
+      '.a {color: red;}/*!sc*/\n.a2 {color: pink;}/*!sc*/\n'
+    );
 
     // Reorder A after B (triggers detachGroups + attachGroups)
     sheet.learn('A', 'B');
     expect(idsInOrder(sheet)).toEqual(['B', 'A']);
-    expect(sheet.getTag().getGroup(1)).toBe('.a {color: red;}/*!sc*/\n.a2 {color: pink;}/*!sc*/\n');
-    expect(sheet.getTag().getGroup(2)).toBe('.b {color: blue;}/*!sc*/\n');
+    expect(getGroup(sheet.getTag(), 1)).toBe(
+      '.a {color: red;}/*!sc*/\n.a2 {color: pink;}/*!sc*/\n'
+    );
+    expect(getGroup(sheet.getTag(), 2)).toBe('.b {color: blue;}/*!sc*/\n');
     expect(extractCSS(sheet)).not.toContain('data-styled.g');
 
     // Clear group B
     sheet.clearRules('B');
-    expect(sheet.getTag().getGroup(2)).toBe('');
-    expect(sheet.getTag().getGroup(1)).toBe('.a {color: red;}/*!sc*/\n.a2 {color: pink;}/*!sc*/\n');
+    expect(getGroup(sheet.getTag(), 2)).toBe('');
+    expect(getGroup(sheet.getTag(), 1)).toBe(
+      '.a {color: red;}/*!sc*/\n.a2 {color: pink;}/*!sc*/\n'
+    );
   });
 
   it('promotes the first head tag in place and adopts a second server tag into it', () => {
@@ -1645,8 +1651,8 @@ describe('in-place SSR style adoption', () => {
     expect(first.getAttribute(SC_ATTR)).toBe(SC_ATTR_ACTIVE);
     expect(sheet.hasNameForId('A', 'a1')).toBe(true);
     expect(sheet.hasNameForId('B', 'b1')).toBe(true);
-    expect(sheet.getTag().getGroup(1)).toBe('.a {color: red;}/*!sc*/\n');
-    expect(sheet.getTag().getGroup(2)).toBe('.b {color: blue;}/*!sc*/\n');
+    expect(getGroup(sheet.getTag(), 1)).toBe('.a {color: red;}/*!sc*/\n');
+    expect(getGroup(sheet.getTag(), 2)).toBe('.b {color: blue;}/*!sc*/\n');
   });
 
   it('promotes a server tag directly inside a ShadowRoot when target is that ShadowRoot', () => {
@@ -1673,7 +1679,7 @@ describe('in-place SSR style adoption', () => {
       expect(shadowRoot.querySelectorAll('style')).toHaveLength(1);
       expect(shadowRoot.querySelector('style')).toBe(original);
       expect(original.getAttribute(SC_ATTR)).toBe(SC_ATTR_ACTIVE);
-      expect(sheet.getTag().getGroup(4)).toBe('.s {color: purple;}/*!sc*/\n');
+      expect(getGroup(sheet.getTag(), 4)).toBe('.s {color: purple;}/*!sc*/\n');
     } finally {
       insertSpy.mockRestore();
       document.body.removeChild(host);
@@ -1692,7 +1698,7 @@ describe('in-place SSR style adoption', () => {
     expect(bodyStyle.hasAttribute('data-sc-adopted')).toBe(true);
     expect(bodyStyle.textContent).toBe('');
     expect(document.head.querySelector(`style[${SC_ATTR}="${SC_ATTR_ACTIVE}"]`)).not.toBeNull();
-    expect(sheet.getTag().getGroup(1)).toBe('.a {color: red;}/*!sc*/\n');
+    expect(getGroup(sheet.getTag(), 1)).toBe('.a {color: red;}/*!sc*/\n');
 
     document.head.innerHTML = serverTag(
       '.a1 { color: red; }',

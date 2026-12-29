@@ -706,8 +706,8 @@ describe('Wave 3/4 query, supports, and container regression tests', () => {
     expect(matchMedia('(resolution = 2dppx)', makeEnv({ pixelRatio: 2 }))).toBe(true);
   });
 
-  // MQ4 §3.1: `not style(--a: 1) and style(--b: 2)` negates only the first term.
-  it('does not treat `not style(...)` as media-type negation across `and`', () => {
+  // MQ4 §3.1: unparenthesized `not style(...)` cannot mix with `and`; parenthesize to negate one term.
+  it('rejects unparenthesized `not style(...)` across `and`', () => {
     const env = makeEnv({
       customProperties: new Map([
         ['--a', '1'],
@@ -718,6 +718,12 @@ describe('Wave 3/4 query, supports, and container regression tests', () => {
     expect(
       matchMedia(
         'not style(--a: 1) and style(--b: 2)',
+        makeEnv({ customProperties: new Map([['--b', '2']]) })
+      )
+    ).toBe(false);
+    expect(
+      matchMedia(
+        '(not style(--a: 1)) and style(--b: 2)',
         makeEnv({ customProperties: new Map([['--b', '2']]) })
       )
     ).toBe(true);

@@ -1,5 +1,4 @@
 import { GLOBAL_ID_PREFIX, KEYFRAMES_ID_PREFIX } from '../constants';
-import styledError from '../utils/error';
 import { warnOnce } from '../utils/warnOnce';
 import {
   baseGroupOf,
@@ -50,18 +49,20 @@ export const enum EdgeBit {
 }
 
 /**
- * Called around every move so the tag can take rules out of their old offsets and put them back at the new ones.
+ * Sheet whose current tag detaches moved groups before a reorder and reattaches them afterward.
  * @internal
  */
 export interface MoveListener {
   /** @internal */
-  afterMove(groups: readonly number[]): void;
-  /** @internal */
-  beforeMove(groups: readonly number[]): void;
+  tag?:
+    | {
+        attachGroups(groups: readonly number[]): void;
+        detachGroups(groups: readonly number[]): void;
+      }
+    | undefined;
 }
 
 const KEY_STRIDE = 2 ** 32;
-const EMPTY_POS = new Uint32Array(0);
 
 /** One number sorting by tier, then seq. */
 export const makeKey = (tier: Tier, seq: number): number => tier * KEY_STRIDE + seq;
@@ -99,8 +100,8 @@ export interface Order {
   moveListener?: MoveListener | undefined;
   /** The groups in output order. @internal */
   posList: number[];
-  /** Dense 1-based position indices into `posList` indexed by group number (`0` when unpositioned). @internal */
-  posOf: Uint32Array;
+  /** Dense 1-based position indices into `posList` indexed by group number (`undefined` or `0` when unpositioned). @internal */
+  posOf: number[];
   /** True once the first rehydration ran, so later adoption is late adoption. @internal */
   rehydrated: boolean;
   /** Server sheets: streaming flush bookkeeping, undefined for browser sheets. @internal */
@@ -112,7 +113,7 @@ export const createOrder = (): Order => ({
   edges: new Map(),
   keyOfArr: [],
   posList: [],
-  posOf: EMPTY_POS,
+  posOf: [],
   rehydrated: false,
 });
 
@@ -141,10 +142,8 @@ export const isSettled = (order: Order, outer: number, inner: number): boolean =
 export const resetOrder = (order: Order): void => {
   if (__SERVER__) order.streamFlush?.reset();
   order.edges.clear();
-  order.keyOfArr.length = 0;
   if (__DEV__) order.layerGroups = undefined;
-  order.posList.length = 0;
-  order.posOf = EMPTY_POS;
+  order.posList.length = order.posOf.length = order.keyOfArr.length = 0;
   order.rehydrated = false;
 };
 
@@ -213,17 +212,6 @@ const recordKey = (order: Order, group: number, key: number, kind: GroupKind): v
   if (__SERVER__) order.streamFlush?.recordKind(group, kind);
 };
 
-/** Grow a `Uint32Array` by powers of two until `index` is in range. @internal */
-export const growUint32 = (buf: Uint32Array, index: number): Uint32Array => {
-  let next = buf.length || 16;
-  while (index >= next) {
-    if ((next <<= 1) >= 1 << 30) throw styledError(16, `${index}`);
-  }
-  const grown = new Uint32Array(next);
-  grown.set(buf);
-  return grown;
-};
-
 /**
  * Right after the positioned group with the greatest position among those whose key is not larger
  * (a tie keeps arrival order), floored by `minAt` and any flushed server sheet floor; `forceFloor`
@@ -231,18 +219,16 @@ export const growUint32 = (buf: Uint32Array, index: number): Uint32Array => {
  */
 const insertByKey = (order: Order, group: number, minAt = 0, forceFloor = false): number => {
   const { posList } = order;
-  let at = -1;
+  let at = minAt;
 
   if (!forceFloor) {
     const key = keyOf(order, group);
     at = posList.length;
-    while (at > 0 && keyOf(order, posList[at - 1]) > key) at--;
+    while (at > minAt && keyOf(order, posList[at - 1]) > key) at--;
   }
 
-  const base = at > minAt ? at : minAt;
-  const target = __SERVER__ && order.streamFlush ? order.streamFlush.floorAfter(base, group) : base;
+  const target = __SERVER__ && order.streamFlush ? order.streamFlush.floorAfter(at, group) : at;
 
-  if (group >= order.posOf.length) order.posOf = growUint32(order.posOf, group);
   if (target === posList.length) posList.push(group);
   else posList.splice(target, 0, group);
   reindex(order, target);
@@ -276,7 +262,7 @@ export const collectReachable = (
       const exts = extGroupsOf(curr);
       if (exts) {
         for (const ext of exts) {
-          if (hasGroup(order, ext) && !hasEdge(order, curr, ext, EdgeBit.Pinned)) {
+          if (order.posOf[ext] && !hasEdge(order, curr, ext, EdgeBit.Pinned)) {
             pinGroup(order, ext);
           }
           visited.add(ext);
@@ -287,7 +273,7 @@ export const collectReachable = (
     const adj = order.edges.get(curr);
     if (adj) {
       for (const [next, bits] of adj) {
-        if (bits & mask && positionOf(order, next) <= limit) {
+        if (bits & mask && (order.posOf[next] | 0) - 1 <= limit) {
           visited.add(next);
           if (next === target) return visited;
         }
@@ -308,22 +294,14 @@ const moveAfter = (order: Order, moving: Set<number>, target: number | null): vo
   const { moveListener, posList } = order;
   const groups: number[] = [];
   const rest: number[] = [];
-
-  for (let i = 0; i < posList.length; i++) {
-    const candidate = posList[i];
-    (moving.has(candidate) ? groups : rest).push(candidate);
-  }
-
+  for (const candidate of posList) (moving.has(candidate) ? groups : rest).push(candidate);
   const layersBefore = __DEV__ ? layerOrder(order) : undefined;
-
-  moveListener?.beforeMove(groups);
-
+  const tag = moveListener?.tag;
+  tag?.detachGroups(groups);
   rest.splice(target === null ? rest.length : rest.indexOf(target) + 1, 0, ...groups);
   order.posList = rest;
   reindex(order, 0);
-
-  moveListener?.afterMove(groups);
-
+  tag?.attachGroups(groups);
   if (__DEV__ && layersBefore !== undefined) {
     const layersAfter = layerOrder(order);
     if (layersAfter !== undefined && layersAfter.join() !== layersBefore.join()) {
@@ -335,7 +313,6 @@ const moveAfter = (order: Order, moving: Set<number>, target: number | null): vo
   }
 };
 
-/** True when `(outer, inner)` is already settled, upgrading an existing learned edge when `pinned` is true. */
 const alreadySettled = (order: Order, outer: number, inner: number, pinned: boolean): boolean => {
   const adj = order.edges.get(inner);
   const bits = adj?.get(outer) ?? 0;
@@ -346,7 +323,6 @@ const alreadySettled = (order: Order, outer: number, inner: number, pinned: bool
 
 const learnEdge = (order: Order, outer: number, inner: number, pinned: boolean): LearnResult => {
   if (outer === inner || alreadySettled(order, outer, inner, pinned)) return 'settled';
-
   pinExtensions(order, outer);
   if (alreadySettled(order, outer, inner, pinned)) return 'settled';
 
@@ -369,27 +345,25 @@ const learnEdge = (order: Order, outer: number, inner: number, pinned: boolean):
     }
     for (const group of members) {
       const adj = order.edges.get(group);
-      if (!adj) continue;
-      for (const [other, bits] of adj) {
-        if (bits === EdgeBit.Learned && members.has(other)) adj.delete(other);
+      if (adj) {
+        for (const [other, bits] of adj) {
+          if (bits === EdgeBit.Learned && members.has(other)) adj.delete(other);
+        }
+        if (!adj.size) order.edges.delete(group);
       }
-      if (!adj.size) order.edges.delete(group);
     }
   }
 
   let innerPos = positionOf(order, inner);
   if (innerPos === -1) innerPos = insertByKey(order, inner);
-
   const outerPos = positionOf(order, outer);
-  if (outerPos === -1) {
-    insertByKey(order, outer, innerPos + 1, pinned);
-  } else if (outerPos < innerPos) {
+  if (outerPos === -1) insertByKey(order, outer, innerPos + 1, pinned);
+  else if (outerPos < innerPos) {
     moveAfter(order, collectReachable(order, outer, EdgeBit.Outer, innerPos), inner);
   }
 
   setEdge(order, inner, outer, pinned ? EdgeBit.Pinned : EdgeBit.Learned);
   if (__SERVER__) order.streamFlush?.onEdge(inner);
-
   return 'stored';
 };
 
@@ -427,9 +401,9 @@ const pinExtensions = (order: Order, root: number): void => {
  */
 export const placeGroup = (order: Order, group: number, key: number, kind: GroupKind): void => {
   recordKey(order, group, key, kind);
-  if (hasGroup(order, group)) return;
+  if (order.posOf[group]) return;
   pinGroup(order, group);
-  if (!hasGroup(order, group)) insertByKey(order, group);
+  if (!order.posOf[group]) insertByKey(order, group);
 };
 
 /**
@@ -447,13 +421,11 @@ export const adoptGroup = (
   late: boolean
 ): void => {
   recordKey(order, group, key, kind);
-
-  if (!hasGroup(order, group)) {
-    if (late && kind !== GROUP_KIND.component) insertByKey(order, group);
-    else insertByKey(order, group, order.posList.length, true);
-  } else if (full && kind === GROUP_KIND.component) {
-    pinExtensions(order, group);
-    moveAfter(order, collectReachable(order, group, EdgeBit.Outer), null);
+  if (order.posOf[group]) {
+    if (full && !kind) moveToEnd(order, group);
+  } else {
+    const byKey = late && kind;
+    insertByKey(order, group, byKey ? 0 : order.posList.length, !byKey);
   }
 };
 
@@ -469,9 +441,12 @@ export const learnOrder = (order: Order, outer: number, inner: number): LearnRes
   return learnEdge(order, outer, inner, false);
 };
 
-/** Moves the group and its carry set to the end of the positions, or appends an unpositioned group. @internal */
+/**
+ * Moves the group and its carry set to the end of the positions, or appends an unpositioned group.
+ * @internal
+ */
 export const moveToEnd = (order: Order, group: number): void => {
-  if (hasGroup(order, group)) {
+  if (order.posOf[group]) {
     pinExtensions(order, group);
     moveAfter(order, collectReachable(order, group, EdgeBit.Outer), null);
   } else {
@@ -488,7 +463,7 @@ export const cloneOrder = (order: Order): Order => {
     edges,
     keyOfArr: order.keyOfArr.slice(),
     posList: order.posList.slice(),
-    posOf: order.posOf.length ? order.posOf.slice() : EMPTY_POS,
+    posOf: order.posOf.slice(),
     rehydrated: false,
   };
 

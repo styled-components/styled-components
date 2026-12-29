@@ -23,6 +23,5 @@
 
 ## configureServerStyles
 
-- `configureServerStyles({ namespace, plugins })` sets both process-wide starting values for server components; both are optional and a call replaces both (a later call with only `plugins` clears the namespace).
-- Server components only: client components take the namespace from a client `StyleSheetManager` with the same value, which yields the same class for a shared component.
-- Holder storage, call placement and the one-value-per-process rule: [react.md](react.md) "configureServerStyles".
+- Process-wide server-component defaults, storage, and call placement: [react.md](react.md) "configureServerStyles".
+- A later call omitting `namespace` (for example `{ plugins }`) clears it; passing the same `namespace` to a client `StyleSheetManager` yields the same class for a shared component.

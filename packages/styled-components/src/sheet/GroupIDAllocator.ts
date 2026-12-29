@@ -42,9 +42,7 @@ export const groupForId = (id: string): number => {
   return bindGroup(id, nextFreeGroup++);
 };
 
-export const idForGroup = (group: number): void | string => {
-  return reverseRegister.get(group);
-};
+export const idForGroup = (group: number): void | string => reverseRegister.get(group);
 
 /** Records the name a component's author gave it, for development warnings that name it. */
 export const registerLabel = (id: string, label: string): void => {
@@ -84,14 +82,10 @@ export const registerBase = (id: string, baseId: string): void => {
 
   if (oldBase !== undefined) {
     const oldExts = extensionsRegister.get(oldBase);
-    if (oldExts) {
-      oldExts.delete(group);
-      if (!oldExts.size) extensionsRegister.delete(oldBase);
-    }
+    if (oldExts && (oldExts.delete(group), !oldExts.size)) extensionsRegister.delete(oldBase);
   }
 
   baseRegister.set(group, baseGroup);
-
   let exts = extensionsRegister.get(baseGroup);
   if (!exts) extensionsRegister.set(baseGroup, (exts = new Set()));
   exts.add(group);

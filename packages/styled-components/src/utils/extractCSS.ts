@@ -1,5 +1,6 @@
 import { mainSheet } from '../models/StyleSheetManager';
 import StyleSheet from '../sheet';
+import { getGroup } from '../sheet/GroupedTag';
 import { idForGroup } from '../sheet/GroupIDAllocator';
 import { escapeCssForStyleTag } from './escapeStyleSink';
 
@@ -29,7 +30,7 @@ export default function extractCSS(sheet: StyleSheet = mainSheet): string {
     const group = posList[i];
     if ((sizes[group] | 0) === 0) continue;
     if (idForGroup(group) === undefined) continue;
-    css += tag.getGroup(group);
+    css += getGroup(tag, group);
   }
   return escapeCssForStyleTag(css);
 }

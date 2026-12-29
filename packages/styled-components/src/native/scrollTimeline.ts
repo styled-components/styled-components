@@ -687,9 +687,10 @@ export function useScrollTimelinePublisher(
   const stateRef = React.useRef<PublisherState | null>(null);
   const [version, setVersion] = React.useState(0);
 
+  const axis = namedDecl?.axis ?? 'block';
   if (active && stateRef.current === null) {
     stateRef.current = {
-      entry: createScrollTimelineEntry(namedDecl?.axis ?? 'block'),
+      entry: createScrollTimelineEntry(axis),
       contentW: 0,
       contentH: 0,
       frame: null,
@@ -699,6 +700,9 @@ export function useScrollTimelinePublisher(
   }
   const state = stateRef.current;
   const entry = active ? (state?.entry ?? null) : null;
+  if (entry !== null && entry.axis !== axis) {
+    entry.axis = axis;
+  }
   const horizontal = elementProps.horizontal === true;
   const hostAttachRef = useComposedRef<unknown>(
     inst => {
@@ -745,7 +749,7 @@ export function useScrollTimelinePublisher(
             nearest: entry,
             named: name !== undefined ? { ...parent.named, [name]: entry } : parent.named,
           },
-    [entry, name, parent, version, viewTimelineVersion]
+    [axis, entry, name, parent, version, viewTimelineVersion]
   );
 
   if (!active || state === null || entry === null || contextValue === null) {

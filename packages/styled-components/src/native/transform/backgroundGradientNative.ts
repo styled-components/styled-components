@@ -8,6 +8,7 @@ import {
 import { cssColorRawToRnStyleValue } from './shorthandHelpers';
 import { tokenize } from './tokenize';
 import { Token } from './tokens';
+import { angleToDeg } from './units';
 
 const LINEAR_GRADIENT_DIRECTION_REGEX =
   /^to\s+(?:top|bottom|left|right)(?:\s+(?:top|bottom|left|right))?$/i;
@@ -16,20 +17,7 @@ const LINEAR_GRADIENT_ANGLE_UNIT_REGEX = /^([+-]?\d*\.?\d+)(deg|grad|rad|turn)$/
 function getAngleInDegrees(angle: string): number | null {
   const match = angle.match(LINEAR_GRADIENT_ANGLE_UNIT_REGEX);
   if (!match) return null;
-  const numericValue = parseFloat(match[1]);
-  const unit = match[2].toLowerCase();
-  switch (unit) {
-    case 'deg':
-      return numericValue;
-    case 'grad':
-      return numericValue * 0.9;
-    case 'rad':
-      return (numericValue * 180) / Math.PI;
-    case 'turn':
-      return numericValue * 360;
-    default:
-      return null;
-  }
+  return angleToDeg(parseFloat(match[1]), match[2].toLowerCase());
 }
 
 function directionKeywordToDirectionField(direction: string): string | null {

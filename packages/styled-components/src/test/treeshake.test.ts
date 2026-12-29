@@ -846,11 +846,10 @@ describe('sheet streaming and reconstruction tree-shaking', () => {
     return sources;
   };
 
-  it('drops Tag.ts, serverOrder.ts, reconstructSheet.ts, ScStyle.ts, and ServerStyleSheet.tsx from a default consumer bundle', async () => {
+  it('drops serverOrder.ts, reconstructSheet.ts, ScStyle.ts, and ServerStyleSheet.tsx from a default consumer bundle', async () => {
     const sources = await mappedSources();
 
     expect(sources.has('src/sheet/Order.ts')).toBe(true);
-    expect(sources.has('src/sheet/Tag.ts')).toBe(false);
     expect(sources.has('src/sheet/serverOrder.ts')).toBe(false);
     expect(sources.has('src/sheet/reconstructSheet.ts')).toBe(false);
     expect(sources.has('src/models/ScStyle.ts')).toBe(false);
@@ -1024,7 +1023,7 @@ describe('bundle size', () => {
     // joined onto root-anchored selectors, `keyframes` reading fragments and style objects the
     // way a styled template does, and the sheet's cascade order (wrappers after what they wrap,
     // tiers, cycle refusal).
-    expect(sizeKB).toBeLessThan(17.9);
+    expect(sizeKB).toBeLessThan(17.25);
   });
   it('production bundle size with real bundler tree-shaking', async () => {
     const zlib = require('zlib');
@@ -1071,7 +1070,7 @@ describe('bundle size', () => {
     // the automatic `view-transition-class` and chain-wide `container-name`, `keyframes`
     // reading fragments and style objects the way a styled template does, and the sheet's
     // cascade order, which every client sheet runs.
-    expect(sizeKB).toBeLessThan(15.75);
+    expect(sizeKB).toBeLessThan(15.1);
   }, 30000);
 });
 

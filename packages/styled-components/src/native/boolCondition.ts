@@ -1,4 +1,11 @@
-import { CLOSE_PAREN, DOUBLE_QUOTE, isWS, OPEN_PAREN, SINGLE_QUOTE } from '../utils/charCodes';
+import {
+  CLOSE_PAREN,
+  DOUBLE_QUOTE,
+  isSpace,
+  isWS,
+  OPEN_PAREN,
+  SINGLE_QUOTE,
+} from '../utils/charCodes';
 
 /** Three-valued CSS boolean result: `null` represents unknown / invalid grammar. */
 export type Tri = boolean | null;
@@ -95,7 +102,7 @@ export function splitTopLevelKeyword(s: string): BoolSplit | null {
       i + 3 <= len &&
       (s.charCodeAt(i + 1) | 0x20) === 0x6e /* n */ &&
       (s.charCodeAt(i + 2) | 0x20) === 0x64 /* d */ &&
-      (i + 3 === len || isWS(s.charCodeAt(i + 3)) || s.charCodeAt(i + 3) === OPEN_PAREN)
+      (i + 3 === len || isSpace(s.charCodeAt(i + 3)))
     ) {
       if (op === 'or') return null;
       op = 'and';
@@ -106,7 +113,7 @@ export function splitTopLevelKeyword(s: string): BoolSplit | null {
       lc0 === 0x6f /* o */ &&
       i + 2 <= len &&
       (s.charCodeAt(i + 1) | 0x20) === 0x72 /* r */ &&
-      (i + 2 === len || isWS(s.charCodeAt(i + 2)) || s.charCodeAt(i + 2) === OPEN_PAREN)
+      (i + 2 === len || isSpace(s.charCodeAt(i + 2)))
     ) {
       if (op === 'and') return null;
       op = 'or';

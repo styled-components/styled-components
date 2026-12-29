@@ -55,9 +55,11 @@ import { getColorMathPack } from '../features/registry';
 import { tokenize } from '../transform/tokenize';
 import { TokenKind } from '../transform/tokens';
 import { getRN } from '../responsive';
+import { hexNibble, oklabToRgb, srgbToOklab } from '../oklab';
 import { NativeStyleContext } from '../NativeStyleContext';
 import {
   buildScrollProgressNode,
+  getAnimatedComponentCached,
   resolveTimelineEntry,
   scrollTimelineKey,
   type ScrollTimelineContextValue,
@@ -113,22 +115,10 @@ function describeTransform(value: unknown): string {
   );
 }
 
-const animatedComponentCache = new WeakMap<object, NativeTarget>();
-
 function wrapTarget(target: NativeTarget): NativeTarget {
-  const Animated = getAnimated();
-  if (!Animated) return target;
-  // String element types like 'View' aren't directly wrappable. Pass
-  // them through; current RN versions tolerate Animated.Values on host
-  // elements through the AnimatedComponent wrapper applied during
-  // reconciliation.
   if (typeof target === 'string') return target;
-  const cached = animatedComponentCache.get(target);
-  if (cached) return cached;
   try {
-    const wrapped: NativeTarget = Animated.createAnimatedComponent(target);
-    animatedComponentCache.set(target, wrapped);
-    return wrapped;
+    return getAnimatedComponentCached(target) ?? target;
   } catch {
     return target;
   }
@@ -1254,7 +1244,7 @@ function applyTransitions(
     // for length-percentage props that resolve to an `AnimatedInterpolation`,
     // even when the value would compute to the static `next`.
     const inDiscreteFlip = state.discrete !== undefined && state.discrete.flipTimeout !== null;
-    if (!changeStarted && state.active === null && !inDiscreteFlip) continue;
+    if (state.active === null && !inDiscreteFlip) continue;
     if (state.discrete !== undefined) {
       if (overrides === null) overrides = {};
       overrides[k] = state.discrete.shown;
@@ -1449,93 +1439,28 @@ function processNativeColor(s: string): number | null {
  * (discrete interpolation) as the documented fallback for genuinely
  * unparseable colors.
  */
-function nibble(c: number): number {
-  if (c >= 48 && c <= 57) return c - 48;
-  if (c >= 65 && c <= 70) return c - 55;
-  if (c >= 97 && c <= 102) return c - 87;
-  return -1;
-}
-
-function srgbToLinear(v: number): number {
-  const x = v < 0 ? 0 : v > 1 ? 1 : v;
-  return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
-}
-
-function linearToSrgb(v: number): number {
-  const x = v < 0 ? 0 : v > 1 ? 1 : v;
-  return x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055;
-}
-
-function srgbToOklab(
-  r: number,
-  g: number,
-  b: number,
-  alpha: number
-): { L: number; a: number; b: number; alpha: number } {
-  const rLin = srgbToLinear(r);
-  const gLin = srgbToLinear(g);
-  const bLin = srgbToLinear(b);
-  const l = 0.4122214708 * rLin + 0.5363325363 * gLin + 0.0514459929 * bLin;
-  const m = 0.2119034982 * rLin + 0.6806995451 * gLin + 0.1073969566 * bLin;
-  const s = 0.0883024619 * rLin + 0.2817188376 * gLin + 0.6299787005 * bLin;
-  const l_ = Math.cbrt(l);
-  const m_ = Math.cbrt(m);
-  const s_ = Math.cbrt(s);
-  return {
-    L: 0.2104542553 * l_ + 0.793617785 * m_ - 0.0040720468 * s_,
-    a: 1.9779984951 * l_ - 2.428592205 * m_ + 0.4505937099 * s_,
-    b: 0.0259040371 * l_ + 0.7827717662 * m_ - 0.808675766 * s_,
-    alpha,
-  };
-}
-
-function oklabToRgb(
-  L: number,
-  a: number,
-  b: number,
-  alpha: number
-): { a: number; b: number; g: number; r: number } {
-  if (L >= 1) return { r: 1, g: 1, b: 1, a: alpha };
-  if (L <= 0) return { r: 0, g: 0, b: 0, a: alpha };
-  const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
-  const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
-  const s_ = L - 0.0894841775 * a - 1.291485548 * b;
-  const l = l_ * l_ * l_;
-  const m = m_ * m_ * m_;
-  const s = s_ * s_ * s_;
-  const lr = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
-  const lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
-  const lb = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
-  return {
-    r: linearToSrgb(lr),
-    g: linearToSrgb(lg),
-    b: linearToSrgb(lb),
-    a: alpha,
-  };
-}
-
 function parseHexColor(t: string): RGBA255 | null {
   const len = t.length;
   if (len === 4 || len === 5) {
-    const nr = nibble(t.charCodeAt(1));
-    const ng = nibble(t.charCodeAt(2));
-    const nb = nibble(t.charCodeAt(3));
-    const na = len === 5 ? nibble(t.charCodeAt(4)) : 15;
+    const nr = hexNibble(t.charCodeAt(1));
+    const ng = hexNibble(t.charCodeAt(2));
+    const nb = hexNibble(t.charCodeAt(3));
+    const na = len === 5 ? hexNibble(t.charCodeAt(4)) : 15;
     if (nr < 0 || ng < 0 || nb < 0 || na < 0) return null;
     return { r: nr * 17, g: ng * 17, b: nb * 17, a: len === 5 ? (na * 17) / 255 : 1 };
   }
   if (len === 7 || len === 9) {
-    const r1 = nibble(t.charCodeAt(1));
-    const r2 = nibble(t.charCodeAt(2));
-    const g1 = nibble(t.charCodeAt(3));
-    const g2 = nibble(t.charCodeAt(4));
-    const b1 = nibble(t.charCodeAt(5));
-    const b2 = nibble(t.charCodeAt(6));
+    const r1 = hexNibble(t.charCodeAt(1));
+    const r2 = hexNibble(t.charCodeAt(2));
+    const g1 = hexNibble(t.charCodeAt(3));
+    const g2 = hexNibble(t.charCodeAt(4));
+    const b1 = hexNibble(t.charCodeAt(5));
+    const b2 = hexNibble(t.charCodeAt(6));
     if (r1 < 0 || r2 < 0 || g1 < 0 || g2 < 0 || b1 < 0 || b2 < 0) return null;
     let a = 1;
     if (len === 9) {
-      const a1 = nibble(t.charCodeAt(7));
-      const a2 = nibble(t.charCodeAt(8));
+      const a1 = hexNibble(t.charCodeAt(7));
+      const a2 = hexNibble(t.charCodeAt(8));
       if (a1 < 0 || a2 < 0) return null;
       a = ((a1 << 4) | a2) / 255;
     }
@@ -1619,43 +1544,9 @@ function rgbaToCssRaw(r: number, g: number, b: number, alpha: number): string {
   return 'rgba(' + rc + ',' + gc + ',' + bc + ',' + alpha.toFixed(4) + ')';
 }
 
-/**
- * Fused `oklab → display sRGB → rgba()` for the per-sample interpolation
- * inner; the rgba() string is the only allocation per sample.
- *
- * MUST mirror the matrix + transfer in `oklabToRgb`/`finalizeSrgb`/
- * `linearToSrgb` in `colorMath.ts`. Update both together.
- */
 function oklabToRgbaCss(L: number, a: number, b: number, alpha: number): string {
-  let r: number;
-  let g: number;
-  let bl: number;
-  if (L >= 1) {
-    r = 1;
-    g = 1;
-    bl = 1;
-  } else if (L <= 0) {
-    r = 0;
-    g = 0;
-    bl = 0;
-  } else {
-    const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
-    const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
-    const s_ = L - 0.0894841775 * a - 1.291485548 * b;
-    const l = l_ * l_ * l_;
-    const m = m_ * m_ * m_;
-    const s = s_ * s_ * s_;
-    let lr = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
-    let lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
-    let lb = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
-    lr = lr < 0 ? 0 : lr > 1 ? 1 : lr;
-    lg = lg < 0 ? 0 : lg > 1 ? 1 : lg;
-    lb = lb < 0 ? 0 : lb > 1 ? 1 : lb;
-    r = lr <= 0.0031308 ? 12.92 * lr : 1.055 * Math.pow(lr, 1 / 2.4) - 0.055;
-    g = lg <= 0.0031308 ? 12.92 * lg : 1.055 * Math.pow(lg, 1 / 2.4) - 0.055;
-    bl = lb <= 0.0031308 ? 12.92 * lb : 1.055 * Math.pow(lb, 1 / 2.4) - 0.055;
-  }
-  return rgbaToCssRaw(r * 255, g * 255, bl * 255, alpha);
+  const out = oklabToRgb(L, a, b, alpha);
+  return rgbaToCssRaw(out.r * 255, out.g * 255, out.b * 255, out.a);
 }
 
 /**
@@ -2060,15 +1951,57 @@ function startKeyframeAnimation(
   let delay = desc.delayMs;
   const isReverse = desc.direction === 'reverse' || desc.direction === 'alternate-reverse';
   const isAlternate = desc.direction === 'alternate' || desc.direction === 'alternate-reverse';
-  const iterCount = desc.iterationCount;
+  const origIterCount = desc.iterationCount;
+  let iterCount = origIterCount;
 
-  // Negative delay: skip ahead
+  // Negative delay: skip completed iterations and shorten the active one.
+  // Skip this when resuming from pause, since pausedAt already captures the
+  // position within the running animation.
+  const rawResumeAt = animS.pausedAt;
   let initialProgress = isReverse ? 1 : 0;
+  let negDelaySkipFrac = 0;
+  let negDelayActiveIsReverse: boolean | undefined;
+  let completedInDelay = false;
   if (delay < 0) {
     const skipMs = Math.abs(delay);
-    const skipFrac = Math.min(skipMs / duration, 1);
-    initialProgress = isReverse ? 1 - skipFrac : skipFrac;
     delay = 0;
+    if (rawResumeAt === undefined && duration > 0) {
+      const skippedTotal = skipMs / duration;
+      if (iterCount !== Infinity && skippedTotal >= iterCount) {
+        if (iterCount === 0) {
+          initialProgress = isReverse ? 1 : 0;
+        } else {
+          const lastIter = Number.isInteger(iterCount) ? iterCount - 1 : Math.floor(iterCount);
+          const iterFrac = Number.isInteger(iterCount) ? 1 : iterCount - lastIter;
+          const lastIterIsReverse = isAlternate
+            ? isReverse
+              ? lastIter % 2 === 0
+              : lastIter % 2 === 1
+            : isReverse;
+          initialProgress = lastIterIsReverse ? 1 - iterFrac : iterFrac;
+        }
+        iterCount = 1;
+        duration = 0;
+        completedInDelay = true;
+      } else {
+        const skippedFull = Math.floor(skippedTotal);
+        negDelaySkipFrac = skippedTotal - skippedFull;
+        if (iterCount !== Infinity) {
+          iterCount = Math.max(0, iterCount - skippedFull);
+        }
+        const activeIterIsReverse = isAlternate
+          ? isReverse
+            ? skippedFull % 2 === 0
+            : skippedFull % 2 === 1
+          : isReverse;
+        negDelayActiveIsReverse = activeIterIsReverse;
+        initialProgress = activeIterIsReverse ? 1 - negDelaySkipFrac : negDelaySkipFrac;
+        if (iterCount === 1) {
+          duration = Math.max(0, duration * (1 - negDelaySkipFrac));
+          negDelaySkipFrac = 0;
+        }
+      }
+    }
   }
 
   // Resuming from `animation-play-state: paused`. Resume must
@@ -2098,20 +2031,19 @@ function startKeyframeAnimation(
   //  Infinite alternate is the one remaining shape on the restart
   //  fallback; loop-of-pairs with parity-aware first-pair direction
   //  needs another reset wrapper that this round doesn't tackle.
-  const resumeAt = animS.pausedAt;
-  const pausedIter = animS.pausedIterIndex ?? 0;
+  const resumeAt =
+    rawResumeAt !== undefined ? rawResumeAt : negDelaySkipFrac > 0 ? initialProgress : undefined;
+  const pausedIter = rawResumeAt !== undefined ? (animS.pausedIterIndex ?? 0) : 0;
   const canResumeMultiIter =
     resumeAt !== undefined &&
     duration > 0 &&
     !isAlternate &&
-    (iterCount === Infinity || Number.isInteger(iterCount)) &&
     iterCount > 1 &&
     pausedIter < iterCount;
   const canResumeAlternate =
     resumeAt !== undefined &&
     duration > 0 &&
     isAlternate &&
-    (iterCount === Infinity || Number.isInteger(iterCount)) &&
     iterCount > 1 &&
     pausedIter < iterCount;
 
@@ -2119,18 +2051,20 @@ function startKeyframeAnimation(
   // `alternate`: even iter forward (0→1), odd iter reverse (1→0).
   // `alternate-reverse`: even iter reverse (1→0), odd iter forward.
   const currentIterIsReverseSense = canResumeAlternate
-    ? isReverse
-      ? pausedIter % 2 === 0
-      : pausedIter % 2 === 1
+    ? rawResumeAt === undefined && negDelayActiveIsReverse !== undefined
+      ? negDelayActiveIsReverse
+      : isReverse
+        ? pausedIter % 2 === 0
+        : pausedIter % 2 === 1
     : false;
 
-  if (resumeAt !== undefined && iterCount === 1 && !isAlternate && duration > 0) {
+  if (rawResumeAt !== undefined && iterCount === 1 && duration > 0) {
     if (isReverse) {
-      initialProgress = resumeAt;
-      duration = Math.max(0, duration * resumeAt);
+      initialProgress = rawResumeAt;
+      duration = Math.max(0, duration * rawResumeAt);
     } else {
-      initialProgress = resumeAt;
-      duration = Math.max(0, duration * (1 - resumeAt));
+      initialProgress = rawResumeAt;
+      duration = Math.max(0, duration * (1 - rawResumeAt));
     }
     delay = 0;
   } else if (canResumeMultiIter || canResumeAlternate) {
@@ -2204,7 +2138,9 @@ function startKeyframeAnimation(
 
   let body: CompositeAnimation;
 
-  if (canResumeMultiIter) {
+  if (completedInDelay) {
+    body = snap(initialProgress);
+  } else if (canResumeMultiIter) {
     // Multi-iter resume path. Emit one partial timing for the current
     // iteration's remainder, then loop the remaining full iterations.
     // `loopableIter` wraps reverse iterations in a snap-to-1 reset so
@@ -2215,33 +2151,29 @@ function startKeyframeAnimation(
       : Math.max(0, duration * (1 - ra));
     const partial = isReverse ? makeReverse(partialDuration, 0) : makeForward(partialDuration, 0);
     const remaining = iterCount === Infinity ? Infinity : iterCount - pausedIter - 1;
-    if (remaining <= 0) {
+    const fullRemaining = remaining === Infinity ? Infinity : Math.floor(remaining);
+    const fracRemaining = remaining === Infinity ? 0 : remaining - fullRemaining;
+    if (fullRemaining <= 0 && fracRemaining <= 0) {
       body = partial;
     } else {
-      // Always go through `Animated.loop` for the remainder. Its
-      // between-iteration `reset()` snaps value back to 0, which
-      // forward iters can start from directly; reverse iters carry
-      // their own snap-to-1 inside `loopableIter`. Skipping the loop
-      // wrapper for `remaining === 1` would mean the post-partial
-      // timing starts from the partial's end value (1 for forward,
-      // 0 for reverse) and animate to the same value (no motion).
-      const loopBody = Animated.loop(loopableIter(duration), {
-        iterations: remaining === Infinity ? -1 : remaining,
-      });
-      // Native `Animated.loop` calls `_startNativeLoop` (single native
-      // timing with `iterations`). Android/iOS `FrameBasedAnimation`
-      // samples `fromValue` from the node only on the first loop
-      // (`currentLoop == 1`). The resume partial ends at progress=1
-      // for forward keyframes, so the next native loop would see
-      // `fromValue === toValue === 1` (zero delta) and appear frozen
-      // after the partial. JS-driven loops still run `reset()` between
-      // iterations; insert a 0-duration snap back to the cycle start
-      // only for the native forward case.
-      const needsNativeLoopRestartSnap = useNative && !isReverse;
-      const snapToLoopStart = snap(0);
-      body = needsNativeLoopRestartSnap
-        ? Animated.sequence([partial, snapToLoopStart, loopBody])
-        : Animated.sequence([partial, loopBody]);
+      const parts: CompositeAnimation[] = [partial];
+      if (fullRemaining > 0) {
+        const loopBody = Animated.loop(loopableIter(duration), {
+          iterations: fullRemaining === Infinity ? -1 : fullRemaining,
+        });
+        const needsNativeLoopRestartSnap = useNative && !isReverse;
+        if (needsNativeLoopRestartSnap) parts.push(snap(0));
+        parts.push(loopBody);
+      }
+      if (fracRemaining > 0) {
+        parts.push(snap(isReverse ? 1 : 0));
+        parts.push(
+          isReverse
+            ? makeReverse(duration * fracRemaining, 0)
+            : makeForward(duration * fracRemaining, 0)
+        );
+      }
+      body = parts.length === 1 ? parts[0] : Animated.sequence(parts);
     }
   } else if (canResumeAlternate) {
     // Alternate resume path. The current iteration's direction is
@@ -2269,11 +2201,20 @@ function startKeyframeAnimation(
       body = Animated.sequence([partial, Animated.loop(pair)]);
     } else {
       const remaining = iterCount - pausedIter - 1;
+      const fullRemaining = Math.floor(remaining);
+      const fracRemaining = remaining - fullRemaining;
       const parts: CompositeAnimation[] = [partial];
       let curIsReverse = nextIsReverseSense;
-      for (let i = 0; i < remaining; i++) {
+      for (let i = 0; i < fullRemaining; i++) {
         parts.push(curIsReverse ? makeReverse(duration, 0) : makeForward(duration, 0));
         curIsReverse = !curIsReverse;
+      }
+      if (fracRemaining > 0) {
+        parts.push(
+          curIsReverse
+            ? makeReverse(duration * fracRemaining, 0)
+            : makeForward(duration * fracRemaining, 0)
+        );
       }
       body = parts.length === 1 ? parts[0] : Animated.sequence(parts);
     }
@@ -2284,11 +2225,10 @@ function startKeyframeAnimation(
     // which prepends a snap-to-1 step when the pair leads with reverse.
     // `Animated.loop` otherwise resets value to 0 between pair iters
     // and would break the reverse leg.
-    const pairLeadsReverse = isReverse;
-    const pair = alternatePair(duration, pairLeadsReverse);
+    const pairLeadsReverse = negDelayActiveIsReverse ?? isReverse;
 
     if (iterCount === Infinity) {
-      const looped = Animated.loop(pair);
+      const looped = Animated.loop(alternatePair(duration, pairLeadsReverse));
       body = delay > 0 ? Animated.sequence([snap(initialProgress, delay), looped]) : looped;
     } else {
       const fullPairs = Math.floor(iterCount / 2);
@@ -2297,6 +2237,7 @@ function startKeyframeAnimation(
       let delayConsumed = false;
 
       if (fullPairs > 0) {
+        const pair = alternatePair(duration, pairLeadsReverse);
         if (delay > 0) {
           parts.push(snap(initialProgress, delay));
           delayConsumed = true;
@@ -2308,23 +2249,26 @@ function startKeyframeAnimation(
         const firstDelay = !delayConsumed ? delay : 0;
         if (remainder >= 1) {
           parts.push(
-            isReverse ? makeReverse(duration, firstDelay) : makeForward(duration, firstDelay)
+            pairLeadsReverse ? makeReverse(duration, firstDelay) : makeForward(duration, firstDelay)
           );
           const frac = remainder - 1;
           if (frac > 0) {
             parts.push(
-              isReverse ? makeForward(duration * frac, 0) : makeReverse(duration * frac, 0)
+              pairLeadsReverse ? makeForward(duration * frac, 0) : makeReverse(duration * frac, 0)
             );
           }
         } else {
           parts.push(
-            isReverse
+            pairLeadsReverse
               ? makeReverse(duration * remainder, firstDelay)
               : makeForward(duration * remainder, firstDelay)
           );
         }
       }
 
+      if (parts.length === 0 && delay > 0) {
+        parts.push(snap(initialProgress, delay));
+      }
       body = parts.length === 1 ? parts[0] : Animated.sequence(parts);
     }
   } else {
@@ -2405,7 +2349,8 @@ function startKeyframeAnimation(
   }
   animS.delayDone = delay <= 0;
 
-  const totalElapsedSec = (desc.durationMs * (iterCount === Infinity ? 1 : iterCount)) / 1000;
+  const totalElapsedSec =
+    (desc.durationMs * (origIterCount === Infinity ? 1 : origIterCount)) / 1000;
   animS.startedAt = nowMs();
   animS.delayMs = delay;
 
@@ -2436,7 +2381,10 @@ function startKeyframeAnimation(
         requestRerender();
       }
       if (onAnimationEnd !== undefined) {
-        onAnimationEnd({ animationName: desc.name, elapsedTime: totalElapsedSec });
+        onAnimationEnd({
+          animationName: desc.name === '\0none' ? 'none' : desc.name,
+          elapsedTime: totalElapsedSec,
+        });
       }
     }
     if (debugEnabled) dbg('anim-end', animS.name, `finished=${result?.finished ?? '?'}`);
@@ -2479,6 +2427,7 @@ function applyAnimations(
   for (let idx = 0; idx < animations.length; idx++) {
     const desc = animations[idx];
     const tlKind = desc.timeline !== undefined ? desc.timeline.kind : 'auto';
+    const keyframeName = desc.name === '\0none' ? 'none' : desc.name;
     if (tlKind === 'none' || desc.name === 'none' || shouldReduce) {
       resolvedFrames[idx] = null;
       continue;
@@ -2487,7 +2436,7 @@ function applyAnimations(
       resolvedFrames[idx] = null;
       continue;
     }
-    const frames = resolveKeyframes(keyframesDefs, desc.name, env);
+    const frames = resolveKeyframes(keyframesDefs, keyframeName, env);
     resolvedFrames[idx] = frames;
     if (frames !== null && !framesAllowNativeDriver(frames)) {
       allAnimationsNative = false;

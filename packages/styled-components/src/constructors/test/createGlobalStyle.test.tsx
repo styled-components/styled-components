@@ -8,10 +8,12 @@ import WebGlobalStyle, {
   deleteInstance,
   getInstance,
   liveInstanceCount,
+  writeInstance,
 } from '../../models/WebGlobalStyle';
 import { mainCompiler, mainSheet, StyleSheetManager } from '../../models/StyleSheetManager';
 import ThemeProvider from '../../models/ThemeProvider';
 import StyleSheet from '../../sheet';
+import { getGroup } from '../../sheet/GroupedTag';
 import { groupForId } from '../../sheet/GroupIDAllocator';
 import { resetWarnOnce } from '../../utils/warnOnce';
 import { getRenderedCSS, rehydrateTestStyles, resetStyled } from '../../test/utils';
@@ -1921,7 +1923,7 @@ describe('WebGlobalStyle.renderStyles (unit)', () => {
     render('2', 'b');
     render('1', 'c');
 
-    expect(serverSheet.getTag().getGroup(groupForId(gs.componentId))).toBe(
+    expect(getGroup(serverSheet.getTag(), groupForId(gs.componentId))).toBe(
       'body {color: c;}/*!sc*/\nbody {color: b;}/*!sc*/\n'
     );
   });
@@ -1975,6 +1977,98 @@ describe('WebGlobalStyle.renderStyles (unit)', () => {
 
     // Cache should match original
     expect(getInstance(sheet, gs.componentId, '1')?.rules).toEqual(entry1?.rules);
+  });
+
+  it('hydrating one dynamic global instance does not clear still-unhydrated SSR sibling instances', () => {
+    const browserSheet = new StyleSheet({ isServer: false });
+    const id = 'sc-global-hydrate-sibling';
+    const rule1 = 'body { color: red; }';
+    const rule2 = 'html { color: blue; }';
+    browserSheet.insertRules(id, id + '1', [rule1]);
+    browserSheet.insertRules(id, id + '2', [rule2]);
+
+    const clearSpy = jest.spyOn(browserSheet, 'clearRules');
+    writeInstance(browserSheet, id, '1', {
+      keyframes: [],
+      name: id + '1',
+      rules: [rule1],
+    });
+
+    expect(clearSpy).not.toHaveBeenCalled();
+    expect(browserSheet.hasNameForId(id, id + '2')).toBe(true);
+    expect(getInstance(browserSheet, id, '1')?.rules).toEqual([rule1]);
+  });
+
+  it('rebuilds a dynamic global instance after clearTag even when its name is still registered', () => {
+    const browserSheet = new StyleSheet({ isServer: false });
+    const id = 'sc-global-clear-tag-remount';
+    const rule = 'body { color: red; }';
+    writeInstance(browserSheet, id, '1', {
+      keyframes: [],
+      name: id + '1',
+      rules: [rule],
+    });
+    expect(browserSheet.toString()).toContain('color: red');
+
+    browserSheet.clearTag();
+    deleteInstance(browserSheet, id, '1');
+    expect(browserSheet.hasNameForId(id, id + '1')).toBe(true);
+
+    writeInstance(browserSheet, id, '1', {
+      keyframes: [],
+      name: id + '1',
+      rules: [rule],
+    });
+    expect(browserSheet.toString()).toContain('color: red');
+  });
+
+  it('rebuilds a hydrated dynamic global instance when its rules differ from SSR', () => {
+    const browserSheet = new StyleSheet({ isServer: false });
+    const id = 'sc-global-hydrate-mismatch';
+    const ssrRule = 'body { color: red; }';
+    const clientRule = 'body { color: green; }';
+    browserSheet.insertRules(id, id + '1', [ssrRule]);
+
+    writeInstance(browserSheet, id, '1', {
+      keyframes: [],
+      name: id + '1',
+      rules: [clientRule],
+    });
+
+    expect(browserSheet.toString()).toContain('color: green');
+    expect(browserSheet.toString()).not.toContain('color: red');
+  });
+
+  it('clears stale SSR rules when a hydrated dynamic global instance computes empty rules', () => {
+    const browserSheet = new StyleSheet({ isServer: false });
+    const id = 'sc-global-hydrate-empty';
+    const ssrRule = 'body { color: red; }';
+    browserSheet.insertRules(id, id + '1', [ssrRule]);
+
+    writeInstance(browserSheet, id, '1', {
+      keyframes: [],
+      name: id + '1',
+      rules: [],
+    });
+
+    expect(browserSheet.toString()).not.toContain('color: red');
+  });
+
+  it('clears stale SSR rules when a hydrated dynamic global instance computes a subset of SSR rules', () => {
+    const browserSheet = new StyleSheet({ isServer: false });
+    const id = 'sc-global-hydrate-subset';
+    const baseRule = 'body { color: black; }';
+    const extraRule = 'body { background: black; }';
+    browserSheet.insertRules(id, id + '1', [baseRule, extraRule]);
+
+    writeInstance(browserSheet, id, '1', {
+      keyframes: [],
+      name: id + '1',
+      rules: [baseRule],
+    });
+
+    expect(browserSheet.toString()).toContain('color: black');
+    expect(browserSheet.toString()).not.toContain('background: black');
   });
 
   it('removeStyles triggers rebuildGroup with surviving instances', () => {
@@ -2649,7 +2743,7 @@ describe('createGlobalStyle sharing an id', () => {
     const view = render(<App first="--old" />);
     view.rerender(<App first="--new" />);
 
-    expect(serverSheet.getTag().getGroup(groupForId(GlobalStyle.styledComponentId))).toBe(
+    expect(getGroup(serverSheet.getTag(), groupForId(GlobalStyle.styledComponentId))).toBe(
       'html {--new: 1;}/*!sc*/\nhtml {--second: 1;}/*!sc*/\n'
     );
   });
@@ -2722,23 +2816,23 @@ describe('createGlobalStyle sharing an id', () => {
     // Both globals mount instance '1', each on its own sheet.
     renderInto(one, '1', ctx('a'), sheetA);
     renderInto(two, '1', ctx('a'), sheetB);
-    expect(sheetA.getTag().getGroup(group)).toBe('html {--one: 1;}/*!sc*/\n');
-    expect(sheetB.getTag().getGroup(group)).toBe('html {--two: a;}/*!sc*/\n');
+    expect(getGroup(sheetA.getTag(), group)).toBe('html {--one: 1;}/*!sc*/\n');
+    expect(getGroup(sheetB.getTag(), group)).toBe('html {--two: a;}/*!sc*/\n');
 
     // Removing A's instance '1' leaves B's instance '1' registered, so the
     // rebuild that a second instance on B triggers restores both.
     one.removeStyles('1', sheetA);
-    expect(sheetA.getTag().getGroup(group)).toBe('');
-    expect(sheetB.getTag().getGroup(group)).toBe('html {--two: a;}/*!sc*/\n');
+    expect(getGroup(sheetA.getTag(), group)).toBe('');
+    expect(getGroup(sheetB.getTag(), group)).toBe('html {--two: a;}/*!sc*/\n');
 
     renderInto(two, '2', ctx('b'), sheetB);
-    expect(sheetB.getTag().getGroup(group)).toBe(
+    expect(getGroup(sheetB.getTag(), group)).toBe(
       'html {--two: a;}/*!sc*/\nhtml {--two: b;}/*!sc*/\n'
     );
 
     two.removeStyles('1', sheetB);
     two.removeStyles('2', sheetB);
-    expect(sheetB.getTag().getGroup(group)).toBe('');
+    expect(getGroup(sheetB.getTag(), group)).toBe('');
   });
 
   it('updates a global whose only function sits in a nested css helper when its props change', () => {

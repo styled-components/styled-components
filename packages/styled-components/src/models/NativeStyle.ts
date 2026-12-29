@@ -312,7 +312,7 @@ export function substituteThemeSlots(
   for (let i = 0; i < fragments.length; i++) {
     const fragment = fragments[i];
     if (fragment) {
-      substituteThemeSlots(fragment.filled, fragment.source.kinds, fragment.fragments, theme);
+      substituteThemeSlots(fragment.filled, fragment._src.kinds, fragment.fragments, theme);
     }
   }
 }

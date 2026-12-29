@@ -15,7 +15,6 @@ import {
   EdgeBit,
   GROUP_KIND,
   type GroupKind,
-  growUint32,
   hasEdge,
   hasGroup,
   hasKey,
@@ -1148,7 +1147,7 @@ describe('enumeration gate', () => {
       const broken = violations(order);
       let positionedCount = 0;
       for (let g = 0; g < order.posOf.length; g++) {
-        if (order.posOf[g] !== 0) positionedCount++;
+        if (order.posOf[g]) positionedCount++;
       }
       if (order.posList.length !== positionedCount) {
         broken.push(`posList/posOf size mismatch (${order.posList.length} vs ${positionedCount})`);
@@ -1341,17 +1340,11 @@ describe('cloneOrder', () => {
     expect(isSettled(copy, a, c)).toBe(true);
   });
 
-  it('reuses the empty posOf backing buffer when cloning an empty order', () => {
+  it('creates an independent empty posOf array when cloning an empty order', () => {
     const empty = createOrder();
     const copy = cloneOrder(empty);
 
-    expect(copy.posOf).toBe(empty.posOf);
+    expect(copy.posOf).not.toBe(empty.posOf);
     expect(copy.posOf.length).toBe(0);
-  });
-});
-
-describe('growUint32', () => {
-  it('throws styled error 16 before growing past 0x3fffffff', () => {
-    expect(() => growUint32(new Uint32Array(16), 1 << 29)).toThrow(/Reached the limit/);
   });
 });

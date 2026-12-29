@@ -91,11 +91,8 @@ export function scanQPB(s: string, start: number, end: number, stopMask: number)
       continue;
     }
     if (quote) {
-      if (ch === quote) quote = 0;
-      else if (ch < $.DOUBLE_QUOTE) {
-        if (commentMode) quote = 0;
-        else return end + 1;
-      }
+      if (ch === quote || (commentMode && ch < $.DOUBLE_QUOTE)) quote = 0;
+      else if (ch < $.DOUBLE_QUOTE) return end + 1;
     } else if (ch === $.DOUBLE_QUOTE || ch === $.SINGLE_QUOTE) {
       quote = ch;
     } else if (ch === $.OPEN_PAREN) {
@@ -173,16 +170,15 @@ export function normalize(css: string): string {
     }
 
     if (hit > start) {
-      out += css.substring(start, hit);
+      out += css.slice(start, hit);
       lastOut = css[hit - 1];
     }
     i = end;
 
     if (isBlockComment) {
-      const nextIsSpace = $.isSpace(css.charCodeAt(i));
       if ($.isSpace(lastOut.charCodeAt(0))) {
-        if (nextIsSpace) while ($.isSpace(css.charCodeAt(i))) i++;
-      } else if (lastOut && i < len && !nextIsSpace) {
+        while ($.isSpace(css.charCodeAt(i))) i++;
+      } else if (lastOut && i < len && !$.isSpace(css.charCodeAt(i))) {
         let seam = lastOut + '\n' + css.slice(i, i + 2);
         if (commentParenDepth > 0) seam = seam.replace(/\0/g, 'a');
         if (COMMENT_MERGE.test(seam)) {
@@ -194,7 +190,7 @@ export function normalize(css: string): string {
     start = i;
   }
 
-  return start === 0 ? css : out + css.substring(start);
+  return start === 0 ? css : out + css.slice(start);
 }
 
 /** The stops of a field: a statement end, or a block edge. */
@@ -249,13 +245,14 @@ export function isCustomProperty(prop: string): boolean {
  */
 export function trimRange(css: string, start = 0, end = css.length): string {
   while (start < end && $.isSpace(css.charCodeAt(start))) start++;
-  while (end > start && $.isSpace(css.charCodeAt(end - 1))) {
-    let bs = end - 1;
+  let last = end - 1;
+  while (last >= start && $.isSpace(css.charCodeAt(last))) {
+    let bs = last;
     while (bs > start && css.charCodeAt(bs - 1) === $.BACKSLASH) bs--;
-    if (((end - 1 - bs) & 1) === 1) break;
-    end--;
+    if ((last - bs) & 1) break;
+    last--;
   }
-  return start < end ? css.substring(start, end) : '';
+  return start <= last ? css.slice(start, last + 1) : '';
 }
 
 function skipStrayClose(css: string, i: number, len: number): number {
@@ -286,8 +283,10 @@ export function wholeStatements(value: string): string {
   let whole = 0;
   while (true) {
     const stop = scanQPB(text, i, len, STOP_FIELD);
-    if (stop === len && depth === 0) return text;
-    if (stop >= len) break;
+    if (stop >= len) {
+      if (stop === len && !depth) return text;
+      break;
+    }
 
     i = stop + 1;
     const code = text.charCodeAt(stop);
@@ -324,7 +323,7 @@ export function splitTopLevelCommas(raw: string, trim = false): string[] {
   while (start <= len) {
     const stop = scanQPB(raw, start, len, STOP_COMMA);
     const end = stop > len ? len : stop;
-    const part = trim ? trimRange(raw, start, end) : raw.substring(start, end);
+    const part = trim ? trimRange(raw, start, end) : raw.slice(start, end);
     if (part || !trim) out.push(part);
     start = end + 1;
   }
@@ -339,7 +338,8 @@ export function splitTopLevelCommas(raw: string, trim = false): string[] {
 export function spliceSentinels(
   raw: string,
   filled: ReadonlyArray<string>,
-  slotCount: number
+  slotCount: number,
+  getFragment?: (idx: number) => string | undefined
 ): string | null {
   let pos = raw.indexOf('\0');
   if (pos === -1) return null;
@@ -358,8 +358,9 @@ export function spliceSentinels(
     }
 
     if (j > pos + 1 && raw.charCodeAt(j) === $.NUL && idx < slotCount) {
-      if (!matched && pos === 0 && j === raw.length - 1) return filled[idx];
-      out += raw.slice(last, pos) + filled[idx];
+      const value = getFragment?.(idx) ?? filled[idx];
+      if (!matched && pos === 0 && j === raw.length - 1) return value;
+      out += raw.slice(last, pos) + value;
       last = pos = j + 1;
       matched = true;
     } else {
@@ -382,7 +383,8 @@ export function hasSlotSentinel(raw: string, slotCount: number): boolean {
  * own root while sharing the outer `MAX_DEPTH` call-stack bound.
  */
 export interface ScanContext {
-  css: string;
+  /** @internal */
+  _css: string;
   /** @internal */
   depth: number;
   i: number;
@@ -436,21 +438,20 @@ function warnOpenStatement(css: string, start: number): void {
   );
 }
 
-const AT_NAME_RE = /(?:-?(?:[a-z_\u0080-\uffff\0]|\\[^\n\r\f])|--)/iy;
-const AT_WORD = /(?:[\w\x80-\uffff\0-]|\\[^\n\r\f])*/y;
+const AT_WORD = /(-?(?:[a-z_\x80-\uffff\0]|\\[^\n\r\f])|--)?(?:[\w\x80-\uffff\0-]|\\[^\n\r\f])*/iy;
 
 /** Skip the body of a block opened just before `ctx.i`, matching balanced `{...}`. */
 export function skipNested(ctx: ScanContext): void {
   if (ctx.depth < 0) return;
   let open = 1;
   while (open > 0) {
-    const j = scanQPB(ctx.css, ctx.i, ctx.len, STOP_LBRACE | STOP_RBRACE);
+    const j = scanQPB(ctx._css, ctx.i, ctx.len, STOP_LBRACE | STOP_RBRACE);
     if (j >= ctx.len) {
       ctx.i = ctx.len;
       return;
     }
     ctx.i = j + 1;
-    open += ctx.css.charCodeAt(j) === $.OPEN_BRACE ? 1 : -1;
+    open += ctx._css.charCodeAt(j) === $.OPEN_BRACE ? 1 : -1;
   }
 }
 
@@ -469,7 +470,7 @@ export function enterBlock(ctx: ScanContext, visitor: BlockVisitor): void {
 }
 
 function takeSlots(ctx: ScanContext, visitor: BlockVisitor, from: number): number {
-  const { css, len, slotCount } = ctx;
+  const { _css: css, len, slotCount } = ctx;
   let at = from;
   let last = -1;
   let lastIndex = 0;
@@ -498,19 +499,17 @@ function takeSlots(ctx: ScanContext, visitor: BlockVisitor, from: number): numbe
 }
 
 function readAtRule(ctx: ScanContext, visitor: BlockVisitor): void {
-  const { css, isSourceRoot: root, len } = ctx;
+  const { _css: css, isSourceRoot: root, len } = ctx;
   const nameStart = ctx.i + 1;
   AT_WORD.lastIndex = nameStart;
-  AT_WORD.exec(css);
+  const m = AT_WORD.exec(css);
   const nameEnd = AT_WORD.lastIndex;
   let j = nameEnd;
 
   while ($.isSpace(css.charCodeAt(j))) j++;
 
   const preludeStart = j;
-  const lead = nameEnd > nameStart ? css.charCodeAt(nameStart) | $.UPPER_TO_LOWER : 0;
-  AT_NAME_RE.lastIndex = nameStart;
-  let invalid = (lead < $.LOWER_A || lead > $.LOWER_Z) && !AT_NAME_RE.test(css);
+  let invalid = !m?.[1];
   j = scanQPB(css, nameStart, len, STOP_FIELD);
   while (root && j < len && css.charCodeAt(j) === $.CLOSE_BRACE) {
     invalid = true;
@@ -540,7 +539,7 @@ function readAtRule(ctx: ScanContext, visitor: BlockVisitor): void {
  * a `}` is stray and skipped up to the next `;` or newline; in a nested block it ends the block.
  */
 export function readBlock(ctx: ScanContext, visitor: BlockVisitor): void {
-  const { css, isSourceRoot: root, len, slotCount } = ctx;
+  const { _css: css, isSourceRoot: root, len, slotCount } = ctx;
 
   while (ctx.i < len) {
     let i = ctx.i;
@@ -618,8 +617,8 @@ export function readBlock(ctx: ScanContext, visitor: BlockVisitor): void {
 }
 
 /** Create a root {@link ScanContext} positioned at the start of `css`. */
-export function makeCtx(css: string, slotCount = 0, depth = 0): ScanContext {
-  return { css, depth, i: 0, isSourceRoot: true, len: css.length, slotCount };
+export function makeCtx(_css: string, slotCount = 0, depth = 0): ScanContext {
+  return { _css, depth, i: 0, isSourceRoot: true, len: _css.length, slotCount };
 }
 
 /**
@@ -637,12 +636,12 @@ export function forEachTopDecl(
     },
     onDecl(ps, pe, vs, ve) {
       const prop = trimRange(css, ps, pe);
-      const value = prop && trimRange(css, vs, ve);
+      if (!prop) return;
+      const value = trimRange(css, vs, ve);
       if (
-        prop &&
-        (value ||
-          isCustomProperty(prop) ||
-          (slotCount > 0 && prop.indexOf('\0') !== -1 && (prop[0] === '\0' || prop[0] === '-')))
+        value ||
+        isCustomProperty(prop) ||
+        (slotCount > 0 && prop.indexOf('\0') !== -1 && (prop[0] === '\0' || prop[0] === '-'))
       ) {
         onDecl(prop, value);
       }

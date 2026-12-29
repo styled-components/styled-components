@@ -101,7 +101,7 @@ function copyValidation(from: object, to: unknown): void {
 
 /** A client reference, or a temporary reference (a value a server action received from the client); neither runs on the server. */
 function isClientReference(type: unknown): boolean {
-  if (typeof type !== 'function') return false;
+  if (!isObject(type)) return false;
 
   const tag = (type as ReactTypeLike).$$typeof;
 
@@ -383,6 +383,7 @@ async function* walkAsync(source: AsyncIterable<unknown>, state: Walk) {
 function walkChildren(node: unknown, state: Walk): unknown {
   if (!isObject(node) || Array.isArray(node) || React.isValidElement(node))
     return walkIn(node, state);
+  if (isClientReference(node)) return node;
 
   const known = state.memo.get(node);
   if (known !== undefined) return known === OPEN ? backEdge(node, state) : known;
@@ -413,7 +414,7 @@ function walkChildren(node: unknown, state: Walk): unknown {
  * stays in expression position in the built bundle (one after `return` loses it).
  */
 function walkIn(node: unknown, state: Walk): unknown {
-  if (!isObject(node)) return node;
+  if (!isObject(node) || isClientReference(node)) return node;
 
   // Every walked object resolves to an object, so undefined means not yet walked.
   const { memo } = state;

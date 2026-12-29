@@ -6,6 +6,7 @@ import { SPLITTER } from '../../constants';
 import createGlobalStyle from '../../constructors/createGlobalStyle';
 import styled from '../../constructors/styled';
 import StyleSheet from '../../sheet';
+import { getGroup } from '../../sheet/GroupedTag';
 import { idForGroup, resetGroupIds } from '../../sheet/GroupIDAllocator';
 import { renderInBrowser } from '../../test/rscStream';
 import { ScGlobalStyle, ScStyle, type ScStyleLevel, type ScStyleProps } from '../ScStyle';
@@ -34,9 +35,7 @@ let root: ReturnType<typeof createRoot>;
 const groups = () =>
   sheet._order.posList.map(group => [
     idForGroup(group),
-    sheet
-      .getTag()
-      .getGroup(group)
+    getGroup(sheet.getTag(), group)
       .split(SPLITTER)
       .filter(rule => rule !== ''),
   ]);

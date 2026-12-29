@@ -7,7 +7,7 @@ import { tokenToValue, withoutSlashes } from '../shorthandHelpers';
 import { decodeName } from '../tokenize';
 import { AngleToken, LengthToken, lengthToken, sentinelToken, Token, TokenKind } from '../tokens';
 import { TokenStream } from '../tokenStream';
-import { ABSOLUTE_LENGTH_PX_PER_UNIT } from '../units';
+import { ABSOLUTE_LENGTH_PX_PER_UNIT, angleToDeg } from '../units';
 
 const FONT_STYLES = new Set(['italic', 'oblique']);
 const FONT_WEIGHTS = new Set([
@@ -109,7 +109,7 @@ export function fontShorthand(tokens: Token[]): Dict<unknown> | null {
   // to the CSS reference pixel value; relative-size keywords emit a
   // sentinel string the cascade resolver turns into the next ramp
   // entry (or a 1.2 / 1/1.2 factor) at render time.
-  const normalized: Token[] = new Array(tokens.length);
+  const normalized: Token[] = [];
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
     if (t.kind === TokenKind.Ident) {
@@ -119,16 +119,16 @@ export function fontShorthand(tokens: Token[]): Dict<unknown> | null {
       }
       const sentinel = RELATIVE_SIZE_SENTINELS[t.name];
       if (sentinel !== undefined) {
-        normalized[i] = sentinelToken(sentinel, '', '');
+        normalized.push(sentinelToken(sentinel, '', ''));
         continue;
       }
       const px = ABSOLUTE_SIZE_PX[t.name];
       if (px !== undefined) {
-        normalized[i] = lengthToken(px + 'px', px, 'px');
+        normalized.push(lengthToken(px + 'px', px, 'px'));
         continue;
       }
     }
-    normalized[i] = t;
+    normalized.push(t);
   }
   const stream = new TokenStream(normalized);
 
@@ -304,18 +304,7 @@ export function fontStyleHandler(tokens: Token[]): Dict<unknown> | null {
 
 /** Convert an Angle token's value into degrees regardless of source unit. */
 function degreesOf(t: AngleToken): number | null {
-  switch (t.unit) {
-    case 'deg':
-      return t.value;
-    case 'rad':
-      return (t.value * 180) / Math.PI;
-    case 'grad':
-      return (t.value * 360) / 400;
-    case 'turn':
-      return t.value * 360;
-    default:
-      return null;
-  }
+  return angleToDeg(t.value, t.unit);
 }
 
 /**

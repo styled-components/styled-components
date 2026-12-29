@@ -15,8 +15,6 @@ import type {
   ExecutionProps,
   IStyledComponent,
   IStyledComponentFactory,
-  IStyledStatics,
-  OmitNever,
   RuleSet,
   StyledOptions,
   WebTarget,
@@ -60,13 +58,9 @@ let pendingSeq = 0;
 
 /** Teaches `sheet` that each of `outers` wraps the component `id`. */
 function learnOuters(sheet: StyleSheet, outers: readonly string[], id: string): void {
-  for (let i = 0; i < outers.length; i++) sheet.learn(outers[i], id);
+  for (const outer of outers) sheet.learn(outer, id);
 }
 
-/**
- * The registered ids in `className` outside the component's own chain: the styled components up
- * the tree that passed their classes down.
- */
 function outersIn(className: string, webStyle: WebStyle): readonly string[] {
   const hits = registeredIdsIn(className);
   if (!hits.length) return hits;
@@ -74,34 +68,11 @@ function outersIn(className: string, webStyle: WebStyle): readonly string[] {
   return hits.filter(hit => !own.includes(' ' + hit + ' '));
 }
 
-/**
- * An instance's last scan: the `className` it scanned, the outers found, and the register version
- * it ran against.
- */
 type RememberedScan = [className: string, outers: readonly string[], version: number];
 
-/**
- * Shared `toString` for styled components: returns `.styledComponentId` so
- * `${StyledFoo}` interpolation resolves to the class selector.
- */
 function styledToString(this: { styledComponentId: string }): string {
   return '.' + this.styledComponentId;
 }
-
-/**
- * SC-specific statics are copied explicitly into the wrapper, so the
- * hoist pass must skip them or it would stomp the wrapper's own values.
- * (`$$typeof`, `compare`, `displayName`, `toString`, and `type` are already
- * skipped by `hoist` itself.)
- */
-const HOIST_EXCLUDE = {
-  attrs: true,
-  foldedComponentIds: true,
-  shouldForwardProp: true,
-  styledComponentId: true,
-  target: true,
-  webStyle: true,
-} as const;
 
 /** Test-only: clear the per-displayName counter so component IDs stay stable
  *  across tests. Not for production use. */
@@ -111,30 +82,17 @@ export const resetIdentifiers = (): void => {
 
 let seenUnknownProps: Set<string> | undefined;
 
-/**
- * Merge an attrs-resolved dict into the execution context: `className` joins,
- * `style` shallow-merges, and every other key overwrites, so attrs always wins
- * (docs/attrs.md). An `undefined` value deletes the key when context held a
- * defined value; context already holding the caller's explicit `undefined`
- * (an identity-spread attrs function echoes it back) keeps it, so a component
- * target still receives it. A key context never held stays absent. Only a
- * render where attrs clears a key pays the `delete` slow-object cost.
- */
 function mergeAttrDict<Props extends BaseObject>(
   context: React.HTMLAttributes<Element> & ExecutionContext & Props,
   resolved: Dict<unknown>
 ): void {
   const target = context as unknown as Dict<unknown>;
-
   for (const key in resolved) {
     const val = resolved[key];
     if (key === 'className') {
       context.className = joinStrings(context.className, val as string);
     } else if (key === 'style') {
-      context.style = {
-        ...context.style,
-        ...(val as React.CSSProperties),
-      };
+      context.style = { ...context.style, ...(val as React.CSSProperties) };
     } else if (val !== undefined) {
       target[key] = val;
     } else if (target[key] !== undefined) {
@@ -143,22 +101,14 @@ function mergeAttrDict<Props extends BaseObject>(
   }
 }
 
-/** Evaluated interpolations of one chain level, or `null` when unavailable. */
 type FilledOf = (style: WebStyle, source: Source) => ReadonlyArray<string> | null;
 
-/**
- * Resolve a declaration key across the extension chain, innermost template
- * first: each level emits its own class after its base's, so the innermost
- * match is the cascade winner. A camelCase key reads its kebab-case
- * declaration, so omniplatform code written against the native spelling
- * resolves on web too. Returns {@link findBaseDecl}'s tri-state.
- */
 function findChainDecl(
   style: WebStyle | null | undefined,
   prop: string,
   filledOf: FilledOf
 ): string | undefined | null {
-  const key = prop.indexOf('-') === -1 ? hyphenateStyleName(prop) : prop;
+  const key = prop.includes('-') ? prop : hyphenateStyleName(prop);
   const camelTarget = camelizeProp(key);
   for (let w = style; w; w = w.baseStyle) {
     const source = getSource(w.rules);
@@ -246,13 +196,12 @@ function createStyledComponent<
       ? `styled.${target as string}`
       : `Styled(${getComponentName(target as AnyComponent)})`);
 
+  const escapedName = optDisplayName ? escape(optDisplayName) : '';
   let styledComponentId: string;
-  if (optDisplayName && optId) {
-    styledComponentId = escape(optDisplayName) + '-' + optId;
-  } else if (optId) {
-    styledComponentId = optId;
+  if (optId) {
+    styledComponentId = optDisplayName ? escapedName + '-' + optId : optId;
   } else {
-    const name = typeof optDisplayName !== 'string' ? 'sc' : escape(optDisplayName);
+    const name = typeof optDisplayName === 'string' ? escapedName : 'sc';
     identifiers[name] = (identifiers[name] || 0) + 1;
     styledComponentId =
       (parentComponentId ? parentComponentId + '-' : '') +
@@ -325,8 +274,7 @@ function createStyledComponent<
         theme,
       } as React.HTMLAttributes<Element> & ExecutionContext & OuterProps;
       const needsCopy = finalAttrs.length > 1;
-      for (let i = 0; i < finalAttrs.length; i++) {
-        const attrDef = finalAttrs[i];
+      for (const attrDef of finalAttrs) {
         if (!isPostAttr(attrDef)) {
           mergeAttrDict(
             ctx,
@@ -357,12 +305,13 @@ function createStyledComponent<
       const ctx = propsSource as React.HTMLAttributes<Element> & ExecutionContext & OuterProps;
       let filledByLevel: Map<WebStyle, ReadonlyArray<string> | null> | undefined;
       const filledOf: FilledOf = (style, source) => {
-        const map = filledByLevel || (filledByLevel = new Map());
-        let filled = map.get(style);
-        if (filled === undefined) {
-          map.set(style, (filled = evaluateForFastPath(source, ctx, undefined, undefined, [])));
+        const map = (filledByLevel ||= new Map());
+        let entry = map.get(style);
+        if (entry === undefined) {
+          entry = evaluateForFastPath(source, ctx, undefined, undefined, []);
+          map.set(style, entry);
         }
-        return filled;
+        return entry;
       };
       const overrides: Dict<string> = {};
       applyPostAttrs(
@@ -371,13 +320,10 @@ function createStyledComponent<
         key => findChainDecl(webStyle, key, filledOf) ?? undefined,
         mergeAttrDict,
         key => {
+          popOverrides ||= overrides;
           overrides[camelizeProp(key)] = 'unset';
         }
       );
-      for (const _ in overrides) {
-        popOverrides = overrides;
-        break;
-      }
     }
 
     // A styled component up the tree passes its classes down in `className`; its id in them makes it
@@ -416,22 +362,17 @@ function createStyledComponent<
       // Browser path: generate during render and inject in useInsertionEffect below.
       const generated = webStyle.generate(executionContext, styleSheet, compiler);
       generatedClassName = generated.className;
-      for (let i = 0; i < generated.keyframes.length; i++) {
-        if (!styleSheet.hasNameForId(generated.keyframes[i].id, generated.keyframes[i].name)) {
-          pendingInject = generated;
-          break;
-        }
+      if (
+        generated.keyframes.some(kf => !styleSheet.hasNameForId(kf.id, kf.name)) ||
+        generated.levels.some(
+          l => l.rules.length && !styleSheet.hasNameForId(l.componentId, l.name)
+        )
+      ) {
+        pendingInject = generated;
       }
-      for (let i = 0; !pendingInject && i < generated.levels.length; i++) {
-        const level = generated.levels[i];
-        if (level.rules.length && !styleSheet.hasNameForId(level.componentId, level.name)) {
-          pendingInject = generated;
-        }
-      }
-      for (let i = 0; i < outers.length; i++) {
-        const outer = outers[i];
+      for (const outer of outers) {
         if (!styleSheet.isSettled(outer, styledComponentId)) {
-          (pendingOuters || (pendingOuters = [])).push(outer);
+          (pendingOuters ||= []).push(outer);
         }
       }
     }
@@ -509,7 +450,7 @@ function createStyledComponent<
           __DEV__ &&
           !sfp &&
           !isPropValid(key) &&
-          !(seenUnknownProps || (seenUnknownProps = new Set())).has(key) &&
+          !(seenUnknownProps ||= new Set()).has(key) &&
           typeof elementToBeCreated === 'string' &&
           !elementToBeCreated.includes('-')
         ) {
@@ -529,17 +470,15 @@ function createStyledComponent<
       elementProps.style = { ...popOverrides, ...(elementProps.style as object | undefined) };
     }
 
-    let classString = baseClassName;
-    if (generatedClassName) classString += ' ' + generatedClassName;
-    if (incomingClassName) classString += ' ' + incomingClassName;
-
-    elementProps.className = classString;
+    elementProps.className =
+      baseClassName +
+      (generatedClassName ? ' ' + generatedClassName : '') +
+      (incomingClassName ? ' ' + incomingClassName : '');
 
     if (props.ref) elementProps.ref = props.ref;
 
     const element = createElement(elementToBeCreated, elementProps);
 
-    // RSC: `ScStyle` carries the instance's rules into the registry sheet; see docs/react.md "Server component styles".
     if (IS_RSC && generatedStyle !== undefined) {
       const styleElement = rscStyleElement(webStyle, generatedStyle, outers);
       if (styleElement !== null) return createElement(React.Fragment, null, styleElement, element);
@@ -553,8 +492,6 @@ function createStyledComponent<
     $$typeof: REACT_MEMO_TYPE,
     type: RenderInner,
     compare: null,
-    // styled-component statics laid out in a fixed order. Same shape for
-    // every component -> one hidden class for the whole population.
     attrs: finalAttrs,
     webStyle,
     displayName,
@@ -562,10 +499,6 @@ function createStyledComponent<
     foldedComponentIds,
     target: resolvedTarget,
     styledComponentId,
-    // Shared toString: reads `this.styledComponentId` so a single function
-    // serves every styled component instead of allocating a per-component
-    // closure. ${StyledFoo} interpolation calls toString() with the styled
-    // component as `this`, so the lookup binds correctly.
     toString: styledToString,
   } as unknown as IStyledComponent<'web', OuterProps> & Statics;
 
@@ -581,13 +514,7 @@ function createStyledComponent<
   }
 
   if (!targetIsTag) {
-    const compositeComponentTarget = target as AnyComponent;
-
-    hoist<typeof WrappedStyledComponent, typeof compositeComponentTarget>(
-      WrappedStyledComponent,
-      compositeComponentTarget,
-      HOIST_EXCLUDE as { [key in keyof OmitNever<IStyledStatics<'web', OuterProps>>]: true }
-    );
+    hoist(WrappedStyledComponent, target as AnyComponent);
   }
 
   return WrappedStyledComponent;

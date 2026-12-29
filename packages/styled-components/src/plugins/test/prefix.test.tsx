@@ -450,6 +450,13 @@ describe('prefixPlugin', () => {
       expect(prefixPlugin.rw?.('.a::placeholder')).toBe('.a::placeholder');
     });
 
+    it('leaves :read-only and :read-write untouched inside attribute strings, brackets, and longer names', () => {
+      expect(prefixPlugin.rw?.('[data-x=":read-only"]')).toBe('[data-x=":read-only"]');
+      expect(prefixPlugin.rw?.('[data-x=":read-write"]')).toBe('[data-x=":read-write"]');
+      expect(prefixPlugin.rw?.('.a:read-only-mode')).toBe('.a:read-only-mode');
+      expect(prefixPlugin.rw?.('.a:read-write-mode')).toBe('.a:read-write-mode');
+    });
+
     it('does not split commas inside functional pseudo-classes', () => {
       expect(prefixPlugin.rw?.(':is(.a, .b):read-only')).toEqual([
         ':is(.a, .b):-moz-read-only',

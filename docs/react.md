@@ -29,16 +29,20 @@ if (key === 'ref') continue;
 
 ### hoistNonReactStatics recurses into Function.prototype
 
-`hoist-non-react-statics` walks `getPrototypeOf(source)` up to `Object.prototype`. A `forwardRef`-exotic component's prototype is falsy or `Object.prototype`, so the walk stops at once. A plain function component (the ref-as-prop default) has `getPrototypeOf(fn) === Function.prototype`, which carries 9 built-in own-props (`length`, `name`, `apply`, `bind`, `call`, `toString`, `constructor`, `arguments`, `caller`). Six of them are excluded by the `KNOWN_STATICS` check (`constructor` and `toString` only because the `in` check sees `Object.prototype`); `apply`, `bind`, `call`, and `Symbol.hasInstance` would be copied onto the new component, and the walk would table-check every key on each `styled(Base)` creation. The short-circuit therefore skips `Function.prototype` as well as `Object.prototype`:
+`hoistNonReactStatics` (`src/utils/hoist.ts`) walks the prototype chain iteratively from `sourceComponent` up to `Object.prototype` (child-first). A `forwardRef`-exotic component's prototype is falsy or `Object.prototype`, so the loop runs once. A plain function component (the ref-as-prop default) has `Object.getPrototypeOf(fn) === Function.prototype`, which carries 9 built-in own string properties (`length`, `name`, `apply`, `bind`, `call`, `toString`, `constructor`, `arguments`, `caller`) plus `Symbol.hasInstance`. Skipping any key already present on `targetComponent` (`key in targetComponent`) covers `Object.prototype` keys, `targetComponent`'s React statics, and styled-components' own statics, and `KNOWN_STATICS_RE` excludes `length`, `name`, `arguments`, and `caller`. Stopping before `Function.prototype` prevents the loop from checking those keys on every `styled(Base)` creation or copying `apply`, `bind`, `call`, and `Symbol.hasInstance` onto a target that does not inherit them:
 
-```js
-const functionPrototype = Function.prototype;
-if (
-  inheritedComponent &&
-  inheritedComponent !== objectPrototype &&
-  inheritedComponent !== functionPrototype
+```ts
+for (
+  let cur: object | null = sourceComponent;
+  cur && cur !== Object.prototype && cur !== Function.prototype;
+  cur = Object.getPrototypeOf(cur)
 ) {
-  hoist(target, inheritedComponent, excludelist);
+  for (const key of Reflect.ownKeys(cur)) {
+    if (key in targetComponent || /* ... */) {
+      continue;
+    }
+    // ...
+  }
 }
 ```
 
@@ -50,6 +54,9 @@ The mechanism behind the effect ban in AGENTS.md (React 19.2, `react-dom` develo
 - When a ref callback returns a function, React runs that cleanup on detach instead of calling the ref with `null`.
 - A ref callback returning a non-function is ignored with no runtime diagnostic; only the `@types/react` return type catches some cases.
 - React re-arms a ref whenever its identity changes, so an inline arrow re-runs cleanup then setup on every render: the semantics of `useEffect(fn)` with no dependency array. A timer or subscription armed that way restarts every render; it needs a frozen callback identity, which is what `useComposedRef` provides.
+- Build every composed ref with `useComposedRef` (`src/native/composeRef.ts`), never a hand-rolled `useMemo`. Pass `[]` keys for unmount-only teardown, and pass value keys when changes must re-arm cleanup and setup.
+- Gate module-global registration on ref attachment so teardown shares the same lifecycle, and warn in development if a target drops `ref`.
+- `src/native/test/commit-order.test.tsx` holds hand-written commit-order baselines (never snapshots); adjudicate any phase-order diff in the same commit.
 
 ## Output and test-behavior changes
 
@@ -147,7 +154,7 @@ Server component styles reach the page only through a style registry (a `ServerS
 - `ScStyle` and `ScGlobalStyle` are `@internal` exports of the package entry (`index.ts`, never `base.ts`, so the standalone build carries neither). The `styled-components/server-styles` subpath re-exports them from a `'use client'` module, so the SSR and browser graphs each reach them through one instance of the package and its `mainSheet`. The server build imports the subpath by name and keeps it external; the browser, rn-web and native builds never import it. See [bundling.md](bundling.md).
 - Wire prop names cross from the server bundle to the browser bundle, which terser mangles apart, so none is on the mangle list.
 - Every instance renders its own `ScStyle` ("Why there is no per-request ledger"). Element objects are shared per request on component id, generated names and the `outers` signature, so Flight writes repeated props once. On the receiving side, `ScStyle` (`src/models/ScStyle.ts`) tracks per-sheet `recorded` and `seen` `WeakSet<ScStyleProps>` sets alongside the sheet's `tag`. Client renders deduplicate `recordChain(props.chain)` per sheet through `recorded`. `writeOnce` skips a repeat write in SSR render or browser insertion effects only when `props` is in `seen`, the sheet is a server sheet or its `tag` matches, and `isPresent` confirms every `keyframes` entry (`hasNameForId`) and every `chain` level (`hasNameForId` when the level has rules, `hasKey` otherwise) is still present.
-- `generateId` salts ids under `IS_RSC`, so a generated RSC-graph id never equals an SSR or browser id. Build-plugin, global and keyframes ids are shared across graphs; a shared group takes its key from its first arrival in each sheet.
+- `createStyledComponent` (`src/models/StyledComponent.ts`) salts the input to `generateComponentId` (`src/utils/generateComponentId.ts`) under `IS_RSC` (`IS_RSC ? SC_VERSION + 'rsc' : SC_VERSION`), so a generated RSC-graph id never equals an SSR or browser id. Build-plugin, global and keyframes ids are shared across graphs; a shared group takes its key from its first arrival in each sheet.
 
 ### Keys and placement
 

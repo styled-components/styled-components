@@ -131,7 +131,13 @@ import isFunction from '../utils/isFunction';
 import isStyledComponent from '../utils/isStyledComponent';
 import { warnOnce } from '../utils/warnOnce';
 import type { ConditionalStyle, NativeStyles, PseudoContentSpec, WhenChain } from './compileNative';
-import { applyVarDeferred, hasResponsiveOutput, SPECIAL_CASE_PROPS } from './compileNative';
+import {
+  applyVarDeferred,
+  CUSTOM_PROP_INITIAL,
+  hasOwnKeys,
+  hasResponsiveOutput,
+  SPECIAL_CASE_PROPS,
+} from './compileNative';
 import { DefaultTheme, ThemeContext } from './ThemeProvider';
 
 let _View: React.ElementType | undefined;
@@ -149,9 +155,6 @@ function getPseudoText(): React.ElementType {
   if (!_Text) _Text = require('react-native').Text as React.ElementType;
   return _Text;
 }
-
-const MISSING_STATIC_STYLES =
-  'A styled component took the static render path without compiled styles. This is a styled-components bug: please report it at https://github.com/styled-components/styled-components/issues with the component CSS.';
 
 const HOIST_EXCLUDE = {
   attrs: true,
@@ -789,8 +792,8 @@ function evalWhenChains(
               : varOut.important;
         }
       }
-      if (hasOwnKeysLocal(resolved)) styles.push(resolved);
-      if (resolvedImportant !== null && hasOwnKeysLocal(resolvedImportant)) {
+      if (hasOwnKeys(resolved)) styles.push(resolved);
+      if (resolvedImportant !== null && hasOwnKeys(resolvedImportant)) {
         importantStyles.push(resolvedImportant);
       }
       if (branch.specialCases !== undefined) {
@@ -803,14 +806,6 @@ function evalWhenChains(
     }
   }
   return { importantStyles, specialCases, styles };
-}
-
-function hasOwnKeysLocal(obj: object): boolean {
-  for (const _k in obj) {
-    void _k;
-    return true;
-  }
-  return false;
 }
 
 function buildResolveEnv(
@@ -913,7 +908,10 @@ function mergeCustomPropertiesIntoCascade(
   if (inheritedMap !== undefined) {
     inheritedMap.forEach((v, k) => merged.set(k, v));
   }
-  own.forEach((v, k) => merged.set(k, v));
+  own.forEach((v, k) => {
+    if (v === CUSTOM_PROP_INITIAL) merged.delete(k);
+    else merged.set(k, v);
+  });
   const next: NativeCascadeValues = {
     fontSize: inherited.fontSize,
     lineHeight: inherited.lineHeight,
@@ -1037,12 +1035,16 @@ function useStaticImpl<Props extends StyledComponentImplProps>(
 ): React.ReactElement {
   const slotValue = ownProps[PARENT_SLOT_PROP];
   const props =
-    slotValue === undefined && ownProps.$$nativeStyle === undefined
+    slotValue === undefined && (!__DEV__ || ownProps.$$nativeStyle === undefined)
       ? ownProps
       : withoutParentSlot(ownProps);
   const { nativeStyle, target, styledComponentId } = forwardedComponent;
-  const compiled = nativeStyle.staticCompiled as NativeStyles | null;
-  if (compiled === null) throw new Error(MISSING_STATIC_STYLES);
+  const compiled = nativeStyle.staticCompiled as NativeStyles;
+  if (__DEV__ && !compiled) {
+    throw new Error(
+      'A styled component took the static render path without compiled styles. This is a styled-components bug: please report it at https://github.com/styled-components/styled-components/issues with the component CSS.'
+    );
+  }
   const elementToBeCreated: NativeTarget = (props.as as NativeTarget) || target;
   const containerName = resolveContainerName(compiled.containerInfo, styledComponentId);
   const leafTarget = resolveLeafTarget(elementToBeCreated);
@@ -1253,7 +1255,7 @@ function useDynamicImpl<Props extends StyledComponentImplProps>(
 ) {
   const slotValue = ownProps[PARENT_SLOT_PROP];
   const props =
-    slotValue === undefined && ownProps.$$nativeStyle === undefined
+    slotValue === undefined && (!__DEV__ || ownProps.$$nativeStyle === undefined)
       ? ownProps
       : withoutParentSlot(ownProps);
   const { attrs: componentAttrs, nativeStyle, shouldForwardProp, target } = forwardedComponent;

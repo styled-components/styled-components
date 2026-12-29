@@ -1,5 +1,6 @@
 import React, { useContext, useMemo } from 'react';
 import type { ColorSchemeName, EmitterSubscription, NativeEventSubscription } from 'react-native';
+import { splitTopLevelCommas } from '../parser/scan';
 import { fifoSet } from '../utils/fifoMap';
 import type { AnimatedApi, ReactNativeModule } from './animation/animatedTypes';
 import {
@@ -205,13 +206,24 @@ export function parseMediaQuery(raw: string): Query {
 }
 
 function compileQuery(raw: string, visited: Set<string>): Query {
-  const clauses = splitTopLevelComma(raw);
+  const clauses = splitTopLevelCommas(raw, true);
   const out: Query = [];
   for (let i = 0; i < clauses.length; i++) {
     const features = parseClause(clauses[i], visited);
     if (features.length > 0) out.push(features);
   }
   return out;
+}
+
+function isMediaTypeKeyword(s: string): boolean {
+  const lower = s.toLowerCase();
+  return lower === 'all' || lower === 'screen' || lower === 'print';
+}
+
+function isDisallowedNotOperand(rawTerm: string): boolean {
+  if (!startsWithBoolKeyword(rawTerm, 'not')) return false;
+  const after = rawTerm.slice(3).trim().toLowerCase();
+  return after.startsWith('(') || after.startsWith('style(');
 }
 
 function parseClause(clause: string, visited: Set<string>): Feature[] {
@@ -224,7 +236,9 @@ function parseClause(clause: string, visited: Set<string>): Feature[] {
   if (split.op === 'or') {
     const terms: Feature[] = [];
     for (let i = 0; i < split.terms.length; i++) {
-      const f = parseTerm(split.terms[i], visited);
+      const rawTerm = split.terms[i].trim();
+      if (isDisallowedNotOperand(rawTerm)) return [];
+      const f = parseTerm(rawTerm, visited, false);
       if (f === null) return [];
       terms.push(f);
     }
@@ -233,12 +247,15 @@ function parseClause(clause: string, visited: Set<string>): Feature[] {
 
   if (split.op === 'and') {
     const first = split.terms[0].trim();
-    const afterNot = startsWithBoolKeyword(first, 'not') ? first.slice(3).trim().toLowerCase() : '';
-    const isMediaTypeNot = afterNot === 'all' || afterNot === 'screen' || afterNot === 'print';
+    const startsWithNot = startsWithBoolKeyword(first, 'not');
+    const afterNot = startsWithNot ? first.slice(3).trim() : '';
+    const isMediaTypeNot = startsWithNot && isMediaTypeKeyword(afterNot);
+    if (startsWithNot && !isMediaTypeNot) return [];
     const terms: Feature[] = [];
     for (let i = 0; i < split.terms.length; i++) {
-      const rawTerm = i === 0 && isMediaTypeNot ? first.slice(3).trim() : split.terms[i];
-      const f = parseTerm(rawTerm, visited);
+      const rawTerm = i === 0 && isMediaTypeNot ? afterNot : split.terms[i].trim();
+      if (i > 0 && isDisallowedNotOperand(rawTerm)) return [];
+      const f = parseTerm(rawTerm, visited, i === 0);
       if (f === null) return [];
       terms.push(f);
     }
@@ -253,7 +270,7 @@ function parseClause(clause: string, visited: Set<string>): Feature[] {
     return terms;
   }
 
-  const single = parseTerm(s, visited);
+  const single = parseTerm(s, visited, true);
   return single === null ? [] : [single];
 }
 
@@ -265,28 +282,33 @@ function parseNestedCondition(raw: string, visited: Set<string>): Feature | null
   if (split.op !== null) {
     const terms: Feature[] = [];
     for (let i = 0; i < split.terms.length; i++) {
-      const f = parseTerm(split.terms[i], visited);
+      const rawTerm = split.terms[i].trim();
+      if (isDisallowedNotOperand(rawTerm)) return null;
+      const f = parseTerm(rawTerm, visited, false);
       if (f === null) return null;
       terms.push(f);
     }
     return split.op === 'or' ? { kind: 'or', terms } : { kind: 'and', terms };
   }
-  return parseTerm(s, visited);
+  return parseTerm(s, visited, false);
 }
 
-function parseTerm(raw: string, visited: Set<string>): Feature | null {
+function parseTerm(raw: string, visited: Set<string>, allowMediaType = false): Feature | null {
   let s = raw.trim();
   if (s.length === 0) return null;
 
   if (startsWithBoolKeyword(s, 'not')) {
-    const inner = parseTerm(s.slice(3).trim(), visited);
+    const rest = s.slice(3).trim();
+    if (startsWithBoolKeyword(rest, 'not') || startsWithBoolKeyword(rest, 'only')) return null;
+    const inner = parseTerm(rest, visited, allowMediaType);
     if (inner === null) return null;
     return { kind: 'not', feature: inner };
   }
 
   if (startsWithBoolKeyword(s, 'only')) {
+    if (!allowMediaType) return null;
     s = s.slice(4).trim();
-    if (s.length === 0) return null;
+    if (s.length === 0 || !isMediaTypeKeyword(s)) return null;
   }
 
   if (
@@ -299,7 +321,7 @@ function parseTerm(raw: string, visited: Set<string>): Feature | null {
 
   if (s.charCodeAt(0) === 0x28 && findMatchingParen(s, 0) === s.length - 1) {
     const inner = s.slice(1, -1).trim();
-    if (inner.length === 0) return null;
+    if (inner.length === 0 || isMediaTypeKeyword(inner)) return null;
     if (
       startsWithBoolKeyword(inner, 'not') ||
       inner.charCodeAt(0) === 0x28 ||
@@ -311,9 +333,10 @@ function parseTerm(raw: string, visited: Set<string>): Feature | null {
     return parseSingleFeature(inner, visited);
   }
 
-  const lower = s.toLowerCase();
-  if (lower === 'all' || lower === 'screen') return { kind: 'any' };
-  if (lower === 'print') return { kind: 'never' };
+  if (isMediaTypeKeyword(s)) {
+    if (!allowMediaType) return null;
+    return s.toLowerCase() === 'print' ? { kind: 'never' } : { kind: 'any' };
+  }
   return parseSingleFeature(s, visited);
 }
 
@@ -674,24 +697,6 @@ function parseLength(v: string): number {
   const unit = m[2]?.toLowerCase();
   if (unit === 'em' || unit === 'rem') return num * 16;
   return num;
-}
-
-function splitTopLevelComma(s: string): string[] {
-  const out: string[] = [];
-  const len = s.length;
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < len; i++) {
-    const c = s.charCodeAt(i);
-    if (c === 0x28) depth++;
-    else if (c === 0x29) depth > 0 && depth--;
-    else if (depth === 0 && c === 0x2c) {
-      out.push(s.substring(start, i).trim());
-      start = i + 1;
-    }
-  }
-  out.push(s.substring(start).trim());
-  return out;
 }
 
 function hasTopLevelBool(s: string): boolean {

@@ -452,30 +452,17 @@ describe('CSS Custom Properties Module Level 1 spec compliance', () => {
       expect(styleOf(Box).width).toBe(24);
     });
 
-    // DEVIATION (documented): CSS Values 5 §"Cycles via Substitution"
-    // states that when a cycle exists in the dependency graph, every
-    // custom property in the cycle (including ones whose value contains
-    // a local fallback) computes to the guaranteed-invalid value.
-    // Strict spec result for the chain below would be `color:
-    // three-cycle` because --one / --two / --three are all in the cycle.
-    //
-    // The native runtime resolves substitutions on demand with a
-    // visited-set; the local fallback `var(--three, baz)` satisfies
-    // --two before the dependency-graph cycle invalidates it. A
-    // spec-tight fix requires a pre-pass dependency walk over the
-    // custom-property map; pending until a real-world case justifies
-    // the extra walk. This test locks the current observable behavior
-    // so the deviation is visible in the test record.
-    it('cycle through a fallback chain (documented deviation)', () => {
+    // CSS Values 5 §"Cycles via Substitution": when a cycle exists in the
+    // dependency graph, every custom property in the cycle (including ones
+    // whose value contains a local fallback) computes to guaranteed-invalid.
+    it('cycle through a fallback chain invalidates every member in the cycle', () => {
       const Box = styled(View)`
         --one: var(--two);
         --two: var(--three, baz);
         --three: var(--one);
         color: var(--one, three-cycle);
       `;
-      // Strict spec: `'three-cycle'`. Native today: `'baz'` (local
-      // fallback wins). See block comment above.
-      expect(styleOf(Box).color).toBe('baz');
+      expect(styleOf(Box).color).toBe('three-cycle');
     });
 
     // A literal `var(--` inside a quoted CSS string is not a function

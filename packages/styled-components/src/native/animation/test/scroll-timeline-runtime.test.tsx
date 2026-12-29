@@ -44,6 +44,7 @@ import createTheme from '../../../constructors/createTheme';
 import ThemeProvider from '../../../models/ThemeProvider';
 import styled from '../../';
 import { resetResponsiveCache } from '../../responsive';
+import { NativeStyleContext } from '../../NativeStyleContext';
 import { resetNativeStyleCache } from '../../../models/compileNative';
 import { resetWarningsForTest } from '../../transform/dev';
 import '../'; // default adapter side-effect registration
@@ -464,5 +465,38 @@ describe('scroll progress timelines (Scroll-driven Animations L1 §2)', () => {
       themeA: 0.7,
       themeB: 0.9,
     });
+  });
+
+  it('updates named scroll timeline axis and context identity when scroll-timeline-axis changes', () => {
+    const AxisScroller = styled.ScrollView<{ $axis: 'block' | 'inline' }>`
+      scroll-timeline-name: --dyn;
+      scroll-timeline-axis: ${p => p.$axis};
+    `;
+    const seen: Array<{ axis: string; ctx: unknown }> = [];
+    function Probe() {
+      const ctx = React.useContext(NativeStyleContext).scrollTimeline;
+      seen.push({ axis: ctx.named['--dyn']?.axis ?? 'missing', ctx });
+      return null;
+    }
+
+    const tree = track(
+      TestRenderer.create(
+        <AxisScroller $axis="block">
+          <Probe />
+        </AxisScroller>
+      )
+    );
+    expect(seen[seen.length - 1].axis).toBe('block');
+    const initialCtx = seen[seen.length - 1].ctx;
+
+    act(() => {
+      tree.update(
+        <AxisScroller $axis="inline">
+          <Probe />
+        </AxisScroller>
+      );
+    });
+    expect(seen[seen.length - 1].axis).toBe('inline');
+    expect(seen[seen.length - 1].ctx).not.toBe(initialCtx);
   });
 });

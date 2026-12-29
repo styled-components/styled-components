@@ -2781,4 +2781,26 @@ describe('rn-web bridge: :disabled and :enabled', () => {
       expect(unmasked.type).toBe('text');
     });
   });
+
+  describe('flattenThemeToVars guards', () => {
+    it('skips React elements and caps diamond-DAG traversal', () => {
+      let leaf: Record<string, unknown> = { color: '#123456' };
+      for (let i = 0; i < 20; i++) {
+        leaf = { a: leaf, b: leaf };
+      }
+      const themeObj = {
+        accent: '#abcdef',
+        dag: leaf,
+        icon: <span>hi</span>,
+      };
+      const { container } = render(
+        <BridgeThemeProvider theme={themeObj}>
+          <div data-testid="child" />
+        </BridgeThemeProvider>
+      );
+      const wrapper = container.firstElementChild as HTMLElement;
+      expect(wrapper.style.getPropertyValue('--sc-accent')).toBe('#abcdef');
+      expect(wrapper.style.getPropertyValue('--sc-icon-type')).toBe('');
+    });
+  });
 });

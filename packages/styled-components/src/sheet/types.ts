@@ -1,14 +1,6 @@
 import { InsertionTarget } from '../types';
 import type { Order, Placement } from './Order';
 
-/** CSSStyleSheet-like Tag abstraction for CSS rules */
-export interface Tag {
-  deleteRule(index: number): void;
-  getRule(index: number): string;
-  insertRule(index: number, rule: string): boolean;
-  length: number;
-}
-
 /** Group-aware Tag that lays rules out in the order's position order */
 export interface GroupedTag {
   /** @internal */
@@ -20,12 +12,13 @@ export interface GroupedTag {
   /** @internal */
   detachGroups(groups: readonly number[]): void;
   /** @internal */
-  getGroup(group: number): string;
+  getGroup?: ((group: number) => string) | undefined;
   /** @internal */
-  groupSizes: Uint32Array;
+  groupSizes: number[];
+  /** @internal */
+  indexOfGroup(group: number): number;
   insertRules(group: number, rules: string[]): void;
-  length: number;
-  tag: Tag | { readonly length: number };
+  tag: { readonly length: number };
 }
 
 export type SheetOptions = {
@@ -37,11 +30,16 @@ export type SheetOptions = {
 export interface Sheet {
   /** @internal */
   _order: Order;
+  /** @internal */
   clearNames(id: string): void;
+  /** @internal */
   clearRules(id: string): void;
   clearTag(): void;
+  /** @internal */
   getTag(): GroupedTag;
+  /** @internal */
   hasNameForId(id: string, name: string): boolean;
+  /** @internal */
   insertRules(id: string, name: string, rules: string[], placement?: Placement): void;
   /** True when the order already holds, or refuses, `outerId` after `innerId`, so there is nothing to learn. @internal */
   isSettled(outerId: string, innerId: string): boolean;
@@ -49,7 +47,9 @@ export interface Sheet {
   learn(outerId: string, innerId: string): void;
   names: Map<string, Set<string>>;
   options: SheetOptions;
+  /** @internal */
   registerName(id: string, name: string): number;
+  /** @internal */
   rehydrate(): void;
   tag?: GroupedTag | undefined;
   toString(): string;

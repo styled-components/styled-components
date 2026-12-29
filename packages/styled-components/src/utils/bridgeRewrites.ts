@@ -25,6 +25,7 @@ import {
   PERCENT,
   PLUS,
   SINGLE_QUOTE,
+  skipCssEscape,
   TILDE,
   urlTokenEnd,
 } from './charCodes';
@@ -217,7 +218,12 @@ function urlSpans(text: string, withStrings = false): readonly number[] {
 
       const first = skipSpace(text, i + 1);
       const quote = text.charCodeAt(first);
-      if (!spellsUrl || (quote !== DOUBLE_QUOTE && quote !== SINGLE_QUOTE)) continue;
+      if (
+        !spellsUrl ||
+        continuesName(text.charCodeAt(i - 4)) ||
+        (quote !== DOUBLE_QUOTE && quote !== SINGLE_QUOTE)
+      )
+        continue;
 
       const close = text.indexOf(')', stringEnd(text, first + 1, len, quote));
       const end = close === -1 ? len : close + 1;
@@ -355,8 +361,9 @@ export const rewriteBridgeValue: DeclTransform = (prop, value) => {
 /** Whether `s` spells the lowercase `word` at `from`, ignoring ASCII case. */
 function spellsAt(s: string, from: number, word: string): boolean {
   for (let k = 0; k < word.length; k++) {
-    // `| 32` lowercases an ASCII letter; no other code lands on a letter.
-    if ((s.charCodeAt(from + k) | 32) !== word.charCodeAt(k)) return false;
+    const code = s.charCodeAt(from + k);
+    const target = word.charCodeAt(k);
+    if ((target >= 97 && target <= 122 ? code | 32 : code) !== target) return false;
   }
   return true;
 }
@@ -385,16 +392,21 @@ export function rewriteDisabledTokens(selector: string): string {
   const len = selector.length;
   let out = '';
   let last = 0;
+  let escape = -1;
 
   for (let i = 0; i < len; i++) {
     const code = selector.charCodeAt(i);
 
     if (code === BACKSLASH) {
-      i++;
+      escape = i;
+      i = skipCssEscape(selector, i, len) - 1;
     } else if (code === DOUBLE_QUOTE || code === SINGLE_QUOTE) {
       i = stringEnd(selector, i + 1, len, code);
     } else if (code === OPEN_BRACKET) {
       i = attributeEnd(selector, i + 1, len);
+    } else if (code === OPEN_PAREN) {
+      const urlEnd = urlTokenEnd(selector, i, len, escape);
+      if (urlEnd !== -1) i = urlEnd;
     } else if (code === COLON) {
       if (selector.charCodeAt(i + 1) === COLON) {
         i++;
@@ -563,7 +575,7 @@ export function wrapComponentNots(selector: string, head: string): string {
           i++;
         }
       } else if (code === BACKSLASH) {
-        i += 2;
+        i = skipCssEscape(selector, i, len);
       } else if (code === DOUBLE_QUOTE || code === SINGLE_QUOTE) {
         const end = stringEnd(selector, i + 1, len, code);
         if (end >= len) return selector;
