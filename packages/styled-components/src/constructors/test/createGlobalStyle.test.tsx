@@ -1999,6 +1999,46 @@ describe('WebGlobalStyle.renderStyles (unit)', () => {
     expect(getInstance(browserSheet, id, '1')?.rules).toEqual([rule1]);
   });
 
+  it('rebuilds a dynamic global instance after clearTag even when its name is still registered', () => {
+    const browserSheet = new StyleSheet({ isServer: false });
+    const id = 'sc-global-clear-tag-remount';
+    const rule = 'body { color: red; }';
+    writeInstance(browserSheet, id, '1', {
+      keyframes: [],
+      name: id + '1',
+      rules: [rule],
+    });
+    expect(browserSheet.toString()).toContain('color: red');
+
+    browserSheet.clearTag();
+    deleteInstance(browserSheet, id, '1');
+    expect(browserSheet.hasNameForId(id, id + '1')).toBe(true);
+
+    writeInstance(browserSheet, id, '1', {
+      keyframes: [],
+      name: id + '1',
+      rules: [rule],
+    });
+    expect(browserSheet.toString()).toContain('color: red');
+  });
+
+  it('rebuilds a hydrated dynamic global instance when its rules differ from SSR', () => {
+    const browserSheet = new StyleSheet({ isServer: false });
+    const id = 'sc-global-hydrate-mismatch';
+    const ssrRule = 'body { color: red; }';
+    const clientRule = 'body { color: green; }';
+    browserSheet.insertRules(id, id + '1', [ssrRule]);
+
+    writeInstance(browserSheet, id, '1', {
+      keyframes: [],
+      name: id + '1',
+      rules: [clientRule],
+    });
+
+    expect(browserSheet.toString()).toContain('color: green');
+    expect(browserSheet.toString()).not.toContain('color: red');
+  });
+
   it('removeStyles triggers rebuildGroup with surviving instances', () => {
     const rules = css`
       body {

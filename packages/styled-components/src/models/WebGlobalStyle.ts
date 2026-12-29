@@ -1,6 +1,8 @@
 import { evaluateForFastPath, FastPathFragment, hasAnyFragment } from '../parser/compile';
 import { getSource, synthesizeSourceForRuleSet } from '../parser/source';
 import StyleSheet from '../sheet';
+import { getGroup } from '../sheet/GroupedTag';
+import { groupForId } from '../sheet/GroupIDAllocator';
 import type { Placement } from '../sheet/Order';
 import { Compiler, ExecutionContext, RuleSet } from '../types';
 import isFunction from '../utils/isFunction';
@@ -108,7 +110,15 @@ export function writeInstance(
   if (known && prev) return;
   flushKeyframes(styleSheet, keyframes, kfPlacement);
   instances.set(instance, entry);
-  if (!prev && !isServer && styleSheet.hasNameForId(componentId, name)) return;
+  if (!prev && !isServer && styleSheet.hasNameForId(componentId, name)) {
+    const groupText = getGroup(styleSheet.getTag(), groupForId(componentId));
+    if (groupText) {
+      const compactGroup = groupText.replace(/\s+/g, '');
+      if (rules.every(rule => compactGroup.includes(rule.replace(/\s+/g, '')))) return;
+    } else if (!rules.length) {
+      return;
+    }
+  }
   if (isStatic || (isServer && !prev)) {
     if (!known) styleSheet.insertRules(componentId, name, rules, placement);
   } else if (

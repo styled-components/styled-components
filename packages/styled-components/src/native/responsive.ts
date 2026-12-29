@@ -225,7 +225,13 @@ function parseClause(clause: string, visited: Set<string>): Feature[] {
   if (split.op === 'or') {
     const terms: Feature[] = [];
     for (let i = 0; i < split.terms.length; i++) {
-      const f = parseTerm(split.terms[i], visited);
+      const rawTerm = split.terms[i].trim();
+      if (startsWithBoolKeyword(rawTerm, 'not')) {
+        const afterNot = rawTerm.slice(3).trim().toLowerCase();
+        const isMediaTypeNot = afterNot === 'all' || afterNot === 'screen' || afterNot === 'print';
+        if (!isMediaTypeNot && afterNot.startsWith('(')) return [];
+      }
+      const f = parseTerm(rawTerm, visited);
       if (f === null) return [];
       terms.push(f);
     }

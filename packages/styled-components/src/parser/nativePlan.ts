@@ -704,6 +704,44 @@ function parseAttrInner(inner: string): ConditionalAttr | null {
     while (i < raw.length) {
       const ch = raw.charCodeAt(i);
       if (ch === $.BACKSLASH && i + 1 < raw.length) {
+        const next = raw.charCodeAt(i + 1);
+        const isHex =
+          (next >= 0x30 && next <= 0x39) ||
+          (next >= 0x41 && next <= 0x46) ||
+          (next >= 0x61 && next <= 0x66);
+        if (isHex) {
+          let j = i + 1;
+          while (j < raw.length && j - (i + 1) < 6) {
+            const hc = raw.charCodeAt(j);
+            const hexDigit =
+              (hc >= 0x30 && hc <= 0x39) ||
+              (hc >= 0x41 && hc <= 0x46) ||
+              (hc >= 0x61 && hc <= 0x66);
+            if (!hexDigit) break;
+            j++;
+          }
+          const code = parseInt(raw.substring(i + 1, j), 16);
+          const isValid = code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff);
+          value += isValid ? String.fromCodePoint(code) : '\uFFFD';
+          if (j < raw.length) {
+            const ws = raw.charCodeAt(j);
+            if (ws === 0x0d && j + 1 < raw.length && raw.charCodeAt(j + 1) === 0x0a) {
+              j += 2;
+            } else if (ws === 0x20 || ws === 0x09 || ws === 0x0a || ws === 0x0d || ws === 0x0c) {
+              j += 1;
+            }
+          }
+          i = j;
+          continue;
+        }
+        if (next === 0x0d && i + 2 < raw.length && raw.charCodeAt(i + 2) === 0x0a) {
+          i += 3;
+          continue;
+        }
+        if (next === 0x0a || next === 0x0d || next === 0x0c) {
+          i += 2;
+          continue;
+        }
         value += raw[i + 1];
         i += 2;
         continue;

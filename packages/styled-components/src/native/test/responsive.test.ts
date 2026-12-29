@@ -339,6 +339,12 @@ describe('matchMedia', () => {
         false
       );
     });
+
+    it('rejects unparenthesized not (<feature>) or (<feature>)', () => {
+      expect(matchMedia('not (min-width: 800px) or (max-width: 900px)', env({ width: 500 }))).toBe(
+        false
+      );
+    });
   });
 });
 

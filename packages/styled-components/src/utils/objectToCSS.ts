@@ -4,7 +4,7 @@ import addUnitIfNeeded from './addUnitIfNeeded';
 import hyphenate from './hyphenateStyleName';
 import isFunction from './isFunction';
 import isPlainObject from './isPlainObject';
-import { isServerOpaqueReference, referenceText } from './serverReference';
+import { CAN_HOLD_REFERENCE, isServerOpaqueReference, referenceText } from './serverReference';
 
 const hasOwn = Object.prototype.hasOwnProperty;
 
@@ -49,7 +49,7 @@ function walkStyleObject(
     while (
       isFunction(val) &&
       fillContext !== undefined &&
-      !(__SERVER__ && isServerOpaqueReference(val))
+      !(CAN_HOLD_REFERENCE && isServerOpaqueReference(val))
     ) {
       val = (val as (ctx: unknown) => unknown)(fillContext);
     }
@@ -61,7 +61,7 @@ function walkStyleObject(
       continue;
     }
     const isSlot =
-      isFunction(val) || isCssProduct(val) || (__SERVER__ && isServerOpaqueReference(val));
+      isFunction(val) || isCssProduct(val) || (CAN_HOLD_REFERENCE && isServerOpaqueReference(val));
     const out = isSlot ? val : addUnitIfNeeded(key, val);
     if (!isSlot && !out) continue;
     write(hyphenate(key) + ':');
@@ -127,7 +127,7 @@ export function objectToCSS(obj: Record<string, unknown>, fillContext?: unknown)
         css += wholeStatements(value);
         return true;
       }
-      if (!(__SERVER__ && isServerOpaqueReference(value))) return false;
+      if (!(CAN_HOLD_REFERENCE && isServerOpaqueReference(value))) return false;
 
       css += referenceText(value);
       return true;

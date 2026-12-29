@@ -22,7 +22,7 @@ import type {
 import { evaluateForFastPath, type FastPathFragment, hasAnyFragment } from '../parser/compile';
 import { forEachTopDecl, hasSlotSentinel, spliceSentinels } from '../parser/scan';
 import { getSource, Source, stringifyEmbeddedFragment } from '../parser/source';
-import { hasReferenceMarker } from '../utils/serverReference';
+import { CAN_HOLD_REFERENCE, hasReferenceMarker } from '../utils/serverReference';
 import { applyPostAttrs, camelizeProp, hasPostAttrs, isPostAttr } from '../utils/postAttrs';
 import { checkDynamicCreation } from '../utils/checkDynamicCreation';
 import createWarnTooManyClasses from '../utils/createWarnTooManyClasses';
@@ -140,7 +140,7 @@ function findChainDecl(
             ) ?? rawVal)
           : null;
       }
-      if (!(__SERVER__ && text && hasReferenceMarker(text))) found = text;
+      if (!(CAN_HOLD_REFERENCE && text && hasReferenceMarker(text))) found = text;
     });
     if (found !== undefined) return found;
   }
@@ -213,7 +213,7 @@ function createStyledComponent<
   const escapedName = optDisplayName ? escape(optDisplayName) : '';
   let styledComponentId: string;
   if (optId) {
-    styledComponentId = escapedName ? escapedName + '-' + optId : optId;
+    styledComponentId = optDisplayName ? escapedName + '-' + optId : optId;
   } else {
     const name = typeof optDisplayName === 'string' ? escapedName : 'sc';
     identifiers[name] = (identifiers[name] || 0) + 1;

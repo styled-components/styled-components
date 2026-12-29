@@ -2108,4 +2108,49 @@ describe('namespace on root-anchored items', () => {
     expect(ct).toEqual([`.a{container-type:${spaces};container-name:sc;}`]);
     expect(vt).toEqual([`.a{view-transition-name:${spaces};view-transition-class:sc;}`]);
   });
+
+  it('trims nested embedded css fragments identically in dev and production', () => {
+    const css = (require('../constructors/css') as typeof import('../constructors/css')).default;
+    const { compileWeb, evaluateForFastPath } = require('./compile') as typeof import('./compile');
+    const { buildHashCSS, getSource } = require('./source') as typeof import('./source');
+    const globals = globalThis as unknown as { __DEV__: boolean };
+    const prevDev = globals.__DEV__;
+    const run = (dev: boolean) => {
+      globals.__DEV__ = dev;
+      const inner = css`
+        x
+      `;
+      const outer = css`"${inner}"`;
+      const root = getSource(css`content: ${outer};`);
+      const frags: Array<import('./source').FastPathFragment | null> = [];
+      const filled = root ? evaluateForFastPath(root, {}, undefined, undefined, frags) : null;
+      return {
+        hash: root && filled ? buildHashCSS(root.strings, filled, frags) : null,
+        rules: root ? compileWeb(root, {}, '.x') : null,
+      };
+    };
+    try {
+      const devResult = run(true);
+      const prodResult = run(false);
+      expect(prodResult).toEqual({ hash: 'content: "x";', rules: ['.x{content:"x";}'] });
+      expect(prodResult).toEqual(devResult);
+    } finally {
+      globals.__DEV__ = prevDev;
+    }
+  });
+
+  it('enforces selector-wrapping guards in compileWebString for non-@ wrappers', () => {
+    resetWarnOnce();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(compileWebString('color: blue;', '.a{color:red}')).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+      resetWarnOnce();
+    }
+    expect(compileWebString('color: blue;', '&:hover')).toEqual([':hover{color:blue;}']);
+    expect(compileWebString('color: blue;', '.a, .b')).toEqual(['.a,.b{color:blue;}']);
+    expect(compileWebString('color: blue;', '   ')).toEqual([]);
+  });
 });

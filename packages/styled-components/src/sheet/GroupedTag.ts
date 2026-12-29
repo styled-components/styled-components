@@ -130,7 +130,7 @@ export const makeBrowserGroupedTag = (
     if (group === cGroup) return cIndex;
 
     const { posList } = order;
-    let at = positionOf(order, cGroup);
+    let at = cGroup === -1 ? -1 : positionOf(order, cGroup);
     let index = cIndex;
     if (at === -1) {
       at = 0;

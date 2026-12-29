@@ -2300,6 +2300,65 @@ describe('Animated adapter: lifecycle events (CSS Animations §5.1 / Transitions
     }
   });
 
+  it('onAnimationEnd elapsedTime preserves original active duration with negative delay', () => {
+    jest.useFakeTimers();
+    try {
+      const onAnimationEnd = jest.fn();
+      const Fader = styled.View`
+        animation: fade 1s -2500ms linear 3;
+        @keyframes fade {
+          from {
+            opacity: 0;
+          }
+          to {
+            opacity: 1;
+          }
+        }
+      `;
+      act(() => {
+        track(TestRenderer.create(<Fader onAnimationEnd={onAnimationEnd} />));
+      });
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(onAnimationEnd).toHaveBeenCalledTimes(1);
+      expect(onAnimationEnd).toHaveBeenCalledWith(
+        expect.objectContaining({
+          animationName: 'fade',
+          elapsedTime: 3,
+        })
+      );
+
+      const onFinishedEnd = jest.fn();
+      const FinishedOnMount = styled.View`
+        animation: fade 1s -4s linear 3;
+        @keyframes fade {
+          from {
+            opacity: 0;
+          }
+          to {
+            opacity: 1;
+          }
+        }
+      `;
+      act(() => {
+        track(TestRenderer.create(<FinishedOnMount onAnimationEnd={onFinishedEnd} />));
+      });
+      act(() => {
+        jest.advanceTimersByTime(100);
+      });
+      expect(onFinishedEnd).toHaveBeenCalledTimes(1);
+      expect(onFinishedEnd).toHaveBeenCalledWith(
+        expect.objectContaining({
+          animationName: 'fade',
+          elapsedTime: 3,
+        })
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('keeps full duration when retargeting to a third (non-reversal) value', () => {
     // CSS Transitions §3.1 case 4: when the new target is not the
     // previous start value, the transition is "retargeted" rather than

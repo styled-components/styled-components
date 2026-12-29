@@ -118,6 +118,30 @@ describe('native selector classification', () => {
       kind: 'attr',
       selectors: [{ attrs: [{ name: 'data-a', value: 'foo"bar' }] }],
     });
+    expect(cls('&[data-x="\\66 oo"]')).toEqual({
+      kind: 'attr',
+      selectors: [{ attrs: [{ name: 'data-x', value: 'foo' }] }],
+    });
+    expect(cls('&[data-x="\\000066oo"]')).toEqual({
+      kind: 'attr',
+      selectors: [{ attrs: [{ name: 'data-x', value: 'foo' }] }],
+    });
+    expect(cls('&[data-x="\\1f600"]')).toEqual({
+      kind: 'attr',
+      selectors: [{ attrs: [{ name: 'data-x', value: '😀' }] }],
+    });
+    expect(cls('&[data-x="\\0"]')).toEqual({
+      kind: 'attr',
+      selectors: [{ attrs: [{ name: 'data-x', value: '\uFFFD' }] }],
+    });
+    expect(cls('&[data-x="\\110000"]')).toEqual({
+      kind: 'attr',
+      selectors: [{ attrs: [{ name: 'data-x', value: '\uFFFD' }] }],
+    });
+    expect(cls('&[data-x="\\d800"]')).toEqual({
+      kind: 'attr',
+      selectors: [{ attrs: [{ name: 'data-x', value: '\uFFFD' }] }],
+    });
     expect(cls('&[data-a=foo bar]')).toEqual({ kind: 'unsupported' });
   });
 

@@ -56,6 +56,7 @@ export default function hoistNonReactStatics<
 >(targetComponent: T, sourceComponent: S, excludelist?: C | undefined) {
   if (typeof sourceComponent !== 'string') {
     const type = (sourceComponent as { $$typeof?: symbol }).$$typeof;
+    const targetType = (targetComponent as { $$typeof?: symbol }).$$typeof;
     for (
       let cur: object | null = sourceComponent;
       cur && cur !== Object.prototype && cur !== Function.prototype;
@@ -67,6 +68,7 @@ export default function hoistNonReactStatics<
           (typeof key === 'string' &&
             (excludelist?.[key] ||
               KNOWN_STATICS_RE.test(key) ||
+              (!targetType && REACT_STATICS_RE.test(key)) ||
               (type === REACT_FORWARD_REF_TYPE
                 ? key === 'render'
                 : type === REACT_MEMO_TYPE

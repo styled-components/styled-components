@@ -9,7 +9,11 @@ import {
   SLASH,
 } from '../utils/charCodes';
 import { EMPTY_ARRAY } from '../utils/empties';
-import { isServerOpaqueReference, referenceText } from '../utils/serverReference';
+import {
+  CAN_HOLD_REFERENCE,
+  isServerOpaqueReference,
+  referenceText,
+} from '../utils/serverReference';
 import { warnOnce } from '../utils/warnOnce';
 import { InterpolationKind, type Root } from './ast';
 import {
@@ -91,14 +95,13 @@ export function stringifyEmbeddedFragment(frag: FastPathFragment): string {
   return trimRange(buildHashCSS(frag._src.strings, frag.filled, frag.fragments));
 }
 
-/** Return the context-free CSS text of a static slot, or `undefined` when it needs render-time resolution. */
 export function staticSlotValue(slot: unknown): string | undefined {
   const t = typeof slot;
   if (t === 'string') return slot as string;
   if (t === 'number' || t === 'bigint') return String(slot);
   if (slot == null || t === 'boolean') return '';
   if (t === 'symbol') return undefined;
-  if (__SERVER__ && isServerOpaqueReference(slot)) return referenceText(slot);
+  if (CAN_HOLD_REFERENCE && isServerOpaqueReference(slot)) return referenceText(slot);
   const id = (slot as { styledComponentId?: string }).styledComponentId;
   return id !== undefined ? '.' + id : undefined;
 }
@@ -154,7 +157,7 @@ export function parseSource(
   }
 
   const _css = normalize(css);
-  if (n && (__NATIVE__ || __DEV__)) readBlock(makeCtx(_css, n), slotVisitor);
+  if (n) readBlock(makeCtx(_css, n), slotVisitor);
 
   if (__DEV__) {
     let built = 0;

@@ -29,16 +29,20 @@ if (key === 'ref') continue;
 
 ### hoistNonReactStatics recurses into Function.prototype
 
-`hoistNonReactStatics` (`src/utils/hoist.ts`) walks `Object.getPrototypeOf(sourceComponent)` up to `Object.prototype`. A `forwardRef`-exotic component's prototype is falsy or `Object.prototype`, so the walk stops at once. A plain function component (the ref-as-prop default) has `Object.getPrototypeOf(fn) === Function.prototype`, which carries 9 built-in own string properties (`length`, `name`, `apply`, `bind`, `call`, `toString`, `constructor`, `arguments`, `caller`) plus `Symbol.hasInstance`. Four are excluded by `KNOWN_STATICS_RE` (`length`, `name`, `arguments`, `caller`) and two by `key in Object.prototype` (`constructor`, `toString`); `apply`, `bind`, `call`, and `Symbol.hasInstance` would be copied onto the new component, and the walk would check every key on each `styled(Base)` creation. The short-circuit therefore skips `Function.prototype` as well as `Object.prototype`:
+`hoistNonReactStatics` (`src/utils/hoist.ts`) walks the prototype chain iteratively from `sourceComponent` up to `Object.prototype` (child-first). A `forwardRef`-exotic component's prototype is falsy or `Object.prototype`, so the loop runs once. A plain function component (the ref-as-prop default) has `Object.getPrototypeOf(fn) === Function.prototype`, which carries 9 built-in own string properties (`length`, `name`, `apply`, `bind`, `call`, `toString`, `constructor`, `arguments`, `caller`) plus `Symbol.hasInstance`. Skipping any key already present on `targetComponent` (`key in targetComponent`) covers `Object.prototype` keys, `targetComponent`'s React statics, and styled-components' own statics, and `KNOWN_STATICS_RE` excludes `length`, `name`, `arguments`, and `caller`. Stopping before `Function.prototype` prevents the loop from checking those keys on every `styled(Base)` creation or copying `apply`, `bind`, `call`, and `Symbol.hasInstance` onto a target that does not inherit them:
 
-```js
-const inheritedComponent = Object.getPrototypeOf(sourceComponent);
-if (
-  inheritedComponent &&
-  inheritedComponent !== Object.prototype &&
-  inheritedComponent !== Function.prototype
+```ts
+for (
+  let cur: object | null = sourceComponent;
+  cur && cur !== Object.prototype && cur !== Function.prototype;
+  cur = Object.getPrototypeOf(cur)
 ) {
-  hoistNonReactStatics(targetComponent, inheritedComponent, excludelist);
+  for (const key of Reflect.ownKeys(cur)) {
+    if (key in targetComponent || /* ... */) {
+      continue;
+    }
+    // ...
+  }
 }
 ```
 

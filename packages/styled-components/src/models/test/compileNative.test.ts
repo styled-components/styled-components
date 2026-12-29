@@ -1574,4 +1574,47 @@ describe('compiling a filled AST', () => {
     );
     expect(r.conditional.map(c => c.type)).toEqual(['media', 'supports', 'container']);
   });
+
+  it('handles uppercase @LAYER and @ELSE in walkRoot', () => {
+    const layered = compile(`
+      @LAYER base, theme;
+      @LAYER theme {
+        &:hover { color: green; }
+      }
+      @LAYER base {
+        &:hover { color: red; }
+      }
+    `);
+    expect(layered.conditional).toHaveLength(2);
+    expect(layered.conditional[0].styles.color).toBe('red');
+    expect(layered.conditional[1].styles.color).toBe('green');
+
+    const chained = compile(
+      '@WHEN media((min-width: 600px)) { opacity: 0.5; } @ELSE { opacity: 1; }'
+    );
+    expect(chained.whenChains).toHaveLength(1);
+    expect(chained.whenChains?.[0]).toHaveLength(2);
+  });
+
+  it('normalizes quoted @keyframes names to match unquoted animation-name tokens', () => {
+    const doubleQuoted = compile('@keyframes "foo" { from { opacity: 0; } to { opacity: 1; } }');
+    expect(doubleQuoted.keyframes[0].name).toBe('foo');
+
+    const singleQuoted = compile("@keyframes 'bar' { from { opacity: 0; } to { opacity: 1; } }");
+    expect(singleQuoted.keyframes[0].name).toBe('bar');
+
+    const escaped = compile('@keyframes "\\66 oo" { from { opacity: 0; } to { opacity: 1; } }');
+    expect(escaped.keyframes[0].name).toBe('foo');
+  });
+
+  it('prevents non-important custom properties from overriding !important ones', () => {
+    const initAfterImp = compile('--x: red !important; --x: initial;');
+    expect(initAfterImp.customProperties?.get('--x')).toBe('red');
+
+    const normalAfterImp = compile('--x: red !important; --x: blue;');
+    expect(normalAfterImp.customProperties?.get('--x')).toBe('red');
+
+    const impInitAfterImp = compile('--x: red !important; --x: initial !important;');
+    expect(impInitAfterImp.customProperties?.get('--x')).toBe('\0');
+  });
 });

@@ -1779,6 +1779,7 @@ function processDecls(decls: StaticDeclNode[]): {
   let important: Dict<unknown> | null = null;
   let importantResolvers: Array<[string, Resolver]> | null = null;
   let customProperties: Map<string, string> | null = null;
+  let importantCustomProps: Set<string> | null = null;
   let varDeferred: Array<[string, string, boolean]> | null = null;
   let hasFoldableKey = false;
   let varFoldableMask = 0;
@@ -1789,6 +1790,14 @@ function processDecls(decls: StaticDeclNode[]): {
     let { value } = decl;
     if (prop.charCodeAt(0) === 0x2d && prop.charCodeAt(1) === 0x2d) {
       if (prop.length === 2) continue;
+      const isCustomImportant = findImportantStart(value) !== -1;
+      if (!isCustomImportant && importantCustomProps !== null && importantCustomProps.has(prop)) {
+        continue;
+      }
+      if (isCustomImportant) {
+        if (importantCustomProps === null) importantCustomProps = new Set();
+        importantCustomProps.add(prop);
+      }
       const cleaned = stripImportant(value);
       if (customProperties === null) customProperties = new Map();
       customProperties.set(
@@ -2357,10 +2366,11 @@ function walkRoot(
         });
       }
     } else if (kind === NodeKind.AtRule) {
-      if (node.name !== 'else') layerState.lastWhenChain = null;
+      const lowerName = node.name.toLowerCase();
+      if (lowerName !== 'else') layerState.lastWhenChain = null;
       const beforeCond = conditional.length;
       handleAtRule(node, baseDecls, conditional, keyframes, startingDecls, whenChains, layerState);
-      if (node.name !== 'layer') {
+      if (lowerName !== 'layer') {
         for (let j = beforeCond; j < conditional.length; j++) {
           layerState.condEntries.push({
             item: conditional[j],
@@ -2405,7 +2415,16 @@ function compileKeyframes(node: StaticAtRuleNode, children: StaticNode[]): Compi
     }
     frames.push(out);
   }
-  return { name: node.prelude, frames };
+  const prelude = node.prelude.trim();
+  const first = prelude.charCodeAt(0);
+  let name = node.prelude;
+  if (first === 0x22 || first === 0x27) {
+    const tokens = tokenize(prelude);
+    if (tokens.length === 1 && tokens[0].kind === TokenKind.String) {
+      name = tokens[0].text;
+    }
+  }
+  return { name, frames };
 }
 
 /** Enclosing at-rule gate (`@media` / `@container` / `@supports`) threaded

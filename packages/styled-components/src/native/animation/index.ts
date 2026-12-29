@@ -1951,7 +1951,8 @@ function startKeyframeAnimation(
   let delay = desc.delayMs;
   const isReverse = desc.direction === 'reverse' || desc.direction === 'alternate-reverse';
   const isAlternate = desc.direction === 'alternate' || desc.direction === 'alternate-reverse';
-  let iterCount = desc.iterationCount;
+  const origIterCount = desc.iterationCount;
+  let iterCount = origIterCount;
 
   // Negative delay: skip completed iterations and shorten the active one.
   // Skip this when resuming from pause, since pausedAt already captures the
@@ -2339,7 +2340,8 @@ function startKeyframeAnimation(
   }
   animS.delayDone = delay <= 0;
 
-  const totalElapsedSec = (desc.durationMs * (iterCount === Infinity ? 1 : iterCount)) / 1000;
+  const totalElapsedSec =
+    (desc.durationMs * (origIterCount === Infinity ? 1 : origIterCount)) / 1000;
   animS.startedAt = nowMs();
   animS.delayMs = delay;
 

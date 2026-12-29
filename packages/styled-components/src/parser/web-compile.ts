@@ -3,7 +3,7 @@ import { alignContentFor } from '../utils/bridgeRewrites';
 import * as $ from '../utils/charCodes';
 import type { DeclTransform, SelectorTransform } from '../utils/compiler';
 import { EMPTY_ARRAY } from '../utils/empties';
-import { hasReferenceMarker } from '../utils/serverReference';
+import { CAN_HOLD_REFERENCE, hasReferenceMarker } from '../utils/serverReference';
 import { warnOnce } from '../utils/warnOnce';
 import { isKeyframesName } from './atRuleNames';
 import {
@@ -351,7 +351,9 @@ function applySelfRef(compiledSelector: string): string {
 }
 
 function filterRefSelectors(selectors: string[]): string[] {
-  return activeCheckRef && __SERVER__ ? selectors.filter(s => !hasReferenceMarker(s)) : selectors;
+  return activeCheckRef && CAN_HOLD_REFERENCE
+    ? selectors.filter(s => !hasReferenceMarker(s))
+    : selectors;
 }
 
 function holdsMarker(
@@ -476,7 +478,11 @@ function emitSlot(index: number, depth: number): void {
 }
 
 function emitDecl(prop: string, rawVal: string): void {
-  if (activeCheckRef && __SERVER__ && (hasReferenceMarker(prop) || hasReferenceMarker(rawVal))) {
+  if (
+    activeCheckRef &&
+    CAN_HOLD_REFERENCE &&
+    (hasReferenceMarker(prop) || hasReferenceMarker(rawVal))
+  ) {
     return;
   }
 
@@ -524,7 +530,7 @@ function emitDecl(prop: string, rawVal: string): void {
 }
 
 function emitRuleBody(selectors: string[], ctx: ScanContext): void {
-  if (activeCheckRef && __SERVER__ && selectors.length) {
+  if (activeCheckRef && CAN_HOLD_REFERENCE && selectors.length) {
     selectors = filterRefSelectors(selectors);
     if (!selectors.length) {
       skipNested(ctx);
@@ -584,7 +590,9 @@ function emitAtRuleBody(name: string, prelude: string, hasBody: boolean, ctx: Sc
   const isKf = isKeyframesName(lowerName);
   const mode = f.emMode;
   if (
-    (activeCheckRef && __SERVER__ && (hasReferenceMarker(name) || hasReferenceMarker(prelude))) ||
+    (activeCheckRef &&
+      CAN_HOLD_REFERENCE &&
+      (hasReferenceMarker(name) || hasReferenceMarker(prelude))) ||
     mode >= EmitMode.Keyframes ||
     (mode === EmitMode.DeclBody
       ? !hasBody || isKf
@@ -867,7 +875,7 @@ export function compileWebSource(
     source._css,
     parentSelector,
     options,
-    __SERVER__ && holdsMarker(filled, fragments),
+    CAN_HOLD_REFERENCE && holdsMarker(filled, fragments),
     true,
     source.interpolations.length,
     filled,
@@ -880,7 +888,7 @@ export function compileWebSource(
  * Enables auto-naming when `options.ids || options.componentId` and `parentSelector` are set.
  */
 export function emitWebCss(css: string, parentSelector: string, options?: EmitOptions): string[] {
-  return runRoot(css, parentSelector, options, __SERVER__ && hasReferenceMarker(css), true);
+  return runRoot(css, parentSelector, options, CAN_HOLD_REFERENCE && hasReferenceMarker(css), true);
 }
 
 /**
@@ -893,15 +901,20 @@ export function compileWebString(
   options?: EmitOptions
 ): string[] {
   const norm = normalize(css);
-  const checkRef = __SERVER__ && (hasReferenceMarker(norm) || hasReferenceMarker(wrapSelector));
-
-  if (
-    !wrapSelector ||
-    (wrapSelector[0] !== '@' && !NEEDS_FIELD_SCAN.test(wrapSelector) && !wrapSelector.includes(','))
-  ) {
-    return runRoot(norm, trimRange(wrapSelector), options, checkRef);
+  const checkRef =
+    CAN_HOLD_REFERENCE && (hasReferenceMarker(norm) || hasReferenceMarker(wrapSelector));
+  const trimmed = wrapSelector ? trimRange(wrapSelector) : '';
+  if (!trimmed) return runRoot(norm, '', options, checkRef);
+  if (trimmed[0] === '@') {
+    initFrame(EMPTY_FILLED, null, '', WalkState.Off, options, checkRef);
+    emitHead(trimmed, makeCtx(norm, 0, -1));
+    return f.emOther || [];
   }
-  initFrame(EMPTY_FILLED, null, '', WalkState.Off, options, checkRef);
-  emitHead(wrapSelector, makeCtx(norm, 0, -1));
-  return f.emOther || [];
+  composedSize = 0;
+  activeOptions = options;
+  activeCheckRef = checkRef;
+  const selectors = filterRefSelectors(splitSelectors(trimmed));
+  if (!selectors.length) return [];
+  const resolved = resolveRuleSelectors(selectors, '');
+  return resolved === null ? [] : runRoot(norm, resolved, options, checkRef);
 }

@@ -123,7 +123,7 @@ export function evaluateForFastPath(
       }
       filled[i] = '';
       hasText = false;
-    } else if ((!__NATIVE__ && !__DEV__) || rawKind & InterpolationKind.Standalone) {
+    } else if (rawKind & InterpolationKind.Standalone) {
       outFragments[i] = resolved;
       filled[i] = '';
     } else {

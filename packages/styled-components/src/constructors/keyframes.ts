@@ -2,7 +2,11 @@ import Keyframes from '../models/Keyframes';
 import { wholeStatements } from '../parser/scan';
 import { Interpolation, Styles } from '../types';
 import generateComponentId from '../utils/generateComponentId';
-import { isServerOpaqueReference, referenceText } from '../utils/serverReference';
+import {
+  CAN_HOLD_REFERENCE,
+  isServerOpaqueReference,
+  referenceText,
+} from '../utils/serverReference';
 import isPlainObject from '../utils/isPlainObject';
 import isStyledComponent from '../utils/isStyledComponent';
 import objectToTemplate from '../utils/objectToCSS';
@@ -24,7 +28,7 @@ function textOf(part: unknown): string {
     for (const item of part) text += textOf(item);
     return text;
   }
-  if (__SERVER__ && isServerOpaqueReference(part)) return referenceText(part);
+  if (CAN_HOLD_REFERENCE && isServerOpaqueReference(part)) return referenceText(part);
   if (typeof part === 'function' && !isStyledComponent(part)) {
     if (__DEV__) {
       warnOnce(
