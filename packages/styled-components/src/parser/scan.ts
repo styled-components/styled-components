@@ -231,6 +231,13 @@ export const SLOT_RE = /\0(\d+)\0/y;
 const JOINS = '{&:>+~,*.#[';
 const SPACED_JOIN_COUNT = 7;
 
+/**
+ * The rest of a declaration or selector name written against a slot, as in
+ * `${side}-width` or `${prefix}box-shadow`. `-webkit-` and `--x` open names of
+ * their own.
+ */
+const GLUED_NAME = /(?!-(?:-|webkit-|moz-|ms-|o-))[\w-][^:;{}]*[:{]/y;
+
 const DASHED_IDENT =
   /^--[\w\x80-\uffff-]*(?:\\(?:[\da-f]{1,6}(?:\r\n|[ \t\n\r\f])|[^\r\n\f])[\w\x80-\uffff-]*)*$/i;
 
@@ -493,6 +500,8 @@ function takeSlots(ctx: ScanContext, visitor: BlockVisitor, from: number): numbe
 
   const join = next < len ? JOINS.indexOf(css[next]) : -1;
   if (join !== -1 && (next === end || join < SPACED_JOIN_COUNT)) return last;
+  GLUED_NAME.lastIndex = next;
+  if (next === end && GLUED_NAME.test(css)) return last;
   visitor.onSlot?.(lastIndex, css.charCodeAt(next) === $.SEMICOLON, ctx);
   ctx.i = end;
   return -1;

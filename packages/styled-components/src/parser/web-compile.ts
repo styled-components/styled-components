@@ -765,7 +765,11 @@ const webVisitor: BlockVisitor = {
 
       if (head) {
         const joined = joinParts(parts, slotCount);
-        if (!atRuleEnds(head, joined)) {
+        // a glued value that ends a statement cannot take the loose text before it
+        if (
+          (!/^\0\d+\0[\w-]/.test(rawSelector) || isSafeField(joined)) &&
+          !atRuleEnds(head, joined)
+        ) {
           flushPending(depth + 1, headStart);
           emitHead(head + joined, c);
           return;

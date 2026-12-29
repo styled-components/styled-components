@@ -46,6 +46,77 @@ describe('with styles', () => {
     `);
   });
 
+  it('joins a value glued to the rest of a property name or selector', () => {
+    const Comp = styled.div<{ $side: string; $prefix: string; $block: string }>`
+      ${p => p.$side}-top: 1px;
+      ${p => p.$prefix}box-shadow: none;
+      ${p => p.$side}-${() => 'left'}: 2px;
+      ${p => p.$block}__title {
+        color: red;
+      }
+    `;
+    render(<Comp $side="margin" $prefix="-webkit-" $block=".card" />);
+    expect(getRenderedCSS()).toMatchInlineSnapshot(`
+      ".a {
+        margin-top: 1px;
+        -webkit-box-shadow: none;
+        margin-left: 2px;
+      }
+      .a .card__title {
+        color: red;
+      }"
+    `);
+  });
+
+  it('keeps a glued value that opens a comment or a string inside its own declaration', () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const Comp = styled.div<{ $a: string; $b: string }>`
+      color: blue;
+      ${p => p.$a}box-shadow: none;
+      ${p => p.$b}outline: none;
+      &:hover {
+        color: green;
+      }
+    `;
+    render(<Comp $a="/*-" $b={'"-'} />);
+    expect(getRenderedCSS()).toMatchInlineSnapshot(`
+      ".a {
+        color: blue;
+      }
+      .a:hover {
+        color: green;
+      }"
+    `);
+  });
+
+  it('keeps both declarations when a mixin ending in `;` touches the next one', () => {
+    const mixin = css`
+      color: red;`;
+    const Comp = styled.div`
+      ${mixin}margin: 0;
+    `;
+    render(<Comp />);
+    expect(getRenderedCSS()).toMatchInlineSnapshot(`
+      ".a {
+        color: red;
+        margin: 0;
+      }"
+    `);
+  });
+
+  it('keeps the rule when a value ending in `;` runs into its selector', () => {
+    const mixin = 'color: red;';
+    const Comp = styled.div`
+      ${false}${mixin}Title { color: blue; }
+      ${'.x'} ${mixin}Icon { color: green; }
+    `;
+    render(<Comp />);
+    const out = getRenderedCSS();
+    expect(out).toMatch(/color: red;/);
+    expect(out).toMatch(/\.a Title \{\s*color: blue;/);
+    expect(out).toMatch(/\.a Icon \{\s*color: green;/);
+  });
+
   it('keeps rendering when a runtime value nests rules past the parser depth cap', () => {
     const Comp = styled.div<{ $v: string }>`
       color: ${p => p.$v};
