@@ -32,15 +32,6 @@ export type SheetConstructorArgs = {
 
 type NamesAllocationMap = Map<string, Set<string>>;
 
-/** Points the order's moves at whichever tag the sheet holds when a move happens. @internal */
-export const withTagFollowing = (sheet: StyleSheet, order: Order): Order => {
-  order.moveListener = {
-    afterMove: groups => sheet.tag?.attachGroups(groups),
-    beforeMove: groups => sheet.tag?.detachGroups(groups),
-  };
-  return order;
-};
-
 /** While the document still parses, the first write of each microtask adopts server tags that arrived since. */
 const tryAdopt = (sheet: StyleSheet, id?: string, name?: string): boolean => {
   if (
@@ -77,6 +68,7 @@ export default class StyleSheet implements Sheet {
   /**
    * Register a group ID to give it an index. `baseId` is the component a chain level extends: the
    * sheet places the pair before any other edge touches the level.
+   * @internal
    */
   static registerId(id: string, baseId?: string): number {
     if (baseId !== undefined) registerBase(id, baseId);
@@ -97,10 +89,9 @@ export default class StyleSheet implements Sheet {
       for (const [k, v] of names) this.names.set(k, new Set(v));
     }
     this.server = !!options.isServer;
-    this._order = withTagFollowing(this, createOrder());
+    (this._order = createOrder()).moveListener = this;
     if (__SERVER__ && this.server) attachStreamFlush(this);
 
-    // We rehydrate only once and use the sheet that is created first
     if (!this.server && SHOULD_REHYDRATE) {
       SHOULD_REHYDRATE = false;
       this.rehydrate();
@@ -115,11 +106,12 @@ export default class StyleSheet implements Sheet {
     return __SERVER__ || __DEV__ ? outputSheet(this) : '';
   }
 
+  /** @internal */
   rehydrate(): void {
     if (!this.server && IS_BROWSER) rehydrateSheet(this);
   }
 
-  /** Lazily initialises a GroupedTag for when it's actually needed */
+  /** Lazily initialises a GroupedTag for when it's actually needed @internal */
   getTag() {
     return (
       this.tag ||
@@ -130,12 +122,12 @@ export default class StyleSheet implements Sheet {
     );
   }
 
-  /** Check whether a name is permanently registered, meaning its rules have already been emitted for this sheet. */
+  /** Check whether a name is permanently registered, meaning its rules have already been emitted for this sheet. @internal */
   hasNameForId(id: string, name: string): boolean {
     return !!this.names.get(id)?.has(name);
   }
 
-  /** Mark a group's name as known for caching; returns the group id. */
+  /** Mark a group's name as known for caching; returns the group id. @internal */
   registerName(id: string, name: string): number {
     const group = groupForId(id);
     let existing = this.names.get(id);
@@ -149,6 +141,7 @@ export default class StyleSheet implements Sheet {
    * by key: client tier and its group number unless `placement` says it belongs to the server
    * component graph (`server`) with definition order `seq` there. A global or keyframes id takes
    * its graph's global tier.
+   * @internal
    */
   insertRules(id: string, name: string, rules: string[], placement?: Placement) {
     if (tryAdopt(this, id, name)) return;
@@ -186,12 +179,12 @@ export default class StyleSheet implements Sheet {
     learnOrder(this._order, groupForId(outerId), groupForId(innerId));
   }
 
-  /** Clears all cached names for a given group ID */
+  /** Clears all cached names for a given group ID @internal */
   clearNames(id: string) {
     this.names.get(id)?.clear();
   }
 
-  /** Clears all rules for a given group ID */
+  /** Clears all rules for a given group ID @internal */
   clearRules(id: string) {
     tryAdopt(this);
 
@@ -207,13 +200,9 @@ export default class StyleSheet implements Sheet {
    * the rules the tag held, so the next flush can re-emit related groups; a browser sheet starts over.
    */
   clearTag() {
-    const { _order, tag } = this;
+    if (__SERVER__ && this.server) this._order.streamFlush?.recordFlush(this.tag);
+    else if (!this.server) resetOrder(this._order);
 
-    if (__SERVER__ && this.server) _order.streamFlush?.recordFlush(tag);
-    else if (!this.server) resetOrder(_order);
-
-    // NOTE: This does not clear the names, since it's only used during SSR
-    // so that we can continuously output only new rules
     this.tag = undefined;
   }
 }

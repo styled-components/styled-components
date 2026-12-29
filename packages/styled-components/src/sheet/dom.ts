@@ -16,16 +16,13 @@ export const makeStyleTag = (
   const parent = target || document.head;
   const style = (parent.ownerDocument ?? document).createElement('style');
   const list = parent.querySelectorAll<HTMLStyleElement>(`style[${SC_ATTR}]`);
-  const prevStyle = list[list.length - 1];
-
   style.setAttribute(SC_ATTR, SC_ATTR_ACTIVE);
   style.setAttribute(SC_ATTR_VERSION, SC_VERSION);
 
   const resolvedNonce = nonce || getNonce();
   if (resolvedNonce) style.setAttribute('nonce', resolvedNonce);
 
-  parent.insertBefore(style, prevStyle ? prevStyle.nextSibling : null);
-
+  parent.insertBefore(style, list[list.length - 1]?.nextSibling ?? null);
   return style;
 };
 

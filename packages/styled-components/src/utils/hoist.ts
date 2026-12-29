@@ -32,15 +32,6 @@ type MemoStatics = CommonStatics | 'compare' | 'type';
 
 type OmniComponent = AnyComponent;
 
-function isComponentStatic(component: OmniComponent, key: string): boolean {
-  const type = (component as { $$typeof?: symbol }).$$typeof;
-  return !type
-    ? REACT_STATICS_RE.test(key)
-    : type === REACT_FORWARD_REF_TYPE
-      ? key === 'render'
-      : type === REACT_MEMO_TYPE && (key === 'compare' || key === 'type');
-}
-
 type ExcludeList = {
   [key: string]: true;
 };
@@ -64,37 +55,33 @@ export default function hoistNonReactStatics<
   C extends ExcludeList = {},
 >(targetComponent: T, sourceComponent: S, excludelist?: C | undefined) {
   if (typeof sourceComponent !== 'string') {
-    const inheritedComponent = Object.getPrototypeOf(sourceComponent);
-    if (
-      inheritedComponent &&
-      inheritedComponent !== Object.prototype &&
-      inheritedComponent !== Function.prototype
+    const type = (sourceComponent as { $$typeof?: symbol }).$$typeof;
+    for (
+      let cur: object | null = sourceComponent;
+      cur && cur !== Object.prototype && cur !== Function.prototype;
+      cur = Object.getPrototypeOf(cur)
     ) {
-      hoistNonReactStatics(targetComponent, inheritedComponent, excludelist);
-    }
+      for (const key of Reflect.ownKeys(cur)) {
+        if (
+          key in targetComponent ||
+          (typeof key === 'string' &&
+            (excludelist?.[key] ||
+              KNOWN_STATICS_RE.test(key) ||
+              (type === REACT_FORWARD_REF_TYPE
+                ? key === 'render'
+                : type === REACT_MEMO_TYPE
+                  ? key === 'compare' || key === 'type'
+                  : !type && REACT_STATICS_RE.test(key))))
+        ) {
+          continue;
+        }
 
-    const keys = Reflect.ownKeys(sourceComponent);
+        const descriptor = Object.getOwnPropertyDescriptor(cur, key);
 
-    for (let i = 0; i < keys.length; ++i) {
-      const key = keys[i];
-      if (
-        typeof key === 'string' &&
-        (excludelist?.[key] ||
-          key in Object.prototype ||
-          KNOWN_STATICS_RE.test(key) ||
-          isComponentStatic(sourceComponent, key) ||
-          isComponentStatic(targetComponent, key))
-      ) {
-        continue;
-      }
-
-      const descriptor = Object.getOwnPropertyDescriptor(sourceComponent, key);
-
-      if (descriptor !== undefined) {
-        try {
-          Object.defineProperty(targetComponent, key, descriptor);
-        } catch {
-          /* ignore */
+        if (descriptor) {
+          try {
+            Object.defineProperty(targetComponent, key, descriptor);
+          } catch {}
         }
       }
     }

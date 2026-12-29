@@ -16,10 +16,7 @@ let order: Order;
 let groupedTag: ReturnType<typeof makeServerGroupedTag>;
 
 const followMoves = () => {
-  order.moveListener = {
-    afterMove: groups => groupedTag.attachGroups(groups),
-    beforeMove: groups => groupedTag.detachGroups(groups),
-  };
+  order.moveListener = { tag: groupedTag };
 };
 
 const placeAll = (...groups: number[]) => {
@@ -53,7 +50,7 @@ describe('makeServerGroupedTag (server / node environment)', () => {
     expect(groupedTag.tag.length).toBe(5);
     expect(groupedTag.groupSizes[1]).toBe(2);
     expect(groupedTag.groupSizes[2]).toBe(3);
-    expect(groupedTag.groupSizes[3]).toBe(0);
+    expect(groupedTag.groupSizes[3] | 0).toBe(0);
     expect(groupedTag.getGroup(0)).toBe('');
     expect(groupedTag.getGroup(1)).toBe('.g1-a {}/*!sc*/\n.g1-b {}/*!sc*/\n');
     expect(groupedTag.getGroup(2)).toBe('.g2-a {}/*!sc*/\n.g2-b {}/*!sc*/\n.g2-c {}/*!sc*/\n');
@@ -85,7 +82,7 @@ describe('makeServerGroupedTag (server / node environment)', () => {
   it('grows groupSizes for large group numbers and throws past the limit', () => {
     const group = 1 << 10;
     groupedTag.insertRules(group, ['.big {}']);
-    expect(groupedTag.length).toBeGreaterThan(group);
+    expect(groupedTag.groupSizes.length).toBeGreaterThan(group);
     expect(groupedTag.getGroup(group)).toBe('.big {}/*!sc*/\n');
 
     expect(() => groupedTag.insertRules(Math.pow(2, 31) + 1, ['.x {}'])).toThrow(

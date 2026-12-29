@@ -9,11 +9,7 @@ import {
   SLASH,
 } from '../utils/charCodes';
 import { EMPTY_ARRAY } from '../utils/empties';
-import {
-  CAN_HOLD_REFERENCE,
-  isServerOpaqueReference,
-  referenceText,
-} from '../utils/serverReference';
+import { isServerOpaqueReference, referenceText } from '../utils/serverReference';
 import { warnOnce } from '../utils/warnOnce';
 import { InterpolationKind, type Root } from './ast';
 import {
@@ -59,10 +55,11 @@ export interface Source {
  */
 export interface FastPathFragment {
   /** @internal */
+  _src: Source;
+  /** @internal */
   filled: string[];
   /** @internal */
   fragments: (FastPathFragment | null)[] | null;
-  source: Source;
 }
 
 /**
@@ -79,7 +76,7 @@ export function buildHashCSS(
   for (let i = 0; i < filled.length; i++) {
     const frag = fragments?.[i];
     out +=
-      (frag ? buildHashCSS(frag.source.strings, frag.filled, frag.fragments) : filled[i]) +
+      (frag ? buildHashCSS(frag._src.strings, frag.filled, frag.fragments) : filled[i]) +
       (strings[i + 1] || '');
   }
   return out;
@@ -91,7 +88,19 @@ export function buildHashCSS(
  * (e.g. `animation: ${frag} linear`).
  */
 export function stringifyEmbeddedFragment(frag: FastPathFragment): string {
-  return trimRange(buildHashCSS(frag.source.strings, frag.filled, frag.fragments));
+  return trimRange(buildHashCSS(frag._src.strings, frag.filled, frag.fragments));
+}
+
+/** Return the context-free CSS text of a static slot, or `undefined` when it needs render-time resolution. */
+export function staticSlotValue(slot: unknown): string | undefined {
+  const t = typeof slot;
+  if (t === 'string') return slot as string;
+  if (t === 'number' || t === 'bigint') return String(slot);
+  if (slot == null || t === 'boolean') return '';
+  if (t === 'symbol') return undefined;
+  if (__SERVER__ && isServerOpaqueReference(slot)) return referenceText(slot);
+  const id = (slot as { styledComponentId?: string }).styledComponentId;
+  return id !== undefined ? '.' + id : undefined;
 }
 
 let slotKinds: number[];
@@ -127,29 +136,16 @@ export function parseSource(
     const sv: string[] = [];
     for (let i = 0; i < n; i++) {
       const slot = interpolations[i];
-      const t = typeof slot;
-      let kind = InterpolationKind.Static;
-      let value = '';
-      let id: string | undefined;
-      if (t === 'string') {
-        value = slot as string;
-      } else if (t === 'number' || t === 'bigint') {
-        value = String(slot);
-      } else if (slot == null || slot === false) {
-      } else if (CAN_HOLD_REFERENCE && isServerOpaqueReference(slot)) {
-        value = referenceText(slot);
-      } else if (
-        (t === 'function' || t === 'object') &&
-        (id = (slot as { styledComponentId?: string }).styledComponentId) !== undefined
-      ) {
-        value = '.' + id;
-      } else if (isCssProduct(slot)) {
-        kind = InterpolationKind.Fragment;
-      } else {
-        kind = t === 'function' ? InterpolationKind.StatelessFn : InterpolationKind.General;
-      }
-      k[i] = kind;
-      sv[i] = value;
+      const staticVal = staticSlotValue(slot);
+      k[i] =
+        staticVal !== undefined
+          ? InterpolationKind.Static
+          : isCssProduct(slot)
+            ? InterpolationKind.Fragment
+            : typeof slot === 'function'
+              ? InterpolationKind.StatelessFn
+              : InterpolationKind.General;
+      sv[i] = staticVal ?? '';
       css += '\0' + i + '\0' + (strings[i + 1] || '');
     }
     kinds = k;
@@ -158,7 +154,7 @@ export function parseSource(
   }
 
   const _css = normalize(css);
-  if (n) readBlock(makeCtx(_css, n), slotVisitor);
+  if (n && (__NATIVE__ || __DEV__)) readBlock(makeCtx(_css, n), slotVisitor);
 
   if (__DEV__) {
     let built = 0;
@@ -284,18 +280,11 @@ export function concatSourceInputs<Props extends BaseObject>(
   if (baseSlot === undefined || extSlot === undefined) return combinedRules;
   const { strings: baseStrings, interpolations: baseInterpolations } = slotInputs(baseSlot);
   const { strings: extStrings, interpolations: extInterpolations } = slotInputs(extSlot);
-  const combinedStrings: string[] = [];
-  for (let i = 0; i < baseStrings.length - 1; i++) combinedStrings.push(baseStrings[i]);
-  combinedStrings.push((baseStrings[baseStrings.length - 1] || '') + (extStrings[0] || ''));
-  for (let i = 1; i < extStrings.length; i++) combinedStrings.push(extStrings[i]);
-  const combinedInterpolations: unknown[] = [];
-  for (let i = 0; i < baseInterpolations.length; i++) {
-    combinedInterpolations.push(baseInterpolations[i]);
-  }
-  for (let i = 0; i < extInterpolations.length; i++) {
-    combinedInterpolations.push(extInterpolations[i]);
-  }
-  attachSourceInputs(combinedRules, combinedStrings, combinedInterpolations);
+  const last = baseStrings.length - 1;
+  const combinedStrings = baseStrings
+    .slice(0, last)
+    .concat((baseStrings[last] || '') + (extStrings[0] || ''), extStrings.slice(1));
+  attachSourceInputs(combinedRules, combinedStrings, baseInterpolations.concat(extInterpolations));
   return combinedRules;
 }
 

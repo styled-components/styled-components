@@ -10,9 +10,9 @@ import { InsertionTarget } from '../types';
 import { AT } from '../utils/charCodes';
 import { warnOnce } from '../utils/warnOnce';
 import { isCSSStyleSheet } from './dom';
-import { makeBrowserGroupedTag } from './GroupedTag';
+import { getGroup, makeBrowserGroupedTag } from './GroupedTag';
 import { adoptGroupForId, idForGroup } from './GroupIDAllocator';
-import { adoptGroup, growUint32, keyFor, keyOf, kindOfId, noteLayers, serverSeqOf } from './Order';
+import { adoptGroup, keyFor, keyOf, kindOfId, noteLayers, serverSeqOf } from './Order';
 import { Sheet } from './types';
 
 /** Set on a server tag that was adopted but left in the page, so no later pass adopts it again. */
@@ -35,11 +35,6 @@ const isShadowRoot = (node: Node): node is ShadowRoot => 'host' in node && node.
 export const getTargetDocument = (target?: InsertionTarget | undefined): Document =>
   !target || isCSSStyleSheet(target) ? document : ((target.ownerDocument || target) as Document);
 
-/**
- * The document or shadow root holding `target`'s server-rendered tags. A
- * shadow root is its own root node, so one `getRootNode()` covers both a
- * shadow root target and an element inside one.
- */
 export const getRehydrationContainer = (
   target?: InsertionTarget | undefined
 ): Document | ShadowRoot => {
@@ -50,165 +45,126 @@ export const getRehydrationContainer = (
     : ((target.ownerDocument || document) as Document);
 };
 
-/**
- * The sheet's CSS in position order. A server sheet that has flushed also re-emits, as full blocks,
- * the flushed groups a new rule or edge could put out of order on an element already in the page.
- */
 export const outputSheet = (sheet: Sheet) => {
   const tag = sheet.getTag();
   const order = sheet._order;
   const streamFlush = __SERVER__ ? order.streamFlush : undefined;
   const reemit = __SERVER__ ? streamFlush?.reemitFor(tag.groupSizes) : undefined;
-
   let css = '';
   for (const group of order.posList) {
     const full = __SERVER__ && !!reemit?.has(group);
     if (!full && !tag.groupSizes[group]) continue;
-
     const id = idForGroup(group);
     const names = id ? sheet.names.get(id) : undefined;
     if (!names?.size) continue;
-
     const rules =
-      (full ? (__SERVER__ && streamFlush?.flushed.get(group)) || '' : '') + tag.getGroup(group);
+      (full ? (__SERVER__ && streamFlush?.flushed.get(group)) || '' : '') + getGroup(tag, group);
     if (!rules) continue;
-
     const seq = serverSeqOf(keyOf(order, group));
     let content = '';
-    for (const name of names) {
-      if (name) content += name + ',';
-    }
-
-    // The marker follows the rules so rehydration can collect them first.
+    for (const name of names) if (name) content += name + ',';
     css += `${rules}${SC_ATTR}.g${group}[id="${id}"]${seq === undefined ? '' : '.s' + seq}${full ? '.f' : ''}{content:"${content}"}${SPLITTER}`;
   }
-
   return css;
 };
 
-const BASE_GROUP_SIZES = 1 << 9;
-
-/**
- * Takes every marker block from one server tag into the sheet. When `allowInPlace` is true and
- * the tag's live `CSSStyleSheet` matches its text 1:1 with unique, non-full groups, promotes the
- * `<style>` element directly as the active browser sheet instead of re-inserting its rules.
- * Returns `true` when the tag was promoted in place (and must stay in the DOM).
- */
 const adoptTag = (sheet: Sheet, style: HTMLStyleElement, allowInPlace: boolean): boolean => {
-  const late = sheet._order.rehydrated;
-  type Block = [
-    rules: string[],
-    raw: number,
-    id: string,
-    seq: string | undefined,
-    full: boolean,
-    names: string,
-    markerIdx: number,
-  ];
-
+  const { _order: order, names: sheetNames, options } = sheet;
+  const late = order.rehydrated;
   let cssSheet = allowInPlace ? style.sheet : null;
   let cssRules: CSSRuleList | null = null;
   if (cssSheet) {
-    const parent = sheet.options.target || getTargetDocument(sheet.options.target).head;
     try {
-      cssRules = style.parentNode === parent ? cssSheet.cssRules : null;
-    } catch {
-      cssRules = null;
-    }
-    if (!cssRules) cssSheet = null;
+      cssRules =
+        style.parentNode === (options.target || getTargetDocument(options.target).head)
+          ? cssSheet.cssRules
+          : null;
+    } catch {}
   }
 
-  const blocks: Block[] = [];
-  const seenIds = cssSheet ? new Set<string>() : null;
+  const blocks: [string[], RegExpMatchArray, number][] = [];
+  const seenIds = cssSheet && cssRules ? new Set<string>() : null;
+  if (!seenIds) cssSheet = null;
   let rules: string[] = [];
   let total = 0;
 
   for (const rawPart of (style.textContent ?? '').split(SPLITTER)) {
     const part = rawPart.trim();
     if (!part) continue;
-
     const marker = part.match(MARKER_RE);
     if (!marker) {
       rules.push(part);
-      total++;
-      continue;
-    }
-
-    const raw = +marker[1];
-    if (raw > 0) {
-      const id = marker[2];
-      const full = marker[4] !== undefined;
-      if (seenIds && (full || seenIds.has(id) || sheet.names.has(id))) {
-        cssSheet = null;
-      } else {
-        seenIds?.add(id);
-      }
-      blocks.push([rules, raw, id, marker[3], full, marker[5], total]);
     } else {
-      cssSheet = null;
+      if (+marker[1] > 0) {
+        const id = marker[2];
+        if (seenIds && (marker[4] || seenIds.has(id) || sheetNames.has(id))) cssRules = null;
+        else seenIds?.add(id);
+        blocks.push([rules, marker, total]);
+      } else {
+        cssRules = null;
+      }
+      rules = [];
     }
-    rules = [];
     total++;
   }
 
-  let sizes: Uint32Array | undefined;
+  let sizes: number[] | undefined;
   if (
     cssSheet &&
     cssRules &&
     !rules.length &&
     blocks.length &&
     cssRules.length === total &&
-    blocks.every(b => (cssRules[b[6]] as CSSStyleRule).selectorText?.startsWith(SC_ATTR + '.g'))
+    blocks.every(b => (cssRules[b[2]] as CSSStyleRule).selectorText?.startsWith(SC_ATTR + '.g'))
   ) {
-    for (let i = blocks.length - 1; i >= 0; i--) cssSheet.deleteRule(blocks[i][6]);
+    for (let i = blocks.length; i--; ) cssSheet.deleteRule(blocks[i][2]);
     style.setAttribute(SC_ATTR, SC_ATTR_ACTIVE);
-    sizes = new Uint32Array(BASE_GROUP_SIZES);
+    sizes = [];
   }
 
-  for (let i = 0; i < blocks.length; i++) {
-    const [blockRules, raw, id, seq, full, names] = blocks[i];
+  for (const [blockRules, marker] of blocks) {
+    const raw = +marker[1];
+    const id = marker[2];
+    const seq = marker[3];
     const kind = kindOfId(id);
     const group = adoptGroupForId(id, raw);
     const s = +(seq ?? '');
-    const key = keyFor(
+    adoptGroup(
+      order,
+      group,
+      keyFor(
+        kind,
+        raw >>> 0 === raw ? raw : group,
+        seq ? { seq: s >>> 0 === s ? s : group, server: true } : undefined
+      ),
       kind,
-      raw >>> 0 === raw ? raw : group,
-      seq ? { seq: s >>> 0 === s ? s : group, server: true } : undefined
+      !!marker[4],
+      late
     );
 
-    adoptGroup(sheet._order, group, key, kind, full, late);
-
-    // looks like: data-styled.g11[id="idA"]{content:"nameA,"}
-    // 0: no names listed, 1: all listed names already known, 2: at least one new name registered.
     let state = 0;
-    for (const name of names.split(',')) {
+    for (const name of marker[5].split(',')) {
       if (!name) continue;
-      if (sheet.hasNameForId(id, name)) {
-        state ||= 1;
-      } else {
+      if (sheet.hasNameForId(id, name)) state ||= 1;
+      else {
         state = 2;
         sheet.registerName(id, name);
       }
     }
 
-    // A block lists names, not which rule came from which, so one new name inserts the whole block.
     if (sizes || state !== 1) {
       if (__DEV__) {
-        for (let j = 0; j < blockRules.length; j++) {
-          if (blockRules[j].charCodeAt(0) === AT) noteLayers(sheet._order, group, blockRules[j]);
+        for (const r of blockRules) {
+          if (r.charCodeAt(0) === AT) noteLayers(order, group, r);
         }
       }
-      if (sizes) {
-        if (group >= sizes.length) sizes = growUint32(sizes, group);
-        sizes[group] = blockRules.length;
-      } else {
-        sheet.getTag().insertRules(group, blockRules);
-      }
+      if (sizes) sizes[group] = blockRules.length;
+      else sheet.getTag().insertRules(group, blockRules);
     }
   }
 
   if (sizes) {
-    sheet.tag = makeBrowserGroupedTag(sheet.options, sheet._order, style, sizes);
+    sheet.tag = makeBrowserGroupedTag(options, order, style, sizes);
     return true;
   }
   return false;
@@ -265,73 +221,49 @@ export const hasUnadoptedServerTags = (sheet: Sheet): boolean =>
   !isCSSStyleSheet(sheet.options.target) &&
   getRehydrationContainer(sheet.options.target).querySelector(SELECTOR) !== null;
 
-/**
- * Adopts every server tag not yet adopted, in document order. The first pass appends each group; a
- * later pass (late adoption) places a global or keyframes group by key and appends a component.
- */
 export const adoptServerTags = (sheet: Sheet) => {
+  const order = sheet._order;
   const nodes = getRehydrationContainer(sheet.options.target).querySelectorAll<HTMLStyleElement>(
     SELECTOR
   );
   let canPromoteFirst =
-    !sheet._order.rehydrated &&
-    !sheet.tag &&
-    !sheet.options.isServer &&
-    !sheet._order.posList.length;
-  if (canPromoteFirst) {
-    for (let k = 1; k < nodes.length; k++) {
-      if (nodes[k - 1].nextElementSibling !== nodes[k]) {
-        canPromoteFirst = false;
-        break;
-      }
-    }
+    !order.rehydrated && !sheet.tag && !sheet.options.isServer && !order.posList.length;
+  for (let k = 1; canPromoteFirst && k < nodes.length; k++) {
+    canPromoteFirst = nodes[k - 1].nextElementSibling === nodes[k];
   }
 
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i];
-    if (adoptTag(sheet, node, i === 0 && canPromoteFirst)) {
-      continue;
-    }
-
-    // Removing a tag that precedes a page element breaks hydration, so only remove when in head,
-    // a shadow root, or followed solely by server tags to the end of its parent.
+    if (adoptTag(sheet, node, !i && canPromoteFirst)) continue;
     const parent = node.parentNode;
     let next =
       !parent || parent === node.ownerDocument?.head || isShadowRoot(parent)
         ? null
         : node.nextElementSibling;
     while (next?.matches(SERVER_TAG_SELECTOR)) next = next.nextElementSibling;
-
-    if (!next) {
-      node.remove();
-    } else {
-      // The sheet holds these rules now; a live copy later in the page would outrank the sheet's later rules.
+    if (next) {
       node.textContent = '';
       node.setAttribute(SC_ATTR_ADOPTED, '');
-    }
+    } else node.remove();
   }
 
-  sheet._order.rehydrated = true;
+  order.rehydrated = true;
 };
 
 export const rehydrateSheet = (sheet: Sheet) => {
-  if (isCSSStyleSheet(sheet.options.target)) return;
-
+  const { target } = sheet.options;
+  if (isCSSStyleSheet(target)) return;
   const firstPass = !sheet._order.rehydrated;
-
   if (__DEV__) {
-    const container = getRehydrationContainer(sheet.options.target);
+    const container = getRehydrationContainer(target);
     warnOnVersionMismatch(container);
     adoptServerTags(sheet);
     warnOnUnadoptableStyles(container);
   } else {
     adoptServerTags(sheet);
   }
-
-  // Tags that stream in after the bundle runs are adopted when the sheet is next written,
-  // and once more when parsing ends.
   if (firstPass && !sheet.options.isServer) {
-    const doc = getTargetDocument(sheet.options.target);
+    const doc = getTargetDocument(target);
     if (doc.readyState === 'loading') {
       doc.addEventListener('DOMContentLoaded', () => adoptServerTags(sheet), { once: true });
     }

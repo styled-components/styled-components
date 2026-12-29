@@ -143,9 +143,14 @@ function bridgeHeadRw(base: SelectorTransform, head: string): SelectorTransform 
 export const mainCompiler: Compiler = {
   hash: '',
   compile: (css, selector = '', prefix = '', componentId = '&') =>
-    __NATIVE_WEB__
-      ? compileCss(css, selector, prefix, componentId, rewriteDisabledTokens, rewriteBridgeValue)
-      : compileCss(css, selector, prefix, componentId),
+    compileCss(
+      css,
+      selector,
+      prefix,
+      componentId,
+      __NATIVE_WEB__ ? rewriteDisabledTokens : undefined,
+      __NATIVE_WEB__ ? rewriteBridgeValue : undefined
+    ),
   emit: (source, filled, parentSelector, { componentId, fragments, ids }) =>
     compileWebFilled(
       source,

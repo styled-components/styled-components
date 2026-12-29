@@ -90,12 +90,11 @@ function mergeTheme(theme: ThemeArgument, outerTheme?: DefaultTheme | undefined)
   }
 
   if (isFunction(theme)) {
-    const themeFn = theme as ThemeFn;
-    const mergedTheme = themeFn(outerTheme);
+    const mergedTheme = (theme as ThemeFn)(outerTheme);
 
     if (
       __DEV__ &&
-      (mergedTheme === null || Array.isArray(mergedTheme) || typeof mergedTheme !== 'object')
+      (!mergedTheme || Array.isArray(mergedTheme) || typeof mergedTheme !== 'object')
     ) {
       throw styledError(7);
     }
@@ -111,10 +110,11 @@ function mergeTheme(theme: ThemeArgument, outerTheme?: DefaultTheme | undefined)
   // outer theme propagate through unless specifically overridden. The
   // web path keeps its original shallow-spread because the CSS cascade
   // handles per-variable inheritance.
-  if (__NATIVE__) {
-    return outerTheme ? deepMergeTheme(outerTheme, theme) : theme;
-  }
-  return outerTheme ? { ...outerTheme, ...theme } : theme;
+  return outerTheme
+    ? __NATIVE__
+      ? deepMergeTheme(outerTheme, theme)
+      : { ...outerTheme, ...theme }
+    : theme;
 }
 
 /** Returns the current theme; throws if no `ThemeProvider` ancestor. */
@@ -144,9 +144,7 @@ export default function ThemeProvider(props: Props): React.JSX.Element | null {
   );
   // biome-ignore-end lint/correctness/useHookAtTopLevel: end of the IS_RSC-gated region
 
-  if (!props.children) {
-    return null;
-  }
-
-  return <ThemeContext.Provider value={themeContext}>{props.children}</ThemeContext.Provider>;
+  return props.children ? (
+    <ThemeContext.Provider value={themeContext}>{props.children}</ThemeContext.Provider>
+  ) : null;
 }

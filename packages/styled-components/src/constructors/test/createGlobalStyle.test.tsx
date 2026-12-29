@@ -13,6 +13,7 @@ import WebGlobalStyle, {
 import { mainCompiler, mainSheet, StyleSheetManager } from '../../models/StyleSheetManager';
 import ThemeProvider from '../../models/ThemeProvider';
 import StyleSheet from '../../sheet';
+import { getGroup } from '../../sheet/GroupedTag';
 import { groupForId } from '../../sheet/GroupIDAllocator';
 import { resetWarnOnce } from '../../utils/warnOnce';
 import { getRenderedCSS, rehydrateTestStyles, resetStyled } from '../../test/utils';
@@ -1922,7 +1923,7 @@ describe('WebGlobalStyle.renderStyles (unit)', () => {
     render('2', 'b');
     render('1', 'c');
 
-    expect(serverSheet.getTag().getGroup(groupForId(gs.componentId))).toBe(
+    expect(getGroup(serverSheet.getTag(), groupForId(gs.componentId))).toBe(
       'body {color: c;}/*!sc*/\nbody {color: b;}/*!sc*/\n'
     );
   });
@@ -2670,7 +2671,7 @@ describe('createGlobalStyle sharing an id', () => {
     const view = render(<App first="--old" />);
     view.rerender(<App first="--new" />);
 
-    expect(serverSheet.getTag().getGroup(groupForId(GlobalStyle.styledComponentId))).toBe(
+    expect(getGroup(serverSheet.getTag(), groupForId(GlobalStyle.styledComponentId))).toBe(
       'html {--new: 1;}/*!sc*/\nhtml {--second: 1;}/*!sc*/\n'
     );
   });
@@ -2743,23 +2744,23 @@ describe('createGlobalStyle sharing an id', () => {
     // Both globals mount instance '1', each on its own sheet.
     renderInto(one, '1', ctx('a'), sheetA);
     renderInto(two, '1', ctx('a'), sheetB);
-    expect(sheetA.getTag().getGroup(group)).toBe('html {--one: 1;}/*!sc*/\n');
-    expect(sheetB.getTag().getGroup(group)).toBe('html {--two: a;}/*!sc*/\n');
+    expect(getGroup(sheetA.getTag(), group)).toBe('html {--one: 1;}/*!sc*/\n');
+    expect(getGroup(sheetB.getTag(), group)).toBe('html {--two: a;}/*!sc*/\n');
 
     // Removing A's instance '1' leaves B's instance '1' registered, so the
     // rebuild that a second instance on B triggers restores both.
     one.removeStyles('1', sheetA);
-    expect(sheetA.getTag().getGroup(group)).toBe('');
-    expect(sheetB.getTag().getGroup(group)).toBe('html {--two: a;}/*!sc*/\n');
+    expect(getGroup(sheetA.getTag(), group)).toBe('');
+    expect(getGroup(sheetB.getTag(), group)).toBe('html {--two: a;}/*!sc*/\n');
 
     renderInto(two, '2', ctx('b'), sheetB);
-    expect(sheetB.getTag().getGroup(group)).toBe(
+    expect(getGroup(sheetB.getTag(), group)).toBe(
       'html {--two: a;}/*!sc*/\nhtml {--two: b;}/*!sc*/\n'
     );
 
     two.removeStyles('1', sheetB);
     two.removeStyles('2', sheetB);
-    expect(sheetB.getTag().getGroup(group)).toBe('');
+    expect(getGroup(sheetB.getTag(), group)).toBe('');
   });
 
   it('updates a global whose only function sits in a nested css helper when its props change', () => {

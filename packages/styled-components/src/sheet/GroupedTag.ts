@@ -1,27 +1,31 @@
 import { SPLITTER } from '../constants';
+import styledError from '../utils/error';
 import { getSheet, isCSSStyleSheet, makeStyleTag } from './dom';
-import {
-  GROUP_KIND,
-  growUint32,
-  hasGroup,
-  keyOf,
-  type Order,
-  placeGroup,
-  positionOf,
-} from './Order';
+import { GROUP_KIND, hasGroup, keyOf, type Order, placeGroup, positionOf } from './Order';
 import { GroupedTag, SheetOptions } from './types';
 
 /** @internal */
 export interface InternalGroupedTag extends GroupedTag {
   /** @internal */
-  indexOfGroup(group: number): number;
+  getGroup(group: number): string;
 }
 
-const BASE_SIZE = 1 << 9;
+/** Reads the rules of `group` from `gt`, joined with the block splitter. @internal */
+export const getGroup = (gt: GroupedTag, group: number): string => {
+  if (gt.getGroup) return gt.getGroup(group);
+  const size = gt.groupSizes[group] | 0;
+  if (!size) return '';
+  const rules = gt.tag as CSSRuleList;
+  let css = '';
+  for (let i = gt.indexOfGroup(group), end = i + size; i < end; i++) {
+    css += (rules[i]?.cssText || '') + SPLITTER;
+  }
+  return css;
+};
 
 /** Per-group server GroupedTag, avoiding O(N^2) flat-array splices. @internal */
 export const makeServerGroupedTag = (order: Order): InternalGroupedTag => {
-  let groupSizes: Uint32Array = new Uint32Array(BASE_SIZE);
+  const groupSizes: number[] = [];
   const groups: (string[] | undefined)[] = [];
   let cGroup = -1;
   let cIndex = 0;
@@ -33,8 +37,9 @@ export const makeServerGroupedTag = (order: Order): InternalGroupedTag => {
       cGroup = -1;
     },
     clearGroup(group) {
-      if (group < gt.length && groupSizes[group] > 0) {
-        tag.length -= groupSizes[group];
+      const size = groupSizes[group] | 0;
+      if (size > 0) {
+        tag.length -= size;
         groupSizes[group] = 0;
         groups[group] = undefined;
         cGroup = -1;
@@ -44,11 +49,9 @@ export const makeServerGroupedTag = (order: Order): InternalGroupedTag => {
       cGroup = -1;
     },
     getGroup(group) {
-      if (group >= gt.length || groupSizes[group] === 0) return '';
       const bucket = groups[group];
-      if (bucket === undefined || bucket.length === 0) return '';
-      if (bucket.length === 1) return bucket[0] + SPLITTER;
-      return bucket.join(SPLITTER) + SPLITTER;
+      if (!bucket?.length) return '';
+      return bucket.length === 1 ? bucket[0] + SPLITTER : bucket.join(SPLITTER) + SPLITTER;
     },
     groupSizes,
     indexOfGroup(group) {
@@ -71,9 +74,7 @@ export const makeServerGroupedTag = (order: Order): InternalGroupedTag => {
       return (cIndex = index);
     },
     insertRules(group, rules) {
-      if (group >= groupSizes.length) {
-        gt.length = (groupSizes = gt.groupSizes = growUint32(groupSizes, group)).length;
-      }
+      if (group >= 1 << 30) throw styledError(16, `${group}`);
       if (!hasGroup(order, group)) {
         placeGroup(order, group, keyOf(order, group), GROUP_KIND.component);
       }
@@ -88,11 +89,10 @@ export const makeServerGroupedTag = (order: Order): InternalGroupedTag => {
         for (let i = 0; i < count; i++) bucket.push(rules[i]);
       }
 
-      groupSizes[group] += count;
+      groupSizes[group] = (groupSizes[group] | 0) + count;
       tag.length += count;
       cGroup = -1;
     },
-    length: groupSizes.length,
     tag,
   };
 
@@ -104,7 +104,7 @@ export const makeBrowserGroupedTag = (
   options: SheetOptions,
   order: Order,
   existingElement?: HTMLStyleElement,
-  initialSizes?: Uint32Array
+  initialSizes?: number[]
 ): GroupedTag => {
   let sheet: CSSStyleSheet;
   let baseOffset = 0;
@@ -119,12 +119,12 @@ export const makeBrowserGroupedTag = (
     sheet = getSheet(element);
   }
   const tag = sheet.cssRules;
-  let groupSizes: Uint32Array = initialSizes || new Uint32Array(BASE_SIZE);
+  const groupSizes: number[] = initialSizes || [];
   let cGroup = -1;
   let cIndex = 0;
   let detachedRules: Map<number, string[]> | undefined;
 
-  const indexOf = (group: number): number => {
+  const indexOfGroup = (group: number): number => {
     const target = positionOf(order, group);
     if (target === -1) return tag.length;
     if (group === cGroup) return cIndex;
@@ -144,38 +144,36 @@ export const makeBrowserGroupedTag = (
     return (cIndex = index);
   };
 
-  const ruleText = (i: number) => tag[i]?.cssText || '';
-
   const remove = (group: number, collect?: string[]) => {
-    const size = groupSizes[group];
+    const size = groupSizes[group] | 0;
     if (!size) return;
-    const start = indexOf(group);
+    const start = indexOfGroup(group);
     for (let i = 0; i < size; i++) {
-      if (collect) collect.push(ruleText(start));
+      collect?.push(tag[start]?.cssText || '');
       sheet.deleteRule(start);
     }
     groupSizes[group] = 0;
   };
 
   const insertRules = (group: number, rules: string[]) => {
-    if (group >= groupSizes.length) {
-      gt.length = (groupSizes = gt.groupSizes = growUint32(groupSizes, group)).length;
-    }
+    if (group >= 1 << 30) throw styledError(16, `${group}`);
     if (!hasGroup(order, group)) {
       placeGroup(order, group, keyOf(order, group), GROUP_KIND.component);
     }
 
-    let ruleIndex = indexOf(group) + groupSizes[group];
+    let size = groupSizes[group] | 0;
+    let ruleIndex = indexOfGroup(group) + size;
     for (let i = 0; i < rules.length; i++) {
       try {
         sheet.insertRule(rules[i], ruleIndex);
-        groupSizes[group]++;
+        size++;
         ruleIndex++;
       } catch {}
     }
+    groupSizes[group] = size;
   };
 
-  const gt: GroupedTag = {
+  return {
     _order: order,
     attachGroups() {
       cGroup = -1;
@@ -192,18 +190,9 @@ export const makeBrowserGroupedTag = (
         (detachedRules || (detachedRules = new Map())).set(group, rules);
       }
     },
-    getGroup(group) {
-      let css = '';
-      for (let i = indexOf(group), end = i + groupSizes[group]; i < end; i++) {
-        css += ruleText(i) + SPLITTER;
-      }
-      return css;
-    },
     groupSizes,
+    indexOfGroup,
     insertRules,
-    length: groupSizes.length,
     tag,
   };
-
-  return gt;
 };

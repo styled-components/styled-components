@@ -188,13 +188,13 @@ export function ScGlobalStyle({ id, keyframes, rules, seq }: ScGlobalStyleProps)
 
   StyleSheet.registerId(id);
 
-  if (styleSheet.server) writeInstance(styleSheet, id, instance, entry);
+  if (styleSheet.server) writeInstance(styleSheet, id, instance, entry, SERVER_PLACEMENT);
   else warnWithoutRegistry();
 
   if (!__SERVER__) {
     // biome-ignore-start lint/correctness/useHookAtTopLevel: __SERVER__ is a build-time constant, so a given bundle always runs both hooks or neither
     React.useInsertionEffect(() => {
-      if (!styleSheet.server) writeInstance(styleSheet, id, instance, entry);
+      if (!styleSheet.server) writeInstance(styleSheet, id, instance, entry, SERVER_PLACEMENT);
     }, [entry, id, instance, styleSheet]);
 
     // Cleanup only: fires on unmount or a sheet swap, never on a plain re-render.

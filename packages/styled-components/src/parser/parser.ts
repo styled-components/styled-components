@@ -89,8 +89,8 @@ export function parse(css: string, slotKinds?: number[]): Root<string | Template
   const makeVisitor = (out: Node[]): BlockVisitor => ({
     onAtRule(ns, ne, ps, pe, hasBody, c) {
       const dynsBefore = dyns;
-      const nameField = templateOrString(c.css.substring(ns, ne));
-      const preludeField = templateOrString(trimRange(c.css, ps, pe));
+      const nameField = templateOrString(c._css.substring(ns, ne));
+      const preludeField = templateOrString(trimRange(c._css, ps, pe));
       let children: Node[] | null = null;
       if (hasBody) {
         children = [];
@@ -106,14 +106,14 @@ export function parse(css: string, slotKinds?: number[]): Root<string | Template
       out.push(node);
     },
     onDecl(ps, pe, vs, ve, c) {
-      const prop = trimRange(c.css, ps, pe);
+      const prop = trimRange(c._css, ps, pe);
       if (!prop) return;
       const mayBeCustom =
         isCustomProperty(prop) ||
         (slotCount > 0 &&
           (prop.charCodeAt(0) === NUL ||
             (prop.charCodeAt(0) === HYPHEN && prop.indexOf('\0') !== -1)));
-      const value = trimRange(c.css, vs, ve);
+      const value = trimRange(c._css, vs, ve);
       if (!value && !mayBeCustom) return;
       const dynsBefore = dyns;
       const propField = templateOrString(prop);
@@ -125,7 +125,7 @@ export function parse(css: string, slotKinds?: number[]): Root<string | Template
       );
     },
     onRule(ss, se, c) {
-      const selectorText = trimRange(c.css, ss, se);
+      const selectorText = trimRange(c._css, ss, se);
       const selectors =
         selectorText.indexOf(',') === -1 ? [selectorText] : splitTopLevelCommas(selectorText, true);
       const dynsBefore = dyns;

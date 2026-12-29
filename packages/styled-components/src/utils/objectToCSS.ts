@@ -4,7 +4,7 @@ import addUnitIfNeeded from './addUnitIfNeeded';
 import hyphenate from './hyphenateStyleName';
 import isFunction from './isFunction';
 import isPlainObject from './isPlainObject';
-import { CAN_HOLD_REFERENCE, isServerOpaqueReference, referenceText } from './serverReference';
+import { isServerOpaqueReference, referenceText } from './serverReference';
 
 const hasOwn = Object.prototype.hasOwnProperty;
 
@@ -49,7 +49,7 @@ function walkStyleObject(
     while (
       isFunction(val) &&
       fillContext !== undefined &&
-      !(CAN_HOLD_REFERENCE && isServerOpaqueReference(val))
+      !(__SERVER__ && isServerOpaqueReference(val))
     ) {
       val = (val as (ctx: unknown) => unknown)(fillContext);
     }
@@ -60,20 +60,20 @@ function walkStyleObject(
       write('}');
       continue;
     }
-    const direct =
-      isFunction(val) || isCssProduct(val) || (CAN_HOLD_REFERENCE && isServerOpaqueReference(val));
-    const formatted = direct ? '' : addUnitIfNeeded(key, val);
-    if (!direct && !formatted) continue;
+    const isSlot =
+      isFunction(val) || isCssProduct(val) || (__SERVER__ && isServerOpaqueReference(val));
+    const out = isSlot ? val : addUnitIfNeeded(key, val);
+    if (!isSlot && !out) continue;
     write(hyphenate(key) + ':');
     if (
-      !direct &&
-      formatted.indexOf('\0') === -1 &&
-      (formatted.indexOf('//') === -1 || normalize('a:' + formatted) === 'a:' + formatted) &&
-      staysOneField(formatted)
+      isSlot ||
+      (out as string).includes('\0') ||
+      ((out as string).includes('//') && normalize('a:' + out) !== 'a:' + out) ||
+      !staysOneField(out as string)
     ) {
-      write(formatted);
-    } else if (!slot(direct ? val : formatted)) {
-      return false;
+      if (!slot(out)) return false;
+    } else {
+      write(out as string);
     }
     write(';');
   }
@@ -127,7 +127,7 @@ export function objectToCSS(obj: Record<string, unknown>, fillContext?: unknown)
         css += wholeStatements(value);
         return true;
       }
-      if (!(CAN_HOLD_REFERENCE && isServerOpaqueReference(value))) return false;
+      if (!(__SERVER__ && isServerOpaqueReference(value))) return false;
 
       css += referenceText(value);
       return true;

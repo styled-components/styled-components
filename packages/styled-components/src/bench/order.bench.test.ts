@@ -35,10 +35,7 @@ const buildSheet = (count: number) => {
   const order = createOrder();
   const tag = makeServerGroupedTag(order);
 
-  order.moveListener = {
-    afterMove: groups => tag.attachGroups(groups),
-    beforeMove: groups => tag.detachGroups(groups),
-  };
+  order.moveListener = { tag };
 
   for (let group = 1; group <= count; group++) {
     placeGroup(order, group, makeKey(TIER.client, group), GROUP_KIND.component);

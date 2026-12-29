@@ -2,7 +2,7 @@ import { IS_BROWSER } from '../constants';
 import { isCSSStyleSheet } from './dom';
 import { cloneOrder } from './Order';
 import { getRehydrationContainer, rehydrateSheet } from './Rehydration';
-import StyleSheet, { type SheetConstructorArgs, withTagFollowing } from './Sheet';
+import StyleSheet, { type SheetConstructorArgs } from './Sheet';
 
 /** Shares one StyleSheet per Constructable CSSStyleSheet target across ShadowRoot managers. */
 let adoptedSheets: WeakMap<CSSStyleSheet, StyleSheet> | undefined;
@@ -46,7 +46,8 @@ export const reconstructSheet = (
     rehydrateSheet(newSheet);
   } else if (!sheet.server && !newSheet.server) {
     // A browser sheet in the same container lays its groups out as its parent does.
-    newSheet._order = withTagFollowing(newSheet, cloneOrder(sheet._order));
+    newSheet._order = cloneOrder(sheet._order);
+    newSheet._order.moveListener = newSheet;
   }
 
   return newSheet;

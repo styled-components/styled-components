@@ -1,3 +1,4 @@
+import { getGroup } from './GroupedTag';
 import {
   collectReachable,
   EdgeBit,
@@ -52,7 +53,7 @@ export class StreamFlush {
       const { posList } = this._order;
       for (let i = 0; i < posList.length; i++) {
         const group = posList[i];
-        const text = tag.getGroup(group);
+        const text = getGroup(tag, group);
         if (text !== '') this.flushed.set(group, (this.flushed.get(group) ?? '') + text);
       }
     }
@@ -72,7 +73,7 @@ export class StreamFlush {
    * are globals, and everything after the earliest global in play.
    * @internal
    */
-  reemitFor(groupSizes: Uint32Array): Set<number> | undefined {
+  reemitFor(groupSizes: number[]): Set<number> | undefined {
     if (this.flushed.size === 0) return undefined;
 
     const { _order: order, flushed, globals, keyframes } = this;

@@ -119,9 +119,11 @@ const createMinifier = (preamble, { mangleProperties = true } = {}) =>
       hoist_funs: true,
       inline: 1,
       keep_infinity: true,
-      passes: 2,
+      passes: 3,
       pure_getters: true,
       reduce_funcs: false,
+      unsafe_arrows: true,
+      unsafe_methods: true,
     },
     ...(mangleProperties && {
       mangle: {

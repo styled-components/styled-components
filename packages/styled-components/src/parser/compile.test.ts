@@ -1854,14 +1854,14 @@ describe('reference marker inline dropping', () => {
       '.s'
     );
     let actual: string[] = [];
-    jest.isolateModules(() => {
-      jest.doMock('../utils/serverReference', () => ({
-        ...jest.requireActual('../utils/serverReference'),
-        CAN_HOLD_REFERENCE: true,
-      }));
-      const { emitWebCss: emitServer } = require('./web-compile') as typeof import('./web-compile');
-      actual = emitServer(cssText, '.s');
-    });
+    const globals = globalThis as unknown as { __SERVER__: boolean };
+    const prev = globals.__SERVER__;
+    globals.__SERVER__ = true;
+    try {
+      actual = emitWebCss(cssText, '.s');
+    } finally {
+      globals.__SERVER__ = prev;
+    }
 
     expect(actual).toEqual(kept);
   });
@@ -1874,7 +1874,7 @@ describe('buildInterpKey', () => {
     const fragments: (FastPathFragment | null)[] = [];
     const filled = evaluateForFastPath(source, {}, undefined, compiler, fragments);
     if (!filled) throw new Error('expected resolved filled values');
-    return { source, filled, fragments };
+    return { _src: source, filled, fragments };
   };
 
   it('keeps the zero-allocation 1-slot fast path when there is no prefix, fragment, or NUL', () => {
