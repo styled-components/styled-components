@@ -6,6 +6,7 @@ const camelizeHyphen = (_: string, c: string) => c.toUpperCase();
 /** Append `px` to non-zero numeric values for CSS properties that take a length unit. */
 export default function addUnitIfNeeded(name: string, value: unknown): string {
   if (value == null || typeof value === 'boolean' || value === '') return '';
+  if (typeof value === 'number' && !Number.isFinite(value)) return '';
   if (
     typeof value === 'number' &&
     value !== 0 &&
