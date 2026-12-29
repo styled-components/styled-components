@@ -1714,6 +1714,34 @@ describe('Animated adapter;@keyframes', () => {
     }
   });
 
+  it('snaps progress to 0 before the final forward fractional timing after a JS-driven loop', () => {
+    const Box = styled.View`
+      animation: grow 1000ms linear -500ms 2.5;
+      @keyframes grow {
+        from {
+          width: 0px;
+        }
+        to {
+          width: 100px;
+        }
+      }
+    `;
+    act(() => {
+      track(TestRenderer.create(<Box />));
+    });
+    const calls = timingSpy.mock.calls.map(c => ({
+      duration: c[1].duration,
+      toValue: c[1].toValue,
+      useNativeDriver: c[1].useNativeDriver,
+    }));
+    expect(calls).toEqual([
+      { duration: 500, toValue: 1, useNativeDriver: false },
+      { duration: 1000, toValue: 1, useNativeDriver: false },
+      { duration: 0, toValue: 0, useNativeDriver: false },
+      { duration: 500, toValue: 1, useNativeDriver: false },
+    ]);
+  });
+
   it('treats quoted "none" as a valid keyframe name distinct from bare none', () => {
     const Quoted = styled.View`
       animation: 'none' 500ms linear;

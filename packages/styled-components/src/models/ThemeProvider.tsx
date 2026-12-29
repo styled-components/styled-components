@@ -87,6 +87,7 @@ function deepMergeTheme(
       out[k] = v;
     }
   }
+  seen.delete(inner);
   return out;
 }
 

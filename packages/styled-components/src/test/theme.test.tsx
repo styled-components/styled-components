@@ -858,5 +858,37 @@ describe('theming', () => {
         nativeGlobal.__NATIVE__ = priorNative;
       }
     });
+
+    it('preserves outer keys when an inner theme shares a plain object across sibling keys', () => {
+      const nativeGlobal = globalThis as { __NATIVE__?: boolean };
+      const priorNative = nativeGlobal.__NATIVE__;
+      nativeGlobal.__NATIVE__ = true;
+      try {
+        const shared = { accent: 'blue' };
+        const outer = {
+          primary: { base: 'white', accent: 'red' },
+          secondary: { base: 'black', accent: 'green' },
+        };
+        const inner = { primary: shared, secondary: shared };
+        let received: DefaultTheme | undefined;
+        const Reader = () => {
+          received = useTheme();
+          return null;
+        };
+        render(
+          <ThemeProvider theme={outer}>
+            <ThemeProvider theme={inner}>
+              <Reader />
+            </ThemeProvider>
+          </ThemeProvider>
+        );
+        expect(received).toEqual({
+          primary: { base: 'white', accent: 'blue' },
+          secondary: { base: 'black', accent: 'blue' },
+        });
+      } finally {
+        nativeGlobal.__NATIVE__ = priorNative;
+      }
+    });
   });
 });

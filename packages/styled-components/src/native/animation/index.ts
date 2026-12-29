@@ -2166,8 +2166,7 @@ function startKeyframeAnimation(
         parts.push(loopBody);
       }
       if (fracRemaining > 0) {
-        if (isReverse) parts.push(snap(1));
-        else if (useNative || fullRemaining === 0) parts.push(snap(0));
+        parts.push(snap(isReverse ? 1 : 0));
         parts.push(
           isReverse
             ? makeReverse(duration * fracRemaining, 0)

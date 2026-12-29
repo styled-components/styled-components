@@ -308,9 +308,9 @@ function colorSpaceToRgb(
  *  {@link mapOklchToSrgb}); in-gamut goes straight to display gamma. */
 function finalizeOrMap(c: LinearRGB, alpha: number): RGB {
   if (!Number.isFinite(c.r) || !Number.isFinite(c.g) || !Number.isFinite(c.b)) {
-    const r = Number.isFinite(c.r) ? c.r : 0.5;
-    const g = Number.isFinite(c.g) ? c.g : 0.5;
-    const b = Number.isFinite(c.b) ? c.b : 0.5;
+    const r = Number.isFinite(c.r) ? c.r : c.r === Infinity ? 1 : 0;
+    const g = Number.isFinite(c.g) ? c.g : c.g === Infinity ? 1 : 0;
+    const b = Number.isFinite(c.b) ? c.b : c.b === Infinity ? 1 : 0;
     return finalizeSrgb({ r, g, b }, alpha);
   }
   if (inSrgbGamut(c)) return finalizeSrgb(c, alpha);

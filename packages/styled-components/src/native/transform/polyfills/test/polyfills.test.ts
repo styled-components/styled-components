@@ -6261,9 +6261,12 @@ describe('oklab non-finite channel termination', () => {
     const infLab = staticColorFunctionToHex(tokenize('lab(50 calc(infinity) 0)')[0]);
     const infLch = staticColorFunctionToHex(tokenize('lch(50 calc(infinity) 120)')[0]);
     const infP3 = staticColorFunctionToHex(tokenize('color(display-p3 calc(infinity) 0 0)')[0]);
+    const negInfP3 = staticColorFunctionToHex(tokenize('color(display-p3 calc(-infinity) 0 0)')[0]);
     expect(infLab).not.toBe('#000000');
     expect(infLch).not.toBe('#000000');
-    expect(infP3).not.toBe('#000000');
+    expect(infP3).toBe('#ff0000');
+    expect(negInfP3).not.toBe(infP3);
+    expect(negInfP3).toBe('#00ffff');
   });
 
   it('validates color-mix percentages and operand token multiplicity', () => {
