@@ -314,7 +314,7 @@ function resolveSingle(selector: string, rawParent: string): string {
     }
   }
   composedSize += selector.length;
-  if (from) return expanded + selector.substring(from);
+  if (from) return applySelfRef(expanded + selector.substring(from));
   composedSize += parent.length;
   return parent ? parent + ' ' + selector : selector;
 }
@@ -341,7 +341,7 @@ function resolveRuleSelectors(selectors: string[], parent: string): string | nul
     }
     out = resolved.join(',');
   }
-  return exceededSize(parent) ? null : applySelfRef(out);
+  return exceededSize(parent) ? null : out;
 }
 
 function applySelfRef(compiledSelector: string): string {

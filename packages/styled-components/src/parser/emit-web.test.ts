@@ -690,6 +690,30 @@ describe('web emitter', () => {
     ]);
   });
 
+  // Selectors 4, 4.1 "Selector Lists": "A comma-separated list of selectors represents the union
+  // of all elements selected by each of the individual selectors in the selector list."
+  it.each([
+    ['&:hover, .group:hover &', '.a:hover,.group:hover .a'],
+    ['&, .dark &', '.a,.dark .a'],
+    ['&, &', '.a,.a'],
+    ['&, & + &', '.a,.sc-id + .sc-id'],
+    ['& + &, &:hover', '.sc-id + .sc-id,.a:hover'],
+    ['& + &, & ~ &', '.sc-id + .sc-id,.sc-id ~ .sc-id'],
+  ])('rewrites self-references in each selector of `%s` on its own', (selector, resolved) => {
+    expect(
+      emitWeb(`${selector} { c: d; }`, '.a', { componentId: 'sc-id', selfRefSelector: '.a' })
+    ).toEqual([`${resolved}{c:d;}`]);
+  });
+
+  it('rewrites self-references in each selector a parent list makes on its own', () => {
+    expect(
+      emitWeb('&, .dark & { & + & { c: d; } }', '.a', {
+        componentId: 'sc-id',
+        selfRefSelector: '.a',
+      })
+    ).toEqual(['.sc-id + .sc-id,.dark .a + .dark .a{c:d;}']);
+  });
+
   describe('container auto-name', () => {
     const options: EmitOptions = { componentId: 'sc-id' };
 

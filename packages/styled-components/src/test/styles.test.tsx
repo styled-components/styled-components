@@ -282,6 +282,29 @@ describe('with styles', () => {
     `);
   });
 
+  it('keeps a selector list that starts and ends with an ampersand to its own instance', () => {
+    const Comp = styled.button<{ $color: string }>`
+      &:hover,
+      .group:hover & {
+        color: ${p => p.$color};
+      }
+    `;
+    render(
+      <React.Fragment>
+        <Comp $color="red" />
+        <Comp $color="blue" />
+      </React.Fragment>
+    );
+    expect(getRenderedCSS()).toMatchInlineSnapshot(`
+      ".a:hover, .group:hover .a {
+        color: red;
+      }
+      .b:hover, .group:hover .b {
+        color: blue;
+      }"
+    `);
+  });
+
   it('should handle inline style objects', () => {
     const rule1 = {
       backgroundColor: 'blue',
