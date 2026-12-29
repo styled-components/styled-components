@@ -66,8 +66,14 @@ function isPlainObject(o: unknown): o is Record<string, unknown> {
   return proto === null || proto === Object.prototype;
 }
 
-function deepMergeTheme(outer: DefaultTheme | undefined, inner: DefaultTheme): DefaultTheme {
+function deepMergeTheme(
+  outer: DefaultTheme | undefined,
+  inner: DefaultTheme,
+  seen: WeakSet<object> = new WeakSet()
+): DefaultTheme {
   if (outer == null) return inner;
+  if (seen.has(inner)) return inner;
+  seen.add(inner);
   const innerRec = inner as Record<string, unknown>;
   const outerRec = outer as Record<string, unknown>;
   const out: Record<string, unknown> = { ...outerRec };
@@ -76,7 +82,7 @@ function deepMergeTheme(outer: DefaultTheme | undefined, inner: DefaultTheme): D
     const v = innerRec[k];
     const o = outerRec[k];
     if (isPlainObject(v) && isPlainObject(o)) {
-      out[k] = deepMergeTheme(o, v);
+      out[k] = deepMergeTheme(o, v, seen);
     } else {
       out[k] = v;
     }

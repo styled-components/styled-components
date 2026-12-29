@@ -907,7 +907,13 @@ export function compileWebString(
   if (!trimmed) return runRoot(norm, '', options, checkRef);
   if (trimmed[0] === '@') {
     initFrame(EMPTY_FILLED, null, '', WalkState.Off, options, checkRef);
-    emitHead(trimmed, makeCtx(norm, 0, -1));
+    const space = trimmed.indexOf(' ');
+    emitAtRuleBody(
+      trimmed.slice(1, space === -1 ? trimmed.length : space),
+      space === -1 ? '' : trimRange(trimmed, space + 1),
+      true,
+      makeCtx(norm, 0, -1)
+    );
     return f.emOther || [];
   }
   composedSize = 0;

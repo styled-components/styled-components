@@ -2153,4 +2153,20 @@ describe('namespace on root-anchored items', () => {
     expect(compileWebString('color: blue;', '.a, .b')).toEqual(['.a,.b{color:blue;}']);
     expect(compileWebString('color: blue;', '   ')).toEqual([]);
   });
+
+  it('drops injected rules in @-prefixed compileWebString wrappers without emitting value-ended-head', () => {
+    resetWarnOnce();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(compileWebString('color: blue;', '@media screen{.injected{color:red}}')).toEqual([]);
+      expect(
+        compileWebString('from { opacity: 0 }', '@keyframes k{}; .injected{color:red}')
+      ).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('An interpolated value'));
+    } finally {
+      warn.mockRestore();
+      resetWarnOnce();
+    }
+  });
 });

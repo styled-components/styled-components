@@ -2907,6 +2907,8 @@ const MAX_VAR_EXPANSION_LEN = 65536;
 const MAX_VAR_STEPS = 1024;
 
 interface VarSubState {
+  aborted: boolean;
+  cycleMembers: Set<string>;
   memo: Map<string, string | null>;
   sawCycle: boolean;
   steps: number;
@@ -2922,9 +2924,19 @@ export function substituteVars(
   state?: VarSubState
 ): string | null {
   if (indexOfUnquotedSubstring(value, 'var(', 0) === -1) {
-    return value.length > MAX_VAR_EXPANSION_LEN ? null : value;
+    if (value.length > MAX_VAR_EXPANSION_LEN) {
+      if (state) state.aborted = true;
+      return null;
+    }
+    return value;
   }
-  const subState = state ?? { memo: new Map<string, string | null>(), sawCycle: false, steps: 0 };
+  const subState = state ?? {
+    aborted: false,
+    cycleMembers: new Set<string>(),
+    memo: new Map<string, string | null>(),
+    sawCycle: false,
+    steps: 0,
+  };
   let out = '';
   let i = 0;
   const len = value.length;
@@ -2932,11 +2944,17 @@ export function substituteVars(
     const idx = indexOfUnquotedSubstring(value, 'var(', i);
     if (idx === -1) {
       out += value.substring(i);
-      if (out.length > MAX_VAR_EXPANSION_LEN) return null;
+      if (out.length > MAX_VAR_EXPANSION_LEN) {
+        subState.aborted = true;
+        return null;
+      }
       break;
     }
     out += value.substring(i, idx);
-    if (out.length > MAX_VAR_EXPANSION_LEN) return null;
+    if (out.length > MAX_VAR_EXPANSION_LEN) {
+      subState.aborted = true;
+      return null;
+    }
     const callEnd = findMatchingParen(value, idx + 3);
     if (callEnd === -1) return null;
     const args = value.substring(idx + 4, callEnd);
@@ -2949,6 +2967,7 @@ export function substituteVars(
     let name = rawName;
     if (indexOfUnquotedSubstring(name, 'var(', 0) !== -1) {
       const resolvedName = substituteVars(name, customProperties, visited, own, subState);
+      if (subState.aborted) return null;
       if (resolvedName === null) {
         name = '';
       } else {
@@ -2963,8 +2982,14 @@ export function substituteVars(
       resolved = null;
     } else if (localVisited.has(name)) {
       subState.sawCycle = true;
+      let mark = false;
+      for (const v of localVisited) {
+        if (v === name) mark = true;
+        if (mark) subState.cycleMembers.add(v);
+      }
       resolved = null;
     } else if (++subState.steps > MAX_VAR_STEPS) {
+      subState.aborted = true;
       return null;
     } else if (subState.memo.has(name)) {
       resolved = subState.memo.get(name) ?? null;
@@ -2992,12 +3017,19 @@ export function substituteVars(
           ? substituteVars(direct, customProperties, localVisited, own, subState)
           : null;
       localVisited.delete(name);
+      if (subState.aborted) return null;
       if (!subState.sawCycle) {
         subState.memo.set(name, resolved);
       }
       subState.sawCycle = prevSawCycle || subState.sawCycle;
     }
     if (resolved === null) {
+      if (subState.aborted) return null;
+      if (subState.cycleMembers.size > 0) {
+        for (const v of localVisited) {
+          if (subState.cycleMembers.has(v)) return null;
+        }
+      }
       // Bare trailing comma is a valid "empty fallback"; if the fallback
       // is empty (or itself fails to substitute) the consuming
       // declaration is invalid and the caller drops it.
@@ -3014,7 +3046,10 @@ export function substituteVars(
     } else {
       out += resolved;
     }
-    if (out.length > MAX_VAR_EXPANSION_LEN) return null;
+    if (out.length > MAX_VAR_EXPANSION_LEN) {
+      subState.aborted = true;
+      return null;
+    }
     i = callEnd + 1;
   }
   return out;

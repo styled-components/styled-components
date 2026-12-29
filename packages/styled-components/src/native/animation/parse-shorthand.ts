@@ -1,7 +1,7 @@
 import type { Dict } from '../../types';
 import { register } from '../transform/shorthands';
 import { resolveStaticMathFunction } from '../transform/polyfills/mathFns';
-import { tokenizeFunctionArgs } from '../transform/tokenize';
+import { decodeName, tokenizeFunctionArgs } from '../transform/tokenize';
 import type { TimeToken, Token } from '../transform/tokens';
 import { TokenKind } from '../transform/tokens';
 import type {
@@ -141,8 +141,8 @@ function parseSingleAnimation(tokens: Token[]): Partial<AnimationDescriptor> | n
       continue;
     }
     if (t.kind === TokenKind.String) {
-      if (out.name === undefined) {
-        out.name = t.text;
+      if (out.name === undefined && t.text !== '') {
+        out.name = t.text === 'none' ? '\0none' : t.text;
         continue;
       }
       return null;
@@ -170,7 +170,7 @@ function parseSingleAnimation(tokens: Token[]): Partial<AnimationDescriptor> | n
         continue;
       }
       if (out.name === undefined) {
-        out.name = t.raw;
+        out.name = name === 'none' ? 'none' : decodeName(t.raw);
         continue;
       }
       return null;
@@ -362,8 +362,9 @@ const TRANSITION_LONGHAND_MAPPING: ReadonlyArray<[string, keyof TransitionDescri
 
 export function animationNameLonghand(tokens: Token[]): Dict<unknown> | null {
   return listLonghand(tokens, 'animationName', t => {
-    if (t.kind === TokenKind.Ident) return t.raw;
-    if (t.kind === TokenKind.String) return t.text;
+    if (t.kind === TokenKind.Ident) return t.name === 'none' ? 'none' : decodeName(t.raw);
+    if (t.kind === TokenKind.String)
+      return t.text === '' ? null : t.text === 'none' ? '\0none' : t.text;
     return null;
   });
 }

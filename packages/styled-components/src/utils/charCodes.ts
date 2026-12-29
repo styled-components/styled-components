@@ -125,9 +125,12 @@ export function urlTokenEnd(s: string, i: number, end: number, escape: number): 
   let unsure = spellsUrl && before === AMPERSAND;
   if (!unsure && escape !== -1) {
     let k = i - 1;
-    while (extendsName(s.charCodeAt(k))) k--;
+    let sawSpecial = false;
+    for (let c = s.charCodeAt(k); extendsName(c); c = s.charCodeAt(--k)) {
+      if (c === 0 || c === AMPERSAND) sawSpecial = true;
+    }
     if (escape >= k - 1) unsure = true;
-    else if (i - k < 4 || (i - k === 4 && spellsUrl)) {
+    else if (sawSpecial || i - k < 4 || (i - k === 4 && spellsUrl)) {
       while (isSpace(s.charCodeAt(k))) k--;
       while (isHexDigit(s.charCodeAt(k))) k--;
       unsure = k === escape;
@@ -137,6 +140,7 @@ export function urlTokenEnd(s: string, i: number, end: number, escape: number): 
 
   let j = i + 1;
   while (j < end && isSpace(s.charCodeAt(j))) j++;
+  if (j >= end) return end;
   if (s.charCodeAt(j) === DOUBLE_QUOTE || s.charCodeAt(j) === SINGLE_QUOTE) return -1;
 
   for (; j < end; j++) {

@@ -2039,6 +2039,38 @@ describe('WebGlobalStyle.renderStyles (unit)', () => {
     expect(browserSheet.toString()).not.toContain('color: red');
   });
 
+  it('clears stale SSR rules when a hydrated dynamic global instance computes empty rules', () => {
+    const browserSheet = new StyleSheet({ isServer: false });
+    const id = 'sc-global-hydrate-empty';
+    const ssrRule = 'body { color: red; }';
+    browserSheet.insertRules(id, id + '1', [ssrRule]);
+
+    writeInstance(browserSheet, id, '1', {
+      keyframes: [],
+      name: id + '1',
+      rules: [],
+    });
+
+    expect(browserSheet.toString()).not.toContain('color: red');
+  });
+
+  it('clears stale SSR rules when a hydrated dynamic global instance computes a subset of SSR rules', () => {
+    const browserSheet = new StyleSheet({ isServer: false });
+    const id = 'sc-global-hydrate-subset';
+    const baseRule = 'body { color: black; }';
+    const extraRule = 'body { background: black; }';
+    browserSheet.insertRules(id, id + '1', [baseRule, extraRule]);
+
+    writeInstance(browserSheet, id, '1', {
+      keyframes: [],
+      name: id + '1',
+      rules: [baseRule],
+    });
+
+    expect(browserSheet.toString()).toContain('color: black');
+    expect(browserSheet.toString()).not.toContain('background: black');
+  });
+
   it('removeStyles triggers rebuildGroup with surviving instances', () => {
     const rules = css`
       body {

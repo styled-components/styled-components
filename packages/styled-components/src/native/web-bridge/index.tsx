@@ -832,21 +832,28 @@ const createTheme: typeof rawCreateTheme = (defaultTheme, options) => {
  * entries for every leaf. `walkTheme` from `createTheme.shared` builds a
  * nested mirror; this flattens to keys suitable for an inline `style`.
  */
+const MAX_THEME_VAR_NODES = 10_000;
+
 function flattenThemeToVars(
   theme: unknown,
   out: Record<string, string>,
   varPrefix: string,
   path?: string,
-  visited: WeakSet<object> = new WeakSet()
+  visited: WeakSet<object> = new WeakSet(),
+  state: { count: number } = { count: 0 }
 ): void {
   if (theme == null || typeof theme !== 'object') return;
+  if ('$$typeof' in theme && theme.$$typeof) return;
   if (visited.has(theme)) return;
+  if (++state.count > MAX_THEME_VAR_NODES) return;
   visited.add(theme);
   for (const key in theme as Record<string, unknown>) {
+    if (state.count > MAX_THEME_VAR_NODES) break;
     const val = (theme as Record<string, unknown>)[key];
     const fullPath = path ? path + '-' + key : key;
     if (val != null && typeof val === 'object') {
-      flattenThemeToVars(val, out, varPrefix, fullPath, visited);
+      if ('$$typeof' in val && val.$$typeof) continue;
+      flattenThemeToVars(val, out, varPrefix, fullPath, visited, state);
     } else if (val !== undefined && typeof val !== 'function') {
       out[varPrefix + fullPath] = String(val);
     }

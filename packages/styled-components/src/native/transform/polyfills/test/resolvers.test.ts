@@ -2714,4 +2714,25 @@ describe('resolver case-insensitivity, quoting, absolute units, and WeakMap cach
     expect(substituteVars('var(--foo, green)', map)).toBe('green');
     expect(substituteVars('var(--foo)', map)).toBeNull();
   });
+
+  it('propagates cycle taint past inner fallback on self and mutual cycles', () => {
+    const selfCycle = new Map([['--a', 'var(--a, red)']]);
+    expect(substituteVars('var(--a)', selfCycle)).toBeNull();
+    expect(substituteVars('var(--a, green)', selfCycle)).toBe('green');
+
+    const mutualCycle = new Map([
+      ['--a', 'var(--b, red)'],
+      ['--b', 'var(--a, blue)'],
+    ]);
+    expect(substituteVars('var(--a)', mutualCycle)).toBeNull();
+    expect(substituteVars('var(--a, green)', mutualCycle)).toBe('green');
+  });
+
+  it('does not let an outer fallback mask a limit abort in substituteVars', () => {
+    const map = new Map<string, string>([['--v0', '1px 1px']]);
+    for (let i = 1; i <= 20; i++) {
+      map.set(`--v${i}`, `var(--v${i - 1}) var(--v${i - 1})`);
+    }
+    expect(substituteVars('var(--v20, green)', map)).toBeNull();
+  });
 });

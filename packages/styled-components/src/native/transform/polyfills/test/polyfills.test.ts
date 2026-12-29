@@ -4799,8 +4799,8 @@ describe('generic font-family resolution (CSS Fonts 4 §3.1.1)', () => {
   });
 
   describe('an animation name holding an escape', () => {
-    it('keeps the spelling its @keyframes prelude holds', () => {
-      expect(transformDecl('animation-name', 'f\\61 de')).toEqual({ animationName: 'f\\61 de' });
+    it('decodes escapes to match the @keyframes prelude', () => {
+      expect(transformDecl('animation-name', 'f\\61 de')).toEqual({ animationName: 'fade' });
     });
   });
 
@@ -6255,5 +6255,32 @@ describe('oklab non-finite channel termination', () => {
     const refOklch = staticColorFunctionToHex(tokenize('oklch(0.6 0.5 0)')[0]);
     expect(hugeOklab).toBe(refOklab);
     expect(hugeOklch).toBe(refOklch);
+  });
+
+  it('preserves lightness for non-finite lab, lch, and color(display-p3) channels', () => {
+    const infLab = staticColorFunctionToHex(tokenize('lab(50 calc(infinity) 0)')[0]);
+    const infLch = staticColorFunctionToHex(tokenize('lch(50 calc(infinity) 120)')[0]);
+    const infP3 = staticColorFunctionToHex(tokenize('color(display-p3 calc(infinity) 0 0)')[0]);
+    expect(infLab).not.toBe('#000000');
+    expect(infLch).not.toBe('#000000');
+    expect(infP3).not.toBe('#000000');
+  });
+
+  it('validates color-mix percentages and operand token multiplicity', () => {
+    expect(
+      staticColorFunctionToHex(tokenize('color-mix(in srgb, red calc(NaN * 1%), blue)')[0])
+    ).toBeNull();
+    expect(staticColorFunctionToHex(tokenize('color-mix(in srgb, red 150%, blue)')[0])).toBeNull();
+    expect(staticColorFunctionToHex(tokenize('color-mix(in srgb, red -10%, blue)')[0])).toBeNull();
+    expect(staticColorFunctionToHex(tokenize('color-mix(in srgb, red calc(150%), blue)')[0])).toBe(
+      '#ff0000'
+    );
+    expect(staticColorFunctionToHex(tokenize('color-mix(in srgb, red calc(-10%), blue)')[0])).toBe(
+      '#0000ff'
+    );
+    expect(staticColorFunctionToHex(tokenize('color-mix(in srgb, red blue, green)')[0])).toBeNull();
+    expect(
+      staticColorFunctionToHex(tokenize('color-mix(in srgb, red 20% 30%, green)')[0])
+    ).toBeNull();
   });
 });

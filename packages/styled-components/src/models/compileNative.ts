@@ -62,7 +62,7 @@ import {
   TRANSLATE_SENTINEL_KEY,
 } from '../native/transform/polyfills/standaloneTransform';
 import { registerCssProperty } from '../native/propertyRegistry';
-import { tokenize } from '../native/transform/tokenize';
+import { decodeName, tokenize } from '../native/transform/tokenize';
 import { TokenKind } from '../native/transform/tokens';
 import {
   ANIMATION_LONGHAND_KEYS,
@@ -2417,7 +2417,7 @@ function compileKeyframes(node: StaticAtRuleNode, children: StaticNode[]): Compi
   }
   const prelude = node.prelude.trim();
   const first = prelude.charCodeAt(0);
-  let name = node.prelude;
+  let name = decodeName(prelude);
   if (first === 0x22 || first === 0x27) {
     const tokens = tokenize(prelude);
     if (tokens.length === 1 && tokens[0].kind === TokenKind.String) {
@@ -2930,16 +2930,17 @@ function handlePropertyAtRule(node: StaticAtRuleNode): void {
     for (let i = 0; i < node.children.length; i++) {
       const child = node.children[i];
       if (child.kind !== NodeKind.Decl) continue;
-      const prop = child.prop;
+      const prop = child.prop.toLowerCase();
       const value = String(child.value).trim();
       if (prop === 'syntax') {
         // The descriptor value is a <string>; strip the quotes.
         const m = /^['"](.*)['"]$/.exec(value);
         syntax = m !== null ? m[1].trim() : null;
       } else if (prop === 'inherits') {
-        if (value === 'true') inherits = true;
-        else if (value === 'false') inherits = false;
-      } else if (prop === 'initial-value' || prop === 'initialValue') {
+        const lowerVal = value.toLowerCase();
+        if (lowerVal === 'true') inherits = true;
+        else if (lowerVal === 'false') inherits = false;
+      } else if (prop === 'initial-value' || prop === 'initialvalue') {
         initialValue = value;
       }
       // Unknown descriptors are ignored without invalidating the rule.

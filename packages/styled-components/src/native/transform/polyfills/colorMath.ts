@@ -307,6 +307,12 @@ function colorSpaceToRgb(
  *  triples through the OKLCh bisection mapper (chroma reduction; see
  *  {@link mapOklchToSrgb}); in-gamut goes straight to display gamma. */
 function finalizeOrMap(c: LinearRGB, alpha: number): RGB {
+  if (!Number.isFinite(c.r) || !Number.isFinite(c.g) || !Number.isFinite(c.b)) {
+    const r = Number.isFinite(c.r) ? c.r : 0.5;
+    const g = Number.isFinite(c.g) ? c.g : 0.5;
+    const b = Number.isFinite(c.b) ? c.b : 0.5;
+    return finalizeSrgb({ r, g, b }, alpha);
+  }
   if (inSrgbGamut(c)) return finalizeSrgb(c, alpha);
   const ok = linearRgbToOklab(c.r, c.g, c.b);
   return oklabToRgb(ok.L, ok.a, ok.b, alpha);
@@ -750,6 +756,13 @@ function hsFromRGBForMix(opTokens: Token[], rgb: RGB, isHsl: boolean): HsTriple 
 }
 
 function labToRgb(L: number, a: number, b: number, alpha: number): RGB {
+  if (!Number.isFinite(L)) {
+    const g = L > 0 ? 1 : 0;
+    return { a: alpha, b: g, g, r: g };
+  }
+  if (!Number.isFinite(a) || !Number.isFinite(b)) {
+    return labToRgb(L, 0, 0, alpha);
+  }
   // CIE Lab → XYZ (D50) → linear sRGB
   const fy = (L + 16) / 116;
   const fx = a / 500 + fy;
@@ -1401,7 +1414,7 @@ function parseColorMix(tok: Token): RGB | null {
   for (let i = 0; i < colorParts.length; i++) {
     const [c, p] = parseColorPct(colorParts[i]);
     if (c === null) return null;
-    if (p !== null && (p < 0 || p > 100)) return null;
+    if (p !== null && !(p >= 0 && p <= 100)) return null;
     items.push({ color: c, pct: p });
   }
 
@@ -1747,28 +1760,27 @@ function parseColorPct(tokens: Token[]): [RGB | null, number | null] {
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
     if (t.kind === TokenKind.Percent) {
+      if (pct !== null) return [null, null];
       pct = t.value;
     } else if (t.kind === TokenKind.Hash) {
+      if (color !== null) return [null, null];
       color = parseHex(t.name);
     } else if (t.kind === TokenKind.Ident) {
+      if (color !== null) return [null, null];
       const named = NAMED_TO_RGB[t.name];
       if (named !== undefined) color = named;
       else return [null, null];
     } else if (t.kind === TokenKind.Function) {
-      // First try the slot as a nested color function (the original
-      // case;`color-mix(…, oklch(…), red)`). Goes RGB → RGB without a
-      // hex string round-trip.
       const nested = staticColorFunctionToRgb(t);
       if (nested !== null) {
+        if (color !== null) return [null, null];
         color = nested;
         continue;
       }
-      // Otherwise fold static math fns whose result is a percentage.
-      // Lets `color-mix(in srgb, X calc(100% - 30%), Y)` work the same
-      // way a literal `70%` would.
       const numeric = resolveStaticMathFunction(t, true);
       if (numeric !== null && numeric.unit === '%') {
-        pct = numeric.value;
+        if (pct !== null || Number.isNaN(numeric.value)) return [null, null];
+        pct = Math.min(100, Math.max(0, numeric.value));
         continue;
       }
       return [null, null];

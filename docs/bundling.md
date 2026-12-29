@@ -80,7 +80,7 @@ Two traps produce a tree-shaking test that passes while proving nothing:
 ## Bundle size and property mangling
 
 - The size metric is the consumer bundle defined once in `scripts/consumerBundle.js` (webpack, production mode, a typical import of the browser ESM). The "production bundle size with real bundler tree-shaking" test and `pnpm --filter styled-components size` both measure it; `size --attribute` charges its bytes to source files through the composed source maps.
-- `rollup.config.mjs` enables Terser `hoist_funs: true`. Never enable `unsafe_comps`, which corrupts `NaN` guards.
+- `rollup.config.mjs` enables Terser `hoist_funs: true`, `passes: 3`, `unsafe_arrows: true`, and `unsafe_methods: true`. Never enable `unsafe_comps`, which corrupts `NaN` guards.
 - Browser builds gate `StreamFlush` (`src/sheet/serverOrder.ts`) on `__SERVER__`, gate `StyleSheet#toString()` (`outputSheet`) on `__SERVER__ || __DEV__`, and select `makeBrowserGroupedTag` directly (dropping `makeServerGroupedTag`).
 - Terser renames only the property names listed in `packages/styled-components/scripts/internalPropertyNames.cjs`; every other property name ships verbatim at each occurrence. Keep frequently accessed internal keys short or list them. The list's doc comment states which names qualify.
 - Each bundle gets its own mapping, so a listed field must never cross a bundle boundary, and a sheet handed between the CommonJS and ES module copies of the library has differently named members (mixing the two copies is unsupported).

@@ -378,9 +378,12 @@ export const pinGroup = (order: Order, group: number): void => {
   }
 
   pinning.add(group);
-  pinGroup(order, base);
-  learnEdge(order, group, base, true);
-  pinning.delete(group);
+  try {
+    pinGroup(order, base);
+    learnEdge(order, group, base, true);
+  } finally {
+    pinning.delete(group);
+  }
 };
 
 /** Materialize pinned edges for every positioned extension reachable from `root` before checking or moving `root`. */

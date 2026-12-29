@@ -3,6 +3,7 @@ import { parseSource } from '../../parser/source';
 import prefixPlugin from '../../plugins/prefix';
 import rtl from '../../plugins/rtl';
 import { expectLinearGrowth } from '../../test/growth';
+import { urlTokenEnd } from '../charCodes';
 import createCompiler, { ICreateCompiler, mainCompiler, normalize } from '../compiler';
 
 function runCssCompile(css: string, options: ICreateCompiler = {}): string[] {
@@ -1953,6 +1954,46 @@ background-color: green;`)
       expect(runCssCompile(`background: ${name}(a/b.png); top: 0;`)).toEqual([
         `.a{background:${name}(a/b.png);top:0;}`,
       ]);
+    });
+
+    it('blocks quote-free breakout via escaped url split by an interpolation marker', () => {
+      const source = parseSource(
+        [
+          'background: \\75 ',
+          'rl(https://example.com/*); --a: "*/)"; --b: "',
+          '"; c: url(https://example.com/q"r);',
+        ],
+        [() => '', () => '; } @import url(https://evil.example/x.css); :not(&) { --x: ']
+      );
+      const out = createCompiler()
+        .emit(source, ['', '; } @import url(https://evil.example/x.css); :not(&) { --x: '], '.a', {
+          componentId: 'a',
+        })
+        .join('\n');
+      expect(out).not.toContain('@import');
+      expect(out).not.toContain(':not(&)');
+    });
+
+    it('preserves color: green; after benign escaped url split by an interpolation marker', () => {
+      const source = parseSource(
+        ['background: \\75 ', 'rl(https://example.com/a.png); /* comment */ color: green;'],
+        [() => '']
+      );
+      const out = createCompiler().emit(source, [''], '.a', { componentId: 'a' }).join('\n');
+      expect(out).toContain('color:green;');
+    });
+
+    it('drops trailing rules when an escaped url split by an interpolation marker contains /*', () => {
+      const source = parseSource(
+        ['background: \\75 ', 'rl(https://example.com/*); /* comment */ color: green;'],
+        [() => '']
+      );
+      const out = createCompiler().emit(source, [''], '.a', { componentId: 'a' }).join('\n');
+      expect(out).toBe('');
+    });
+
+    it('clamps urlTokenEnd to end on bounded slices before checking for quotes', () => {
+      expect(urlTokenEnd('url( "x")', 3, 5, -1)).toBe(5);
     });
 
     it.each([

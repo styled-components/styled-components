@@ -90,7 +90,7 @@ describe('makeServerGroupedTag (server / node environment)', () => {
     );
   });
 
-  it('follows order moves via beforeMove/afterMove and invalidates cached offsets', () => {
+  it('follows order moves via detachGroups/attachGroups and invalidates cached offsets', () => {
     followMoves();
     placeAll(1, 2, 3);
     groupedTag.insertRules(1, ['.1a {}', '.1b {}']);

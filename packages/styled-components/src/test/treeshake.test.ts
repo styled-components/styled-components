@@ -846,7 +846,7 @@ describe('sheet streaming and reconstruction tree-shaking', () => {
     return sources;
   };
 
-  it('drops Tag.ts, serverOrder.ts, reconstructSheet.ts, ScStyle.ts, and ServerStyleSheet.tsx from a default consumer bundle', async () => {
+  it('drops serverOrder.ts, reconstructSheet.ts, ScStyle.ts, and ServerStyleSheet.tsx from a default consumer bundle', async () => {
     const sources = await mappedSources();
 
     expect(sources.has('src/sheet/Order.ts')).toBe(true);

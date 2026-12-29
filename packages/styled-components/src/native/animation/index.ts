@@ -1961,27 +1961,28 @@ function startKeyframeAnimation(
   let initialProgress = isReverse ? 1 : 0;
   let negDelaySkipFrac = 0;
   let negDelayActiveIsReverse: boolean | undefined;
+  let completedInDelay = false;
   if (delay < 0) {
     const skipMs = Math.abs(delay);
     delay = 0;
     if (rawResumeAt === undefined && duration > 0) {
       const skippedTotal = skipMs / duration;
       if (iterCount !== Infinity && skippedTotal >= iterCount) {
-        const endEven = iterCount % 2 === 0;
+        if (iterCount === 0) {
+          initialProgress = isReverse ? 1 : 0;
+        } else {
+          const lastIter = Number.isInteger(iterCount) ? iterCount - 1 : Math.floor(iterCount);
+          const iterFrac = Number.isInteger(iterCount) ? 1 : iterCount - lastIter;
+          const lastIterIsReverse = isAlternate
+            ? isReverse
+              ? lastIter % 2 === 0
+              : lastIter % 2 === 1
+            : isReverse;
+          initialProgress = lastIterIsReverse ? 1 - iterFrac : iterFrac;
+        }
         iterCount = 1;
         duration = 0;
-        initialProgress = isAlternate
-          ? isReverse
-            ? endEven
-              ? 1
-              : 0
-            : endEven
-              ? 0
-              : 1
-          : isReverse
-            ? 0
-            : 1;
-        negDelayActiveIsReverse = initialProgress === 0;
+        completedInDelay = true;
       } else {
         const skippedFull = Math.floor(skippedTotal);
         negDelaySkipFrac = skippedTotal - skippedFull;
@@ -2037,14 +2038,12 @@ function startKeyframeAnimation(
     resumeAt !== undefined &&
     duration > 0 &&
     !isAlternate &&
-    (iterCount === Infinity || Number.isInteger(iterCount)) &&
     iterCount > 1 &&
     pausedIter < iterCount;
   const canResumeAlternate =
     resumeAt !== undefined &&
     duration > 0 &&
     isAlternate &&
-    (iterCount === Infinity || Number.isInteger(iterCount)) &&
     iterCount > 1 &&
     pausedIter < iterCount;
 
@@ -2059,7 +2058,7 @@ function startKeyframeAnimation(
         : pausedIter % 2 === 1
     : false;
 
-  if (rawResumeAt !== undefined && iterCount === 1 && !isAlternate && duration > 0) {
+  if (rawResumeAt !== undefined && iterCount === 1 && duration > 0) {
     if (isReverse) {
       initialProgress = rawResumeAt;
       duration = Math.max(0, duration * rawResumeAt);
@@ -2139,7 +2138,9 @@ function startKeyframeAnimation(
 
   let body: CompositeAnimation;
 
-  if (canResumeMultiIter) {
+  if (completedInDelay) {
+    body = snap(initialProgress);
+  } else if (canResumeMultiIter) {
     // Multi-iter resume path. Emit one partial timing for the current
     // iteration's remainder, then loop the remaining full iterations.
     // `loopableIter` wraps reverse iterations in a snap-to-1 reset so
@@ -2150,33 +2151,30 @@ function startKeyframeAnimation(
       : Math.max(0, duration * (1 - ra));
     const partial = isReverse ? makeReverse(partialDuration, 0) : makeForward(partialDuration, 0);
     const remaining = iterCount === Infinity ? Infinity : iterCount - pausedIter - 1;
-    if (remaining <= 0) {
+    const fullRemaining = remaining === Infinity ? Infinity : Math.floor(remaining);
+    const fracRemaining = remaining === Infinity ? 0 : remaining - fullRemaining;
+    if (fullRemaining <= 0 && fracRemaining <= 0) {
       body = partial;
     } else {
-      // Always go through `Animated.loop` for the remainder. Its
-      // between-iteration `reset()` snaps value back to 0, which
-      // forward iters can start from directly; reverse iters carry
-      // their own snap-to-1 inside `loopableIter`. Skipping the loop
-      // wrapper for `remaining === 1` would mean the post-partial
-      // timing starts from the partial's end value (1 for forward,
-      // 0 for reverse) and animate to the same value (no motion).
-      const loopBody = Animated.loop(loopableIter(duration), {
-        iterations: remaining === Infinity ? -1 : remaining,
-      });
-      // Native `Animated.loop` calls `_startNativeLoop` (single native
-      // timing with `iterations`). Android/iOS `FrameBasedAnimation`
-      // samples `fromValue` from the node only on the first loop
-      // (`currentLoop == 1`). The resume partial ends at progress=1
-      // for forward keyframes, so the next native loop would see
-      // `fromValue === toValue === 1` (zero delta) and appear frozen
-      // after the partial. JS-driven loops still run `reset()` between
-      // iterations; insert a 0-duration snap back to the cycle start
-      // only for the native forward case.
-      const needsNativeLoopRestartSnap = useNative && !isReverse;
-      const snapToLoopStart = snap(0);
-      body = needsNativeLoopRestartSnap
-        ? Animated.sequence([partial, snapToLoopStart, loopBody])
-        : Animated.sequence([partial, loopBody]);
+      const parts: CompositeAnimation[] = [partial];
+      if (fullRemaining > 0) {
+        const loopBody = Animated.loop(loopableIter(duration), {
+          iterations: fullRemaining === Infinity ? -1 : fullRemaining,
+        });
+        const needsNativeLoopRestartSnap = useNative && !isReverse;
+        if (needsNativeLoopRestartSnap) parts.push(snap(0));
+        parts.push(loopBody);
+      }
+      if (fracRemaining > 0) {
+        if (isReverse) parts.push(snap(1));
+        else if (useNative || fullRemaining === 0) parts.push(snap(0));
+        parts.push(
+          isReverse
+            ? makeReverse(duration * fracRemaining, 0)
+            : makeForward(duration * fracRemaining, 0)
+        );
+      }
+      body = parts.length === 1 ? parts[0] : Animated.sequence(parts);
     }
   } else if (canResumeAlternate) {
     // Alternate resume path. The current iteration's direction is
@@ -2204,11 +2202,20 @@ function startKeyframeAnimation(
       body = Animated.sequence([partial, Animated.loop(pair)]);
     } else {
       const remaining = iterCount - pausedIter - 1;
+      const fullRemaining = Math.floor(remaining);
+      const fracRemaining = remaining - fullRemaining;
       const parts: CompositeAnimation[] = [partial];
       let curIsReverse = nextIsReverseSense;
-      for (let i = 0; i < remaining; i++) {
+      for (let i = 0; i < fullRemaining; i++) {
         parts.push(curIsReverse ? makeReverse(duration, 0) : makeForward(duration, 0));
         curIsReverse = !curIsReverse;
+      }
+      if (fracRemaining > 0) {
+        parts.push(
+          curIsReverse
+            ? makeReverse(duration * fracRemaining, 0)
+            : makeForward(duration * fracRemaining, 0)
+        );
       }
       body = parts.length === 1 ? parts[0] : Animated.sequence(parts);
     }
@@ -2260,6 +2267,9 @@ function startKeyframeAnimation(
         }
       }
 
+      if (parts.length === 0 && delay > 0) {
+        parts.push(snap(initialProgress, delay));
+      }
       body = parts.length === 1 ? parts[0] : Animated.sequence(parts);
     }
   } else {
@@ -2372,7 +2382,10 @@ function startKeyframeAnimation(
         requestRerender();
       }
       if (onAnimationEnd !== undefined) {
-        onAnimationEnd({ animationName: desc.name, elapsedTime: totalElapsedSec });
+        onAnimationEnd({
+          animationName: desc.name === '\0none' ? 'none' : desc.name,
+          elapsedTime: totalElapsedSec,
+        });
       }
     }
     if (debugEnabled) dbg('anim-end', animS.name, `finished=${result?.finished ?? '?'}`);
@@ -2415,6 +2428,7 @@ function applyAnimations(
   for (let idx = 0; idx < animations.length; idx++) {
     const desc = animations[idx];
     const tlKind = desc.timeline !== undefined ? desc.timeline.kind : 'auto';
+    const keyframeName = desc.name === '\0none' ? 'none' : desc.name;
     if (tlKind === 'none' || desc.name === 'none' || shouldReduce) {
       resolvedFrames[idx] = null;
       continue;
@@ -2423,7 +2437,7 @@ function applyAnimations(
       resolvedFrames[idx] = null;
       continue;
     }
-    const frames = resolveKeyframes(keyframesDefs, desc.name, env);
+    const frames = resolveKeyframes(keyframesDefs, keyframeName, env);
     resolvedFrames[idx] = frames;
     if (frames !== null && !framesAllowNativeDriver(frames)) {
       allAnimationsNative = false;

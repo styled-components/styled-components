@@ -1605,6 +1605,44 @@ describe('compiling a filled AST', () => {
 
     const escaped = compile('@keyframes "\\66 oo" { from { opacity: 0; } to { opacity: 1; } }');
     expect(escaped.keyframes[0].name).toBe('foo');
+
+    const identEscaped = compile('@keyframes \\66 oo { from { opacity: 0; } to { opacity: 1; } }');
+    expect(identEscaped.keyframes[0].name).toBe('foo');
+
+    const trimmed = compile('@keyframes   fade   { from { opacity: 0; } to { opacity: 1; } }');
+    expect(trimmed.keyframes[0].name).toBe('fade');
+  });
+
+  it('case-folds @property descriptor names and inherits values', () => {
+    const { getCssPropertyRegistration, resetCssPropertiesForTest } =
+      require('../../native/propertyRegistry') as typeof import('../../native/propertyRegistry');
+    resetCssPropertiesForTest();
+    try {
+      compile(`
+        @property --brand-len {
+          SYNTAX: '<length>';
+          INHERITS: TRUE;
+          INITIAL-VALUE: 10px;
+        }
+        @property --brand-len-2 {
+          SYNTAX: '<length>';
+          INHERITS: FALSE;
+          INITIAL-VALUE: 4px;
+        }
+      `);
+      expect(getCssPropertyRegistration('--brand-len')).toMatchObject({
+        inherits: true,
+        initialValue: '10px',
+        syntax: '<length>',
+      });
+      expect(getCssPropertyRegistration('--brand-len-2')).toMatchObject({
+        inherits: false,
+        initialValue: '4px',
+        syntax: '<length>',
+      });
+    } finally {
+      resetCssPropertiesForTest();
+    }
   });
 
   it('prevents non-important custom properties from overriding !important ones', () => {

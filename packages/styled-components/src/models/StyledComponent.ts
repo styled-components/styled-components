@@ -19,9 +19,9 @@ import type {
   StyledOptions,
   WebTarget,
 } from '../types';
-import { evaluateForFastPath, type FastPathFragment, hasAnyFragment } from '../parser/compile';
+import { evaluateForFastPath } from '../parser/compile';
 import { forEachTopDecl, hasSlotSentinel, spliceSentinels } from '../parser/scan';
-import { getSource, Source, stringifyEmbeddedFragment } from '../parser/source';
+import { getSource, Source } from '../parser/source';
 import { CAN_HOLD_REFERENCE, hasReferenceMarker } from '../utils/serverReference';
 import { applyPostAttrs, camelizeProp, hasPostAttrs, isPostAttr } from '../utils/postAttrs';
 import { checkDynamicCreation } from '../utils/checkDynamicCreation';
@@ -101,8 +101,7 @@ function mergeAttrDict<Props extends BaseObject>(
   }
 }
 
-type FilledEntry = [ReadonlyArray<string>, (FastPathFragment | null)[] | null];
-type FilledOf = (style: WebStyle, source: Source) => FilledEntry | null;
+type FilledOf = (style: WebStyle, source: Source) => ReadonlyArray<string> | null;
 
 function findChainDecl(
   style: WebStyle | null | undefined,
@@ -124,21 +123,8 @@ function findChainDecl(
       }
       let text: string | null = rawVal;
       if (slotCount && hasSlotSentinel(rawVal, slotCount)) {
-        const entry = filledOf(w, source);
-        const frags = entry?.[1];
-        text = entry
-          ? (spliceSentinels(
-              rawVal,
-              entry[0],
-              slotCount,
-              frags
-                ? idx => {
-                    const f = frags[idx];
-                    return f ? stringifyEmbeddedFragment(f) : undefined;
-                  }
-                : undefined
-            ) ?? rawVal)
-          : null;
+        const filled = filledOf(w, source);
+        text = filled ? (spliceSentinels(rawVal, filled, slotCount) ?? rawVal) : null;
       }
       if (!(CAN_HOLD_REFERENCE && text && hasReferenceMarker(text))) found = text;
     });
@@ -317,17 +303,13 @@ function createStyledComponent<
 
     if (hasPost) {
       const ctx = propsSource as React.HTMLAttributes<Element> & ExecutionContext & OuterProps;
-      let filledByLevel: Map<WebStyle, FilledEntry | null> | undefined;
+      let filledByLevel: Map<WebStyle, ReadonlyArray<string> | null> | undefined;
       const filledOf: FilledOf = (style, source) => {
         const map = (filledByLevel ||= new Map());
         let entry = map.get(style);
         if (entry === undefined) {
-          const fragments: (FastPathFragment | null)[] = [];
-          const filled = evaluateForFastPath(source, ctx, undefined, undefined, fragments);
-          map.set(
-            style,
-            (entry = filled ? [filled, hasAnyFragment(fragments) ? fragments : null] : null)
-          );
+          entry = evaluateForFastPath(source, ctx, undefined, undefined, []);
+          map.set(style, entry);
         }
         return entry;
       };
