@@ -29,6 +29,7 @@ On web, `styled-components/native` resolves to the rn-web bridge, which compiles
 
 Notes:
 
+- Broad CSS audits cross-reference W3C `webref` `ed/css` and `https://drafts.csswg.org/indexes/`.
 - WPT corpus at `packages/styled-components/src/parser/wpt-corpus/` covers a lot of syntax parity; spec blocks fill the BEHAVIOR gap (e.g. mixed-form rejection in `light-dark()`, "unknown" color scheme handling, argument-count enforcement).
 - The light-dark prototype is in `resolvers.test.ts` under the `light-dark() spec compliance (CSS Color Module Level 5 §7)` describe; copy that shape when adding a new spec block.
 - When a spec rule does not apply on native (e.g. animation-on-scheme-change is irrelevant on native since we resolve discretely on render), document the deviation in a comment alongside the test (or its omission).

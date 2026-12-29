@@ -12,3 +12,8 @@ Bun records a CPU profile and emits a markdown report (`--cpu-prof-md`: hot func
 `--cpu-prof-name` sets the output basename. If you omit `--cpu-prof-dir`, files are written in the current directory (Bun may use a name without a `.md` extension even for markdown content; the file is still markdown).
 
 On-device motion debugging: `setAnimationDebug('timeline')` (public export) logs scroll-timeline attach outcomes and sticky twin events, one `[sc/anim]` line per scroller; pass `true` for the full per-render adapter trace (very chatty). The showcase enables the quiet scope in dev builds. Keep debug channels scoped like this: one line per event, never dump host instances or props objects.
+
+## Native render benchmarks and standalone probes
+
+- Native render performance: use `packages/ios-benchmark` (real Hermes on the iOS simulator). `react-test-renderer` 19.2's React Native preset does not synchronously invoke function components and V8 does not predict Hermes, so no in-tree native render benchmark exists.
+- Standalone source probes: run from `packages/styled-components` (or via `pnpm --filter styled-components exec`). Under Bun, preload `./src/native/bunProfileGlobals.ts` so build constants are defined before source modules load.

@@ -28,7 +28,7 @@ xcrun simctl openurl booted "native-showcase:///?focus=<slug>"
 adb shell am start -W -a android.intent.action.VIEW -d "native-showcase:///?focus=<slug>"
 ```
 
-Each native script wraps `expo run:<platform>`, which generates a local native project and builds it. The showcase runs through a local dev client (`expo start --dev-client`), not Expo Go. First run is slow (prebuild + dep install + native build); subsequent runs are incremental.
+The `ios` and `android` scripts wrap `expo run:<platform>`, which generates a local native project and builds a local dev client (`expo start --dev-client`, not Expo Go). The `macos` script builds and opens the Xcode workspace with `xcodebuild` and `open`, and the `windows` script runs `react-native run-windows`. First run is slow (prebuild + dep install + native build); subsequent runs are incremental.
 
 Requirements for iOS:
 
@@ -56,6 +56,11 @@ The showcase loads styled-components straight from the library source, so no lib
 2. Append an entry to `src/widgets/registry.ts` with a `category` from the `FidgetCategory` union. The catalog page groups by category automatically.
 
 Each widget should focus on one engine feature and stay under ~120 lines.
+
+- **Omniplatform JSX only**: no `Platform.OS`, `Platform.select`, or `__NATIVE_WEB__` in showcase app code; platform fixes belong in `packages/styled-components`.
+- **No raw DOM tags**: never use `<select>`, `<a>`, `<input>`, or similar DOM elements; compose from React Native primitives or cross-platform libraries.
+- **Visual obviousness and color schemes**: maximize macro layout, color, or glyph differences so results are glanceable at arm's length, and support both light and dark modes (default to `light-dark()`).
+- **Zero fake demos**: exercise the real library path, let unsupported platforms fail loudly rather than mocking spec output, and never hardcode `t.colors.pass` or `t.colors.fail` as a stand-in for a polyfill firing.
 
 ## Categories
 
