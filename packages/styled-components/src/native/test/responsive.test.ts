@@ -1,6 +1,7 @@
 import React from 'react';
 import { Appearance } from 'react-native';
 import TestRenderer from 'react-test-renderer';
+import { splitTopLevelKeyword } from '../boolCondition';
 import {
   matchMedia,
   MediaQueryEnv,
@@ -310,8 +311,67 @@ describe('matchMedia', () => {
       expect(matchMedia('(unsupported-feature: foo)', env())).toBe(false);
     });
 
-    it('treats bare features with no colon as always-true (css-like `all`)', () => {
-      expect(matchMedia('(all)', env())).toBe(true);
+    it('rejects parenthesized media types like (all) as invalid features', () => {
+      expect(matchMedia('(all)', env())).toBe(false);
+    });
+
+    it('keeps commas and parens inside quoted style() values intact', () => {
+      const styleEnv = {
+        ...env(),
+        customProperties: new Map([['--label', '"a), b"']]),
+      };
+      expect(matchMedia('style(--label: "a), b")', styleEnv)).toBe(true);
+    });
+
+    it('requires whitespace after boolean keywords', () => {
+      expect(splitTopLevelKeyword('(a)and(b)')).toEqual({
+        op: null,
+        terms: ['(a)and(b)'],
+      });
+      expect(splitTopLevelKeyword('(a)or(b)')).toEqual({
+        op: null,
+        terms: ['(a)or(b)'],
+      });
+    });
+
+    it('rejects unparenthesized not (<feature>) and (<feature>)', () => {
+      expect(matchMedia('not (min-width: 800px) and (max-width: 900px)', env({ width: 500 }))).toBe(
+        false
+      );
+    });
+
+    it('rejects unparenthesized not (<feature>) or (<feature>)', () => {
+      expect(matchMedia('not (min-width: 800px) or (max-width: 900px)', env({ width: 500 }))).toBe(
+        false
+      );
+    });
+
+    it('rejects invalid Media Queries 4 boolean, only, and media-type combinations', () => {
+      const e = env({ width: 500 });
+      const styleEnv: MediaQueryEnv = {
+        ...e,
+        customProperties: new Map([['--a', '1']]),
+      };
+
+      expect(matchMedia('(min-width: 100px) and not (min-width: 800px)', e)).toBe(false);
+      expect(matchMedia('(min-width: 800px) or not (min-width: 800px)', e)).toBe(false);
+      expect(matchMedia('not style(--a: 2) and (min-width: 100px)', styleEnv)).toBe(false);
+      expect(matchMedia('(min-width: 100px) or not style(--a: 2)', styleEnv)).toBe(false);
+      expect(matchMedia('((min-width: 100px) and not (min-width: 800px))', e)).toBe(false);
+      expect(matchMedia('(not (min-width: 800px) or (min-width: 800px))', e)).toBe(false);
+      expect(matchMedia('not not (min-width: 100px)', e)).toBe(false);
+      expect(matchMedia('only (min-width: 100px)', e)).toBe(false);
+      expect(matchMedia('only style(--a: 1)', styleEnv)).toBe(false);
+      expect(matchMedia('(min-width: 100px) and screen', e)).toBe(false);
+      expect(matchMedia('screen or (min-width: 100px)', e)).toBe(false);
+      expect(matchMedia('(min-width: 100px) or all', e)).toBe(false);
+      expect(matchMedia('(screen)', e)).toBe(false);
+
+      expect(matchMedia('not screen and (min-width: 800px)', e)).toBe(true);
+      expect(matchMedia('only screen and (min-width: 100px)', e)).toBe(true);
+      expect(matchMedia('(min-width: 100px) and (not (min-width: 800px))', e)).toBe(true);
+      expect(matchMedia('not (min-width: 800px)', e)).toBe(true);
+      expect(matchMedia('not style(--a: 2)', styleEnv)).toBe(true);
     });
   });
 });

@@ -3,7 +3,7 @@ import * as $ from '../../../utils/charCodes';
 import { warnOnce } from '../dev';
 import { isSafeThemePath } from '../sanitize';
 import { tokenize, tokenizeFunctionArgs } from '../tokenize';
-import { Token, TokenKind } from '../tokens';
+import { hasUpperInPrefix, Token, TokenKind } from '../tokens';
 import { fifoSet } from '../../../utils/fifoMap';
 import { getKeyboardInsetsSnapshot } from '../../keyboardInsets';
 import { getCssPropertyRegistration } from '../../propertyRegistry';
@@ -469,15 +469,6 @@ function clampMathResult(v: number | string | null, range: MathRange): number | 
   return v;
 }
 
-function hasUpperInPrefix(v: string, endExclusive: number): boolean {
-  const limit = v.length < endExclusive ? v.length : endExclusive;
-  for (let i = 0; i < limit; i++) {
-    const c = v.charCodeAt(i);
-    if (c >= 0x41 && c <= 0x5a) return true;
-  }
-  return false;
-}
-
 function startsWithAsciiLower(value: string, lowerNeedle: string, pos: number): boolean {
   const nLen = lowerNeedle.length;
   if (pos + nLen > value.length) return false;
@@ -804,7 +795,7 @@ function embeddedLightDarkResolver(value: string): Resolver | null {
  */
 function envResolver(value: string, prop?: string): Resolver | null {
   const inner = value.slice('env('.length, -1).trim();
-  const commaIdx = topLevelCommaIdx(inner);
+  const commaIdx = indexOfTopLevelChar(inner, $.COMMA);
   const name = (commaIdx === -1 ? inner : inner.slice(0, commaIdx)).trim();
   // A bare comma signals "fallback was passed as empty". An empty
   // fallback substitutes the empty value, which makes the declaration
@@ -1219,7 +1210,7 @@ function attrResolver(
     return null;
   }
   const argsRaw = toks[0].args || '';
-  const commaIdx = topLevelCommaIdx(argsRaw);
+  const commaIdx = indexOfTopLevelChar(argsRaw, $.COMMA);
   const headRaw = (commaIdx === -1 ? argsRaw : argsRaw.slice(0, commaIdx)).trim();
   const fallbackRaw = commaIdx === -1 ? null : argsRaw.slice(commaIdx + 1).trim();
   // Namespaced attr names (`ns|name`) have no React-props analogue.
@@ -1364,21 +1355,6 @@ function resolveAttrSyntax(
   if (t.kind === TokenKind.Function && ATTR_COLOR_FN_NAMES.has(t.name || '')) return raw.trim();
   if (t.kind === TokenKind.Ident) return raw.trim();
   return getFallback();
-}
-
-function topLevelCommaIdx(s: string): number {
-  let depth = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c === 0x22 || c === 0x27) {
-      i = skipQuotedString(s, i, c);
-      continue;
-    }
-    if (c === $.OPEN_PAREN) depth++;
-    else if (c === $.CLOSE_PAREN) depth--;
-    else if (c === $.COMMA && depth === 0) return i;
-  }
-  return -1;
 }
 
 function singleTopLevelCommaIdx(s: string): number {
@@ -2226,10 +2202,10 @@ function reduceMath(items: Array<NumericResult | string>): NumericResult | null 
   return items[0] as NumericResult;
 }
 
-const TYPE_LABELS: Record<string, string> = { '': 'number', '%': 'percentage', px: 'length' };
-
 /** Dev warning for operands whose types only render time showed to disagree. */
 function warnMixedTypes(a: string, b: string): void {
+  if (!__DEV__) return;
+  const TYPE_LABELS: Record<string, string> = { '': 'number', '%': 'percentage', px: 'length' };
   warnOnce(
     'native-math-mixed-types',
     `a math function combines a "${TYPE_LABELS[a] ?? a}" with a "${TYPE_LABELS[b] ?? b}", which CSS does not allow, so the declaration was ignored. Give every operand the same type.`,
@@ -2331,16 +2307,6 @@ function matchColorMathHead(
   return null;
 }
 
-function isIdentChar(c: number): boolean {
-  return (
-    (c >= 0x61 && c <= 0x7a) ||
-    (c >= 0x41 && c <= 0x5a) ||
-    (c >= 0x30 && c <= 0x39) ||
-    c === 0x2d ||
-    c === 0x5f
-  );
-}
-
 /**
  * Runtime resolver for color functions (`oklch()` / `oklab()` / `lch()` /
  * `lab()` / `color-mix()` / `color()` / `contrast-color()` / relative forms)
@@ -2357,7 +2323,7 @@ function colorFnResolver(value: string): Resolver | null {
   const len = value.length;
   while (i < len) {
     const c = value.charCodeAt(i);
-    if (isIdentChar(c)) {
+    if ($.isIdentChar(c)) {
       const prev = i > 0 ? value.charCodeAt(i - 1) : -1;
       const isBoundary =
         prev === -1 ||
@@ -2390,7 +2356,7 @@ function colorFnResolver(value: string): Resolver | null {
       }
       // Match standalone `currentColor` (ASCII case-insensitive) inside color functions.
       let j = i + 1;
-      while (j < len && isIdentChar(value.charCodeAt(j))) j++;
+      while (j < len && $.isIdentChar(value.charCodeAt(j))) j++;
       if (isBoundary && j - i === 12 && value.slice(i, j).toLowerCase() === 'currentcolor') {
         segments.push({ end: j, resolver: currentColorResolver, start: i });
       }
@@ -2586,7 +2552,7 @@ function inheritResolver(value: string, prop?: string): Resolver | null {
   if (value.charCodeAt(value.length - 1) !== $.CLOSE_PAREN) return null;
   const inner = value.slice('inherit('.length, -1).trim();
   if (inner.length === 0) return null;
-  const commaIdx = topLevelCommaIdx(inner);
+  const commaIdx = indexOfTopLevelChar(inner, $.COMMA);
   const name = (commaIdx === -1 ? inner : inner.slice(0, commaIdx)).trim();
   const hasFallback = commaIdx !== -1;
   const fallbackRaw = hasFallback ? inner.slice(commaIdx + 1).trim() : null;
@@ -2900,7 +2866,7 @@ function randomItemResolver(value: string, prop?: string): Resolver | null {
 
   const semiParts = splitTopLevelByChar(inner, 0x3b /* ; */);
   if (semiParts.length > 1) {
-    const commaInFirst = topLevelCommaIdx(semiParts[0]);
+    const commaInFirst = indexOfTopLevelChar(semiParts[0], $.COMMA);
     if (commaInFirst !== -1) {
       keyRaw = semiParts[0].slice(0, commaInFirst).trim();
       items = [
@@ -2936,15 +2902,41 @@ export { applyResolvers } from './applyResolvers';
  * otherwise `null` (the consuming declaration is invalid and dropped).
  * Cycle-safe via a visited set carried through recursion.
  */
+export const CUSTOM_PROP_INITIAL = '\0';
+const MAX_VAR_EXPANSION_LEN = 65536;
+const MAX_VAR_STEPS = 1024;
+
+interface VarSubState {
+  aborted: boolean;
+  cycleMembers: Set<string>;
+  memo: Map<string, string | null>;
+  sawCycle: boolean;
+  steps: number;
+}
+
 export function substituteVars(
   value: string,
   customProperties: ReadonlyMap<string, string> | null,
   visited?: Set<string>,
   /** The component's OWN declarations; the only source a registered
    *  `inherits: false` property may read from (besides its initial). */
-  own?: ReadonlyMap<string, string> | null
+  own?: ReadonlyMap<string, string> | null,
+  state?: VarSubState
 ): string | null {
-  if (indexOfUnquotedSubstring(value, 'var(', 0) === -1) return value;
+  if (indexOfUnquotedSubstring(value, 'var(', 0) === -1) {
+    if (value.length > MAX_VAR_EXPANSION_LEN) {
+      if (state) state.aborted = true;
+      return null;
+    }
+    return value;
+  }
+  const subState = state ?? {
+    aborted: false,
+    cycleMembers: new Set<string>(),
+    memo: new Map<string, string | null>(),
+    sawCycle: false,
+    steps: 0,
+  };
   let out = '';
   let i = 0;
   const len = value.length;
@@ -2952,13 +2944,21 @@ export function substituteVars(
     const idx = indexOfUnquotedSubstring(value, 'var(', i);
     if (idx === -1) {
       out += value.substring(i);
+      if (out.length > MAX_VAR_EXPANSION_LEN) {
+        subState.aborted = true;
+        return null;
+      }
       break;
     }
     out += value.substring(i, idx);
+    if (out.length > MAX_VAR_EXPANSION_LEN) {
+      subState.aborted = true;
+      return null;
+    }
     const callEnd = findMatchingParen(value, idx + 3);
     if (callEnd === -1) return null;
     const args = value.substring(idx + 4, callEnd);
-    const commaIdx = topLevelCommaIdx(args);
+    const commaIdx = indexOfTopLevelChar(args, $.COMMA);
     const rawName = (commaIdx === -1 ? args : args.substring(0, commaIdx)).trim();
     const hasFallback = commaIdx !== -1;
     const fallback = hasFallback ? args.substring(commaIdx + 1).trim() : '';
@@ -2966,7 +2966,8 @@ export function substituteVars(
     // substitution). Resolve it before looking up the resulting name.
     let name = rawName;
     if (indexOfUnquotedSubstring(name, 'var(', 0) !== -1) {
-      const resolvedName = substituteVars(name, customProperties, visited, own);
+      const resolvedName = substituteVars(name, customProperties, visited, own, subState);
+      if (subState.aborted) return null;
       if (resolvedName === null) {
         name = '';
       } else {
@@ -2980,8 +2981,21 @@ export function substituteVars(
       // to the guaranteed-invalid value and let the fallback handle it.
       resolved = null;
     } else if (localVisited.has(name)) {
+      subState.sawCycle = true;
+      let mark = false;
+      for (const v of localVisited) {
+        if (v === name) mark = true;
+        if (mark) subState.cycleMembers.add(v);
+      }
       resolved = null;
+    } else if (++subState.steps > MAX_VAR_STEPS) {
+      subState.aborted = true;
+      return null;
+    } else if (subState.memo.has(name)) {
+      resolved = subState.memo.get(name) ?? null;
     } else {
+      const prevSawCycle = subState.sawCycle;
+      subState.sawCycle = false;
       localVisited.add(name);
       // Registered properties (CSS Properties and Values API): an
       // `inherits: false` registration only reads the component's own
@@ -2994,23 +3008,47 @@ export function substituteVars(
       } else {
         direct = customProperties !== null ? customProperties.get(name) : undefined;
       }
+      if (direct === CUSTOM_PROP_INITIAL) direct = undefined;
       if (direct === undefined && reg !== undefined && reg.initialValue !== null) {
         direct = reg.initialValue;
       }
       resolved =
-        direct !== undefined ? substituteVars(direct, customProperties, localVisited, own) : null;
+        direct !== undefined
+          ? substituteVars(direct, customProperties, localVisited, own, subState)
+          : null;
       localVisited.delete(name);
+      if (subState.aborted) return null;
+      if (!subState.sawCycle) {
+        subState.memo.set(name, resolved);
+      }
+      subState.sawCycle = prevSawCycle || subState.sawCycle;
     }
     if (resolved === null) {
+      if (subState.aborted) return null;
+      if (subState.cycleMembers.size > 0) {
+        for (const v of localVisited) {
+          if (subState.cycleMembers.has(v)) return null;
+        }
+      }
       // Bare trailing comma is a valid "empty fallback"; if the fallback
       // is empty (or itself fails to substitute) the consuming
       // declaration is invalid and the caller drops it.
       if (!hasFallback || fallback === '') return null;
-      const substitutedFallback = substituteVars(fallback, customProperties, localVisited, own);
+      const substitutedFallback = substituteVars(
+        fallback,
+        customProperties,
+        localVisited,
+        own,
+        subState
+      );
       if (substitutedFallback === null) return null;
       out += substitutedFallback;
     } else {
       out += resolved;
+    }
+    if (out.length > MAX_VAR_EXPANSION_LEN) {
+      subState.aborted = true;
+      return null;
     }
     i = callEnd + 1;
   }
@@ -3018,14 +3056,7 @@ export function substituteVars(
 }
 
 function isCssIdentChar(c: number): boolean {
-  return (
-    (c >= 0x41 && c <= 0x5a) ||
-    (c >= 0x61 && c <= 0x7a) ||
-    (c >= 0x30 && c <= 0x39) ||
-    c === 0x5f ||
-    c === 0x2d ||
-    c >= 0x80
-  );
+  return $.isIdentChar(c) || c >= 0x80;
 }
 
 function skipUrlSpan(value: string, openParenIdx: number): number {

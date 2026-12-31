@@ -1,18 +1,25 @@
-const UNITLESS =
-  /^(?:--|(?:(?:borderImage|maskBorder)(?:Outset|Slice|Width)|grid(?:Area|(?:Row|Column)(?:End|Span|Start)?)|flex(?:Grow|LineCount|Shrink)?|column(?:Count|Span|s)|font(?:SizeAdjust|Weight)|line(?:Clamp|Height)|(?:fill|flood|stop)Opacity|stroke(?:Dash(?:array|offset)|Miterlimit|Opacity|Width)|animationIterationCount|aspectRatio|bookmarkLevel|environmentIntensity|floatDefer|hyphenateLimit(?:Chars|Lines)|initialLetter|mathDepth|maxLines|opacity|order|orphans|readingOrder|scale|shapeImageThreshold|tabSize|textAutospaceSize|voiceBalance|widows|zIndex|zoom|WebkitLineClamp)$)/;
+import { phash } from './hash';
 
-const camelizeHyphen = (_: string, c: string) => c.toUpperCase();
+const UNITLESS_SEED = 2038;
+const UNITLESS_DELTAS =
+  "9x)Z.I N$:+1 .$b*'$@&];u2[&Z)' L J(V*{%n#P(=As=E$0#h-N { i$:,=&5,>#lDa&4$j7)*Q(.,XY9 q/a/: f,[/L!-!Y @wn n,z#$>x+G";
+let unitlessSet: Set<number> | undefined;
+
+function isUnitless(name: string): boolean {
+  if (!unitlessSet) {
+    unitlessSet = new Set();
+    for (let acc = 0, i = 0; i < UNITLESS_DELTAS.length; ) {
+      acc += 93 * (UNITLESS_DELTAS.charCodeAt(i++) - 32) + (UNITLESS_DELTAS.charCodeAt(i++) - 32);
+      unitlessSet.add(acc);
+    }
+  }
+  return unitlessSet.has(phash(UNITLESS_SEED, name.replace(/-/g, '').toLowerCase()) & 0xffff);
+}
 
 /** Append `px` to non-zero numeric values for CSS properties that take a length unit. */
 export default function addUnitIfNeeded(name: string, value: unknown): string {
-  if (value == null || typeof value === 'boolean' || value === '') return '';
-  if (typeof value === 'number' && !Number.isFinite(value)) return '';
-  if (
-    typeof value === 'number' &&
-    value !== 0 &&
-    !UNITLESS.test(name) &&
-    (name.indexOf('-') === -1 || !UNITLESS.test(name.replace(/-([a-z])/g, camelizeHyphen)))
-  ) {
+  if (value == null || typeof value === 'boolean' || value === '' || (typeof value === 'number' && !Number.isFinite(value))) return '';
+  if (typeof value === 'number' && value !== 0 && !name.startsWith('--') && !isUnitless(name)) {
     return value + 'px';
   }
   return String(value).trim();

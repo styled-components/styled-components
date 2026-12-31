@@ -1,4 +1,24 @@
-import { classifyRuleNow } from './nativePlan';
+import { classifyAtRuleNow, classifyRuleNow } from './nativePlan';
+
+describe('native at-rule classification', () => {
+  it('classifies @media, @supports, and @container case-insensitively', () => {
+    expect(classifyAtRuleNow('MEDIA', '(min-width: 600px)')).toEqual({
+      kind: 'media',
+      containerName: undefined,
+      condition: '(min-width: 600px)',
+    });
+    expect(classifyAtRuleNow('SUPPORTS', '(display: flex)')).toEqual({
+      kind: 'supports',
+      containerName: undefined,
+      condition: '(display: flex)',
+    });
+    expect(classifyAtRuleNow('CONTAINER', '(min-width: 200px)')).toEqual({
+      kind: 'container',
+      containerName: undefined,
+      condition: '(min-width: 200px)',
+    });
+  });
+});
 
 describe('native selector classification', () => {
   const cls = (sel: string) => classifyRuleNow([sel]);
@@ -32,12 +52,12 @@ describe('native selector classification', () => {
     ['-3', 0, -3],
     ['odd', 2, 1],
     ['EVEN', 2, 0],
-    ['2 n- 1', 2, -1],
+    ['2n- 1', 2, -1],
   ])(':nth-child(%s) parses to a=%i b=%i', (formula, a, b) => {
     expect(cls(`&:nth-child(${formula})`)).toMatchObject({ kind: 'nthChild', spec: { a, b } });
   });
 
-  it.each(['2n+', '2n 1', '1n+1n', 'n+ +1', '', 'foo', '2.5n'])(
+  it.each(['2n+', '2n 1', '1n+1n', 'n+ +1', '', 'foo', '2.5n', '2 n', '2 n- 1'])(
     'rejects :nth-child(%s)',
     formula => {
       expect(cls(`&:nth-child(${formula})`)).toEqual({ kind: 'unsupported' });
@@ -48,6 +68,10 @@ describe('native selector classification', () => {
     expect(cls('&:nth-child(2n+1 of [data-x])')).toMatchObject({
       kind: 'nthChild',
       spec: { a: 2, b: 1, of: { kind: 'attr', attr: { name: 'data-x' } } },
+    });
+    expect(cls('&:nth-child(2n+1 of [data-x="] of "])')).toMatchObject({
+      kind: 'nthChild',
+      spec: { a: 2, b: 1, of: { kind: 'attr', attr: { name: 'data-x', value: '] of ' } } },
     });
     expect(cls('&:nth-of-type(2n+1 of [data-x])')).toEqual({ kind: 'unsupported' });
   });
@@ -79,6 +103,46 @@ describe('native selector classification', () => {
     expect(cls('&[a*=x i]')).toMatchObject({
       selectors: [{ attrs: [{ name: 'a', value: 'x', operator: '*=', caseFlag: 'i' }] }],
     });
+  });
+
+  it('parses quoted attribute flags, escapes, and rejects unquoted whitespace', () => {
+    expect(cls('&[data-a="foo"i]')).toEqual({
+      kind: 'attr',
+      selectors: [{ attrs: [{ name: 'data-a', value: 'foo', caseFlag: 'i' }] }],
+    });
+    expect(cls('&[data-a="foo" s]')).toEqual({
+      kind: 'attr',
+      selectors: [{ attrs: [{ name: 'data-a', value: 'foo' }] }],
+    });
+    expect(cls('&[data-a="foo\\"bar"]')).toEqual({
+      kind: 'attr',
+      selectors: [{ attrs: [{ name: 'data-a', value: 'foo"bar' }] }],
+    });
+    expect(cls('&[data-x="\\66 oo"]')).toEqual({
+      kind: 'attr',
+      selectors: [{ attrs: [{ name: 'data-x', value: 'foo' }] }],
+    });
+    expect(cls('&[data-x="\\000066oo"]')).toEqual({
+      kind: 'attr',
+      selectors: [{ attrs: [{ name: 'data-x', value: 'foo' }] }],
+    });
+    expect(cls('&[data-x="\\1f600"]')).toEqual({
+      kind: 'attr',
+      selectors: [{ attrs: [{ name: 'data-x', value: '😀' }] }],
+    });
+    expect(cls('&[data-x="\\0"]')).toEqual({
+      kind: 'attr',
+      selectors: [{ attrs: [{ name: 'data-x', value: '\uFFFD' }] }],
+    });
+    expect(cls('&[data-x="\\110000"]')).toEqual({
+      kind: 'attr',
+      selectors: [{ attrs: [{ name: 'data-x', value: '\uFFFD' }] }],
+    });
+    expect(cls('&[data-x="\\d800"]')).toEqual({
+      kind: 'attr',
+      selectors: [{ attrs: [{ name: 'data-x', value: '\uFFFD' }] }],
+    });
+    expect(cls('&[data-a=foo bar]')).toEqual({ kind: 'unsupported' });
   });
 
   it('classifies :is() and :where() pseudo-state enumerations', () => {

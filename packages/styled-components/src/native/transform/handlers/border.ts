@@ -80,7 +80,7 @@ function normalizeNativeBorderStyle(name: string): Dict<unknown> | null {
  */
 type StyleMatcher = (t: Token, stream: TokenStream) => string | null;
 
-function matchBorderStyle(t: Token, stream: TokenStream): string | null {
+export function matchBorderStyle(t: Token, stream: TokenStream): string | null {
   if (t.kind === TokenKind.Ident && CSS_LINE_STYLES.has(t.name)) {
     stream.consume();
     return t.name;
@@ -110,11 +110,11 @@ function matchOutlineStyle(t: Token, stream: TokenStream): string | null {
 }
 
 /**
- * Order-agnostic `width || style || color` scan shared by `border` and
- * `outline`. `matchStyle` encapsulates the per-shorthand style keyword
- * set (and any warn side effect on match).
+ * Order-agnostic `width || style || color` scan shared by `border`,
+ * `outline`, and logical border shorthands. `matchStyle` encapsulates the
+ * per-shorthand style keyword set (and any warn side effect on match).
  */
-function consumeWidthStyleColor(
+export function consumeWidthStyleColor(
   stream: TokenStream,
   matchStyle: StyleMatcher
 ): { width: Token | null; style: string | null; color: Token | null } | null {
@@ -185,6 +185,18 @@ export function borderColorShorthand(tokens: Token[]) {
   return directionalColor(tokens, 'borderColor', BORDER_COLOR_KEYS);
 }
 
+/** Emits the shared warning when `outline: hidden` or `outline-style: hidden` is authored. */
+export function warnOutlineHidden(construct: string): void {
+  if (!__DEV__) return;
+  warnOnce(
+    'native-outline-style-hidden',
+    '`' +
+      construct +
+      ': hidden` is invalid CSS; `hidden` is not a legal outline style. Use `outline-style: none` to remove the outline.',
+    'hidden'
+  );
+}
+
 /**
  * `outline: <width> || <style> || <color>`. RN 0.85 has the longhands but not
  * the shorthand; outlineStyle on RN is restricted to solid / dotted / dashed.
@@ -197,13 +209,7 @@ export function outlineShorthand(tokens: Token[]): Dict<unknown> | null {
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
     if (t.kind === TokenKind.Ident && t.name === 'hidden') {
-      if (__DEV__) {
-        warnOnce(
-          'native-outline-style-hidden',
-          '`outline: hidden` is invalid CSS; `hidden` is not a legal outline style. Use `outline-style: none` to remove the outline.',
-          'hidden'
-        );
-      }
+      if (__DEV__) warnOutlineHidden('outline');
       return {};
     }
   }
@@ -260,7 +266,8 @@ const PHYSICAL_EDGE_MAP: Record<'bottom' | 'left' | 'right' | 'top', PhysicalEdg
   top: { color: 'borderTopColor', width: 'borderTopWidth' },
 };
 
-function warnNoPerEdgePhysicalStyle(edge: string, value: string): void {
+/** Emits the shared warning when a per-edge border style cannot be expressed on React Native. */
+export function warnNoPerEdgeStyle(edge: string, value: string): void {
   if (!__DEV__) return;
   warnOnce(
     'native-border-per-edge-style',
@@ -291,7 +298,7 @@ function physicalEdgeBorderShorthand(
     out[map.width] = tokenToValue(width);
   }
   if (color !== null) out[map.color] = colorTokenToRnStyleValue(color);
-  if (style !== null) warnNoPerEdgePhysicalStyle(edge, style);
+  if (style !== null) warnNoPerEdgeStyle(edge, style);
   return out;
 }
 

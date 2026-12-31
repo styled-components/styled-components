@@ -34,10 +34,6 @@ export default class Keyframes implements KeyframesType {
     this.name = name;
     this.id = KEYFRAMES_ID_PREFIX + name;
     this.rules = rules;
-
-    // Registered at definition, so keyframes follow definition order among the global tier,
-    // which sorts before every component. Uses groupForId directly (not StyleSheet.registerId)
-    // because GroupIDAllocator is pure JS; safe for native builds.
     groupForId(this.id);
   }
 
@@ -56,7 +52,7 @@ export default class Keyframes implements KeyframesType {
    * renders reuse the compiled rules.
    */
   compile(compiler: Compiler = mainCompiler): CompiledKeyframes {
-    const cache = this.compiledCache || (this.compiledCache = new WeakMap());
+    const cache = (this.compiledCache ||= new WeakMap());
     let compiled = cache.get(compiler);
     if (!compiled) {
       const name = this.getName(compiler);
@@ -83,8 +79,7 @@ export function flushKeyframes(
   compiled: ReadonlyArray<CompiledKeyframes>,
   placement?: Placement
 ): void {
-  for (let i = 0; i < compiled.length; i++) {
-    const kf = compiled[i];
+  for (const kf of compiled) {
     if (!styleSheet.hasNameForId(kf.id, kf.name)) {
       styleSheet.insertRules(kf.id, kf.name, kf.rules, placement);
     }

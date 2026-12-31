@@ -62,9 +62,8 @@ export function isWS(c: number): boolean {
 }
 
 /** {@link isWS} plus `\f`: every character CSS reads as whitespace. */
-export function isSpace(c: number): boolean {
-  return c <= SPACE && (c === SPACE || (c >= TAB && c <= CR && c !== 11));
-}
+export const isSpace = (c: number): boolean =>
+  c <= SPACE && (c === SPACE || c === TAB || c === LF || c === CR || c === FF);
 
 /**
  * Inline-friendly identifier-continuation predicate: matches ASCII
@@ -81,25 +80,13 @@ export function isIdentChar(c: number): boolean {
   );
 }
 
-function extendsName(c: number): boolean {
-  return isIdentChar(c) || c > 127 || c === 0 || c === AMPERSAND || c === AT || c === HASH;
-}
+const extendsName = (c: number): boolean =>
+  isIdentChar(c) || c > 127 || c === 0 || c === AMPERSAND || c === AT || c === HASH;
 
-function isHexDigit(c: number): boolean {
+export const isHexDigit = (c: number): boolean => {
   const lower = c | UPPER_TO_LOWER;
   return (c >= DIGIT_0 && c <= DIGIT_9) || (lower >= LOWER_A && lower <= LOWER_F);
-}
-
-/**
- * Check if a quote at position i is escaped. A quote is escaped when preceded
- * by an ODD number of backslashes (\", \\\", etc.). An even number means the
- * backslashes themselves are escaped and the quote is real (\\", \\\\", etc.).
- */
-export function isEscaped(css: string, i: number): boolean {
-  let backslashes = 0;
-  while (--i >= 0 && css.charCodeAt(i) === BACKSLASH) backslashes++;
-  return (backslashes & 1) === 1;
-}
+};
 
 /**
  * Index past a CSS escape starting at the backslash at `i`. Hex escapes clamp
@@ -112,7 +99,7 @@ export function skipCssEscape(s: string, i: number, end: number): number {
   while (j < lim && isHexDigit(s.charCodeAt(j))) j++;
   const c = s.charCodeAt(j);
   const crlf = c === CR && j + 1 < end && s.charCodeAt(j + 1) === LF ? 2 : 1;
-  return j > i + 1 ? j + (j < end && isSpace(c) ? crlf : 0) : i + 1 + crlf;
+  return j + (j === i + 1 || (j < end && isSpace(c)) ? crlf : 0);
 }
 
 /** Whether the `(` at `paren` follows the three letters `url`, in any case. */
@@ -133,39 +120,37 @@ export const followsUrl = (s: string, paren: number): boolean =>
  * the two could differ. `&` joins the name only in a selector, where it is replaced.
  */
 export function urlTokenEnd(s: string, i: number, end: number, escape: number): number {
-  let unsure = false;
-  if (escape !== -1) {
-    let start = i - 1;
-    while (extendsName(s.charCodeAt(start))) start--;
-
-    // Whitespace joins the name only as the end of a hex escape. Walking back stays linear.
-    let j = start;
-    while (isSpace(s.charCodeAt(j))) j--;
-    while (isHexDigit(s.charCodeAt(j))) j--;
-    unsure = escape >= start - 1 || j === escape;
-  }
-
   const spellsUrl = followsUrl(s, i);
   const before = s.charCodeAt(i - 4);
-  if (spellsUrl && before === AMPERSAND) unsure = true;
-  else if (!unsure && (!spellsUrl || extendsName(before))) return -1;
+  let unsure = spellsUrl && before === AMPERSAND;
+  if (!unsure && escape !== -1) {
+    let k = i - 1;
+    let sawSpecial = false;
+    for (let c = s.charCodeAt(k); extendsName(c); c = s.charCodeAt(--k)) {
+      if (c === 0 || c === AMPERSAND) sawSpecial = true;
+    }
+    if (escape >= k - 1) unsure = true;
+    else if (sawSpecial || i - k < 4 || (i - k === 4 && spellsUrl)) {
+      while (isSpace(s.charCodeAt(k))) k--;
+      while (isHexDigit(s.charCodeAt(k))) k--;
+      unsure = k === escape;
+    }
+  }
+  if (!unsure && (!spellsUrl || extendsName(before))) return -1;
 
   let j = i + 1;
   while (j < end && isSpace(s.charCodeAt(j))) j++;
   if (j >= end) return end;
-  const first = s.charCodeAt(j);
-  if (first === DOUBLE_QUOTE || first === SINGLE_QUOTE) return -1;
+  if (s.charCodeAt(j) === DOUBLE_QUOTE || s.charCodeAt(j) === SINGLE_QUOTE) return -1;
 
   for (; j < end; j++) {
-    const code = s.charCodeAt(j);
-    if (code === BACKSLASH) j++;
-    else if (code === CLOSE_PAREN) return j;
-    else if (j + 1 < end && s.charCodeAt(j + 1) === BACKSLASH && isSpace(code)) {
-      return end;
-    } else if (
-      unsure &&
-      ('"\'([{'.includes(s[j]) ||
-        (code === SLASH && j + 1 < end && s.charCodeAt(j + 1) === ASTERISK))
+    const c = s.charCodeAt(j);
+    const n = j + 1 < end ? s.charCodeAt(j + 1) : 0;
+    if (c === BACKSLASH) j++;
+    else if (c === CLOSE_PAREN) return j;
+    else if (
+      (n === BACKSLASH && isSpace(c)) ||
+      (unsure && ('"\'([{'.includes(s[j]) || (c === SLASH && n === ASTERISK)))
     ) {
       return end;
     }

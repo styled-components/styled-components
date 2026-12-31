@@ -88,14 +88,17 @@ export function rscChain(options: RscChainOptions): ScStyleLevel[] {
  * @internal
  */
 export function rscKeyframes(keyframes: ReadonlyArray<CompiledKeyframes>): ScStyleKeyframes[] {
+  const { length } = keyframes;
+  if (length === 0) return [];
+  if (length === 1) return [[keyframes[0].id, keyframes[0].name, keyframes[0].rules]];
+
+  const seen = new Set<string>();
   const list: ScStyleKeyframes[] = [];
-
-  outer: for (let i = 0; i < keyframes.length; i++) {
-    for (let j = 0; j < i; j++) {
-      if (keyframes[j].name === keyframes[i].name) continue outer;
-    }
-
-    list.push([keyframes[i].id, keyframes[i].name, keyframes[i].rules]);
+  for (let i = 0; i < length; i++) {
+    const kf = keyframes[i];
+    if (seen.has(kf.name)) continue;
+    seen.add(kf.name);
+    list.push([kf.id, kf.name, kf.rules]);
   }
 
   return list;

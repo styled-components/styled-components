@@ -16,6 +16,7 @@ const baseConfig = require('./jest.config.base');
  * `@react-native/jest-preset` is a direct dependency.
  */
 module.exports = Object.assign({}, baseConfig, {
+  fakeTimers: {},
   preset: '@react-native/jest-preset',
   setupFiles: ['<rootDir>/src/test/globals.ts', '<rootDir>/src/test/native-setup.ts'],
   setupFilesAfterEnv: ['<rootDir>/test-utils/setupTestFramework.ts'],

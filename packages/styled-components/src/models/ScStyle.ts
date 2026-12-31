@@ -42,12 +42,14 @@ export type ScGlobalStyleProps = {
   seq: number;
 };
 
-const NO_REGISTRY_MESSAGE =
-  'Server component styles were not collected, so this page has no styles for them until it hydrates. Render the page inside a style registry (see the Next.js recipe at https://styled-components.com/docs/faqs), and check that only one copy of styled-components is installed.';
-
 /** A render outside every registry (not a server sheet, and not in the browser) has nowhere to write. */
 function warnWithoutRegistry(): void {
-  if (__DEV__ && !IS_BROWSER) warnOnce('no-registry', NO_REGISTRY_MESSAGE);
+  if (__DEV__ && !IS_BROWSER) {
+    warnOnce(
+      'no-registry',
+      'Server component styles were not collected, so this page has no styles for them until it hydrates. Render the page inside a style registry (see the Next.js recipe at https://styled-components.com/docs/faqs), and check that only one copy of styled-components is installed.'
+    );
+  }
 }
 
 /** Records each level's pin to the level before it, so the sheet orders them before any other edge touches them. */
@@ -186,13 +188,13 @@ export function ScGlobalStyle({ id, keyframes, rules, seq }: ScGlobalStyleProps)
 
   StyleSheet.registerId(id);
 
-  if (styleSheet.server) writeInstance(styleSheet, id, instance, entry);
+  if (styleSheet.server) writeInstance(styleSheet, id, instance, entry, SERVER_PLACEMENT);
   else warnWithoutRegistry();
 
   if (!__SERVER__) {
     // biome-ignore-start lint/correctness/useHookAtTopLevel: __SERVER__ is a build-time constant, so a given bundle always runs both hooks or neither
     React.useInsertionEffect(() => {
-      if (!styleSheet.server) writeInstance(styleSheet, id, instance, entry);
+      if (!styleSheet.server) writeInstance(styleSheet, id, instance, entry, SERVER_PLACEMENT);
     }, [entry, id, instance, styleSheet]);
 
     // Cleanup only: fires on unmount or a sheet swap, never on a plain re-render.

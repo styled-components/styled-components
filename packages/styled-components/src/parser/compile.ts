@@ -8,11 +8,6 @@ import getComponentName from '../utils/getComponentName';
 import { KEYFRAMES_SYMBOL } from '../utils/isKeyframes';
 import isPlainObject from '../utils/isPlainObject';
 import { objectToCSS } from '../utils/objectToCSS';
-import {
-  CAN_HOLD_REFERENCE,
-  isServerOpaqueReference,
-  referenceText,
-} from '../utils/serverReference';
 import { warnOnce } from '../utils/warnOnce';
 import {
   InterpolationKind,
@@ -40,6 +35,7 @@ import {
   getSource,
   isCssProduct,
   type Source,
+  staticSlotValue,
   stringifyEmbeddedFragment,
 } from './source';
 import { compileWebSource, type EmitOptions } from './web-compile';
@@ -165,7 +161,9 @@ function resolveFragment(
     fragments,
     outKeyframes
   );
-  return filled && { filled, fragments: hasAnyFragment(fragments) ? fragments : null, source };
+  return (
+    filled && { _src: source, filled, fragments: hasAnyFragment(fragments) ? fragments : null }
+  );
 }
 
 const esc = (s: string): string => (s.indexOf('\0') === -1 ? s : s.replace(/\0/g, '\0\0'));
@@ -193,7 +191,7 @@ export function buildInterpKey(
     const frag = fragments?.[i];
     if (frag) {
       key += '\0{';
-      for (const s of frag.source.strings) key += '\0;' + esc(s);
+      for (const s of frag._src.strings) key += '\0;' + esc(s);
       key += buildInterpKey(frag.filled, frag.fragments, null) + '\0}';
     } else {
       key += '\0:' + esc(filled[i]);
@@ -228,9 +226,8 @@ export function compileWeb(
     keyframes
   );
   if (filled === null) return null;
-  if (sheet !== undefined) {
-    for (let i = 0; i < keyframes.length; i++) {
-      const kf = keyframes[i];
+  if (sheet) {
+    for (const kf of keyframes) {
       if (!sheet.hasNameForId(kf.id, kf.name)) {
         sheet.insertRules(kf.id, kf.name, kf.rules);
       }
@@ -241,7 +238,7 @@ export function compileWeb(
     filled,
     parentSelector,
     options,
-    fragments.length > 0 ? fragments : null
+    fragments.length ? fragments : null
   );
 }
 
@@ -251,16 +248,10 @@ function resolveInterpolation(
   compiler?: Compiler,
   outKeyframes?: CompiledKeyframes[]
 ): string | FastPathFragment | null {
+  const staticVal = staticSlotValue(slot);
+  if (staticVal !== undefined) return staticVal;
   const t = typeof slot;
-  if (t === 'string') return slot as string;
-  if (t === 'number' || t === 'bigint') return String(slot);
-  if (slot == null || t === 'boolean') return '';
   if (t === 'symbol') return null;
-
-  if (CAN_HOLD_REFERENCE && isServerOpaqueReference(slot)) return referenceText(slot);
-
-  const id = (slot as { styledComponentId?: string }).styledComponentId;
-  if (id !== undefined) return '.' + id;
   if (!__NATIVE__ && KEYFRAMES_SYMBOL in (slot as object)) {
     if (!compiler || !outKeyframes) return null;
     const compiled = (slot as KeyframesClass).compile(compiler);
@@ -436,7 +427,7 @@ function fillNode(
     case NodeKind.Interpolation: {
       const frag = fragments?.[node.index];
       return frag
-        ? fillAst(ensureAst(frag.source), frag.filled, frag.fragments)
+        ? fillAst(ensureAst(frag._src), frag.filled, frag.fragments)
         : filled[node.index]
           ? parseValue(filled[node.index])
           : undefined;

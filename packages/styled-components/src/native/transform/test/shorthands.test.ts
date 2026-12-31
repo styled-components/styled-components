@@ -1,6 +1,8 @@
 import { resetWarningsForTest } from '../dev';
 import { camelize } from '../../camelize';
 import { transformDecl } from '../index';
+import { tokenize } from '../tokenize';
+import { TokenKind } from '../tokens';
 
 describe('transformDecl: pass-through + coercion', () => {
   it('passes through transform as a CSS string (RN parses natively)', () => {
@@ -2787,5 +2789,25 @@ describe('transformDecl: warnings that name a fix', () => {
   it('rejects duplicate text-decoration-line keywords', () => {
     expect(transformDecl('text-decoration-line', 'underline underline')).toEqual({});
     expect(transformDecl('text-decoration', 'underline underline')).toEqual({});
+  });
+
+  it('coerces leading plus sign on absolute length values', () => {
+    expect(transformDecl('width', '+10px')).toEqual({ width: 10 });
+  });
+
+  it('does not swallow trailing hyphen or signed number as unit in tokenize', () => {
+    expect(tokenize('0-1px').map(t => ({ kind: t.kind, raw: t.raw }))).toEqual([
+      { kind: TokenKind.Number, raw: '0' },
+      { kind: TokenKind.Length, raw: '-1px' },
+    ]);
+    const trailingHyphen = tokenize('10-');
+    expect(trailingHyphen[0]).toMatchObject({ kind: TokenKind.Number, raw: '10', value: 10 });
+  });
+
+  // CSS Syntax 3 §4.3.4: "U+000A LINE FEED: This is a parse error. Return a <bad-string-token>."
+  it('terminates quoted strings on unescaped newlines', () => {
+    const tokens = tokenize('"line1\nline2"');
+    expect(tokens.length).toBeGreaterThan(1);
+    expect(tokens[0].kind).not.toBe(TokenKind.String);
   });
 });

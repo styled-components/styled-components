@@ -165,9 +165,15 @@ describe('animation/transition shorthand parsing', () => {
   // and the calc() form so authors using v7's modern math context don't
   // hit a wall at the iteration-count slot.
   describe('infinity → infinite alias (CSS Values 4 §10.7.2)', () => {
-    it('accepts the bare `infinity` keyword', () => {
-      const r = toNativeStyles('animation: bar 1s infinity;', stubStyleSheet);
-      expect(r.animations![0].iterationCount).toBe(Infinity);
+    it('treats bare `infinity` as a custom-ident keyframe name', () => {
+      const r = toNativeStyles('animation: 1s infinity;', stubStyleSheet);
+      expect(r.animations![0].name).toBe('infinity');
+      expect(r.animations![0].iterationCount).toBe(1);
+    });
+
+    it('accepts finite calc() iteration counts', () => {
+      const r = toNativeStyles('animation: bar 1s calc(2);', stubStyleSheet);
+      expect(r.animations![0].iterationCount).toBe(2);
     });
 
     it('accepts calc(infinity)', () => {
@@ -189,9 +195,23 @@ describe('animation/transition shorthand parsing', () => {
       expect(r.animations).toBeUndefined();
     });
 
-    it('rejects calc(NaN)', () => {
-      const r = toNativeStyles('animation: foo 1s calc(NaN);', stubStyleSheet);
-      expect(r.animations).toBeUndefined();
+    it('rejects calc(NaN) and calc(0 * infinity)', () => {
+      expect(
+        toNativeStyles('animation: foo 1s calc(NaN);', stubStyleSheet).animations
+      ).toBeUndefined();
+      expect(
+        toNativeStyles('animation: foo 1s calc(0 * infinity);', stubStyleSheet).animations
+      ).toBeUndefined();
+    });
+
+    it('unquotes string animation names consistently in shorthand and longhand', () => {
+      const shorthand = toNativeStyles('animation: 1s "fade";', stubStyleSheet);
+      expect(shorthand.animations![0].name).toBe('fade');
+      const longhand = toNativeStyles(
+        'animation-name: "fade"; animation-duration: 1s;',
+        stubStyleSheet
+      );
+      expect(longhand.animations![0].name).toBe('fade');
     });
   });
 
@@ -571,7 +591,6 @@ describe('animation/transition shorthand parsing', () => {
     // "<single-animation-iteration-count> = infinite | <number [0,∞]>"
     it.each([
       ['infinite', Infinity],
-      ['infinity', Infinity],
       ['3', 3],
       ['2.5', 2.5],
     ] as const)('§4.4: shorthand accepts %s for iteration count', (text, expected) => {

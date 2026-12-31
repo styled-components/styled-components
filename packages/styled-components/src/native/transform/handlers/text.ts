@@ -7,7 +7,6 @@ import {
   tokenToValue,
   withoutSlashes,
 } from '../shorthandHelpers';
-import { register } from '../shorthands';
 import { Token, TokenKind } from '../tokens';
 import { TokenStream } from '../tokenStream';
 import { isLengthMathFunction } from './spacing';
@@ -45,8 +44,6 @@ export function textAlignHandler(tokens: Token[]): Dict<unknown> | null {
   }
   return null;
 }
-
-register('textAlignAll', textAlignHandler);
 
 /** Warns once on Android and Windows when an explicit `text-decoration-color` is authored. */
 export function warnIfUnsupportedTextDecorationColor(rawColor: string): void {

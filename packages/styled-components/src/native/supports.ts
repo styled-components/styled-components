@@ -1,5 +1,6 @@
 import { SPECIAL_CASE_PROPS } from '../models/compileNative';
 import { classifyRuleNow } from '../parser/nativePlan';
+import { splitTopLevelCommas } from '../parser/scan';
 import { fifoSet } from '../utils/fifoMap';
 import { ANIMATION_LONGHAND_KEYS, TRANSITION_LONGHAND_KEYS } from './animation/types';
 import {
@@ -207,7 +208,7 @@ export function resetSupportsCacheForTest(): void {
   cache.clear();
 }
 
-const PROP_NAME_RE = /^-?[A-Za-z][A-Za-z0-9-]*$/;
+const PROP_NAME_RE = /^(?:--[A-Za-z0-9_-]+|-?[A-Za-z][A-Za-z0-9-]*)$/;
 const IMPORTANT_TAIL_RE = /!\s*important\s*$/i;
 
 function evalCondition(input: string): Tri {
@@ -247,6 +248,28 @@ function hasTopLevelSemicolon(value: string): boolean {
   return false;
 }
 
+function hasUnquotedBang(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i);
+    if (c === 0x22 || c === 0x27) {
+      const quote = c;
+      i++;
+      while (i < value.length) {
+        const d = value.charCodeAt(i);
+        if (d === 0x5c) {
+          i += 2;
+          continue;
+        }
+        if (d === quote) break;
+        i++;
+      }
+      continue;
+    }
+    if (c === 0x21) return true;
+  }
+  return false;
+}
+
 function evalInParens(input: string): Tri {
   const s = input.trim();
   if (s.length === 0) return null;
@@ -254,28 +277,23 @@ function evalInParens(input: string): Tri {
   if (s.charCodeAt(0) === 0x28 /* ( */) {
     if (findMatchingParen(s, 0) !== s.length - 1) return null;
     const inner = s.slice(1, -1).trim();
-    const innerSplit = splitTopLevelKeyword(inner);
-    if (
-      startsWithBoolKeyword(inner, 'not') ||
-      inner.charCodeAt(0) === 0x28 ||
-      innerSplit === null ||
-      innerSplit.op !== null
-    ) {
-      const r = evalCondition(inner);
-      return r === null ? false : r;
-    }
+    const startsWithBool = startsWithBoolKeyword(inner, 'not') || inner.charCodeAt(0) === 0x28;
     const colon = inner.indexOf(':');
-    if (colon !== -1) {
-      const prop = inner.slice(0, colon).trim();
-      if (!PROP_NAME_RE.test(prop)) return false;
+    const prop = !startsWithBool && colon !== -1 ? inner.slice(0, colon).trim() : '';
+    if (prop.length > 0 && PROP_NAME_RE.test(prop)) {
       let value = inner.slice(colon + 1).trim();
       if (hasTopLevelSemicolon(value)) return null;
       // `!important` is part of <declaration> and does not affect
       // support; any other `!` token invalidates the declaration leaf.
       value = value.replace(IMPORTANT_TAIL_RE, '').trim();
-      if (value.indexOf('!') !== -1) return false;
+      if (hasUnquotedBang(value)) return false;
       if (value.length === 0) return false;
       return declarationSupported(prop, value);
+    }
+    const innerSplit = splitTopLevelKeyword(inner);
+    if (startsWithBool || innerSplit === null || innerSplit.op !== null) {
+      const r = evalCondition(inner);
+      return r === null ? false : r;
     }
     // `( <ident> <any-value>? )` is <general-enclosed>: false.
     return false;
@@ -297,9 +315,16 @@ function evalInParens(input: string): Tri {
 
 function selectorSupported(sel: string): boolean {
   if (sel.length === 0) return false;
-  const c0 = sel.charCodeAt(0);
-  const normalized = c0 === 0x3a || c0 === 0x5b ? `&${sel}` : sel;
-  const cls = classifyRuleNow([normalized]);
+  const parts = splitTopLevelCommas(sel, false);
+  if (parts.length === 0) return false;
+  const normalized: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i].trim();
+    if (part.length === 0) return false;
+    const c0 = part.charCodeAt(0);
+    normalized.push(c0 === 0x3a || c0 === 0x5b ? `&${part}` : part);
+  }
+  const cls = classifyRuleNow(normalized);
   if (cls.kind === 'list') {
     for (let i = 0; i < cls.members.length; i++) {
       if (cls.members[i].kind === 'unsupported') return false;

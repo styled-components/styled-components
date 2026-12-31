@@ -480,6 +480,30 @@ describe('StyleSheetManager scope by position', () => {
     expect(React.isValidElement(child) && Object.is(child.type, reference)).toBe(true);
   });
 
+  it('leaves a temporary reference in a children position untouched without reading iterators', async () => {
+    const reference = await temporaryReference();
+    const rewritten = StyleSheetManager({
+      children: asNode(reference),
+      plugins: [outer],
+    });
+
+    expect(Object.is(rewritten.props.children, reference)).toBe(true);
+  });
+
+  it('treats an object-shaped client reference as a client element type', () => {
+    const clientRefObj = { $$typeof: Symbol.for('react.client.reference') };
+    const element = React.createElement(clientRefObj as never, {
+      children: <Probe id="nested-in-obj-ref" />,
+    });
+    const rewritten = StyleSheetManager({
+      children: element,
+      plugins: [outer],
+    });
+    const child: unknown = rewritten.props.children;
+
+    expect(React.isValidElement(child) && Object.is(child.type, clientRefObj)).toBe(true);
+  });
+
   it('scopes a pending thenable whose then returns nothing, and keeps it scoped when it is used twice', async () => {
     // Promises/A+ duck typing allows `then` to return undefined; React's own Flight client chunk does.
     const source = Promise.resolve(<Probe id="bare-then" />);

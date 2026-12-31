@@ -10,9 +10,9 @@ import objectToTemplate from '../utils/objectToCSS';
  * the per-render Source path.
  */
 function pushFlat(out: unknown[], chunk: unknown): void {
-  if (chunk === undefined || chunk === null || chunk === false || chunk === '') return;
+  if (chunk == null || chunk === false || chunk === '') return;
   if (Array.isArray(chunk) && !isCssProduct(chunk)) {
-    for (let i = 0; i < chunk.length; i++) pushFlat(out, chunk[i]);
+    for (const item of chunk) pushFlat(out, item);
   } else {
     out.push(chunk);
   }
@@ -42,11 +42,11 @@ export function cssWithInterpolations<Props extends object = BaseObject>(
 ): RuleSet<NoInfer<Props>> {
   if (isPlainObject(styles)) {
     // Object styles use the same Source/fast-path pipeline as template literals.
-    const objTemplate = objectToTemplate(styles as Record<string, unknown>);
-    const allStrings = objTemplate.strings;
-    const allInterps = objTemplate.interpolations;
-    for (let i = 0; i < interpolations.length; i++) {
-      allInterps.push(interpolations[i]);
+    const { interpolations: allInterps, strings: allStrings } = objectToTemplate(
+      styles as Record<string, unknown>
+    );
+    for (const interp of interpolations) {
+      allInterps.push(interp);
       allStrings.push('');
     }
     return rulesFor<Props>(allStrings, allInterps);

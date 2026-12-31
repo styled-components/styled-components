@@ -1415,8 +1415,366 @@ describe('Animated adapter;@keyframes', () => {
     });
     expect(timingSpy).toHaveBeenCalledTimes(1);
     const config = timingSpy.mock.calls[0][1];
-    // The negative delay is consumed: Animated.timing receives delay=0.
+    // The negative delay is consumed: Animated.timing receives delay=0
+    // and plays only the remaining 500ms of the 1s iteration.
     expect(config.delay).toBe(0);
+    expect(config.duration).toBe(500);
+  });
+
+  it('plays partial first iteration before looping on infinite negative-delay animation', () => {
+    const Box = styled.View`
+      animation: spin 1s -500ms linear infinite;
+      @keyframes spin {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+    `;
+    act(() => {
+      track(TestRenderer.create(<Box />));
+    });
+    const durations = timingSpy.mock.calls.map(c => c[1].duration);
+    expect(durations[0]).toBe(500);
+    expect(durations).toContain(1000);
+  });
+
+  it('skips full iterations on finite negative-delay animation', () => {
+    const Box = styled.View`
+      animation: fade 1s -2500ms linear 3;
+      @keyframes fade {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+    `;
+    act(() => {
+      track(TestRenderer.create(<Box />));
+    });
+    expect(timingSpy).toHaveBeenCalledTimes(1);
+    expect(timingSpy.mock.calls[0][1].duration).toBe(500);
+    expect(timingSpy.mock.calls[0][1].delay).toBe(0);
+  });
+
+  it('starts on the reverse leg when negative delay skips into an odd alternate iteration', () => {
+    const Box = styled.View`
+      animation: fade 1s -1250ms linear 3 alternate;
+      @keyframes fade {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+    `;
+    act(() => {
+      track(TestRenderer.create(<Box />));
+    });
+    expect(timingSpy).toHaveBeenCalledTimes(2);
+    expect(timingSpy.mock.calls[0][1].toValue).toBe(0);
+    expect(timingSpy.mock.calls[0][1].duration).toBe(750);
+    expect(timingSpy.mock.calls[1][1].toValue).toBe(1);
+    expect(timingSpy.mock.calls[1][1].duration).toBe(1000);
+  });
+
+  it('shortens remaining duration for single-iteration alternate negative delay', () => {
+    const Box = styled.View`
+      animation: fade 1s -500ms linear 1 alternate;
+      @keyframes fade {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+    `;
+    act(() => {
+      track(TestRenderer.create(<Box />));
+    });
+    expect(timingSpy).toHaveBeenCalledTimes(1);
+    expect(timingSpy.mock.calls[0][1].delay).toBe(0);
+    expect(timingSpy.mock.calls[0][1].duration).toBe(500);
+    expect(timingSpy.mock.calls[0][1].toValue).toBe(1);
+  });
+
+  it('shortens remaining duration and keeps reverse leg when alternate negative delay lands in last odd iteration', () => {
+    const Box = styled.View`
+      animation: fade 1s -1250ms linear 2 alternate;
+      @keyframes fade {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+    `;
+    act(() => {
+      track(TestRenderer.create(<Box />));
+    });
+    expect(timingSpy).toHaveBeenCalledTimes(1);
+    expect(timingSpy.mock.calls[0][1].delay).toBe(0);
+    expect(timingSpy.mock.calls[0][1].duration).toBe(750);
+    expect(timingSpy.mock.calls[0][1].toValue).toBe(0);
+  });
+
+  it('sets terminal progress from iteration parity when alternate animation completes during negative delay', () => {
+    const EvenAlt = styled.View`
+      animation: fade 1s -3000ms linear 2 alternate;
+      @keyframes fade {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+    `;
+    const EvenAltRev = styled.View`
+      animation: fade 1s -3000ms linear 2 alternate-reverse;
+      @keyframes fade {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+    `;
+    act(() => {
+      track(TestRenderer.create(<EvenAlt />));
+    });
+    expect(timingSpy.mock.calls[0][1].duration).toBe(0);
+    expect(timingSpy.mock.calls[0][1].toValue).toBe(0);
+
+    timingSpy.mockClear();
+    act(() => {
+      track(TestRenderer.create(<EvenAltRev />));
+    });
+    expect(timingSpy.mock.calls[0][1].duration).toBe(0);
+    expect(timingSpy.mock.calls[0][1].toValue).toBe(1);
+  });
+
+  it('computes exact terminal progress for negative delay with 0 and fractional iteration counts', () => {
+    const ZeroIter = styled.View`
+      animation: fade 1s -500ms linear 0;
+      @keyframes fade {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+    `;
+    const FracNormal = styled.View`
+      animation: fade 1s -3000ms linear 2.5;
+      @keyframes fade {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+    `;
+    const FracAlt = styled.View`
+      animation: fade 1s -3000ms linear 1.5 alternate;
+      @keyframes fade {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+    `;
+    act(() => {
+      track(TestRenderer.create(<ZeroIter />));
+    });
+    expect(timingSpy.mock.calls[0][1].duration).toBe(0);
+    expect(timingSpy.mock.calls[0][1].toValue).toBe(0);
+
+    timingSpy.mockClear();
+    act(() => {
+      track(TestRenderer.create(<FracNormal />));
+    });
+    expect(timingSpy.mock.calls[0][1].duration).toBe(0);
+    expect(timingSpy.mock.calls[0][1].toValue).toBe(0.5);
+
+    timingSpy.mockClear();
+    act(() => {
+      track(TestRenderer.create(<FracAlt />));
+    });
+    expect(timingSpy.mock.calls[0][1].duration).toBe(0);
+    expect(timingSpy.mock.calls[0][1].toValue).toBe(0.5);
+  });
+
+  it('runs exact remaining durations for negative delay with fractional iteration counts', () => {
+    const Case1 = styled.View`
+      animation: fade 1s -500ms linear 2.5;
+      @keyframes fade {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+    `;
+    const Case2 = styled.View`
+      animation: fade 1s -1500ms linear 2.5;
+      @keyframes fade {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+    `;
+    const Case3 = styled.View`
+      animation: fade 1s -500ms linear 1.5 alternate;
+      @keyframes fade {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+    `;
+
+    const totalDuration = () =>
+      timingSpy.mock.calls.reduce((sum, call) => sum + (call[1].duration ?? 0), 0);
+
+    act(() => {
+      track(TestRenderer.create(<Case1 />));
+    });
+    expect(totalDuration()).toBe(2000);
+
+    timingSpy.mockClear();
+    act(() => {
+      track(TestRenderer.create(<Case2 />));
+    });
+    expect(totalDuration()).toBe(1000);
+
+    timingSpy.mockClear();
+    act(() => {
+      track(TestRenderer.create(<Case3 />));
+    });
+    expect(totalDuration()).toBe(1000);
+  });
+
+  it('resumes single-iteration alternate animation without restarting from scratch', () => {
+    jest.useFakeTimers();
+    const origImpl = timingSpy.getMockImplementation();
+    timingSpy.mockImplementation(() => ({ start: jest.fn(), stop: jest.fn() }));
+    try {
+      const Box = styled.View<{ $paused: boolean }>`
+        animation: fade 1000ms linear 1 alternate;
+        animation-play-state: ${p => (p.$paused ? 'paused' : 'running')};
+        @keyframes fade {
+          from {
+            opacity: 0;
+          }
+          to {
+            opacity: 1;
+          }
+        }
+      `;
+      let renderer!: TestRenderer.ReactTestRenderer;
+      act(() => {
+        renderer = track(TestRenderer.create(<Box $paused={false} />));
+      });
+      act(() => {
+        jest.advanceTimersByTime(400);
+      });
+      act(() => {
+        renderer.update(<Box $paused={true} />);
+      });
+      timingSpy.mockClear();
+      act(() => {
+        renderer.update(<Box $paused={false} />);
+      });
+      expect(timingSpy).toHaveBeenCalledTimes(1);
+      expect(timingSpy.mock.calls[0][1].duration).toBeLessThan(1000);
+      expect(timingSpy.mock.calls[0][1].delay).toBe(0);
+    } finally {
+      if (origImpl) timingSpy.mockImplementation(origImpl);
+      else timingSpy.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it('snaps progress to 0 before the final forward fractional timing after a JS-driven loop', () => {
+    const Box = styled.View`
+      animation: grow 1000ms linear -500ms 2.5;
+      @keyframes grow {
+        from {
+          width: 0px;
+        }
+        to {
+          width: 100px;
+        }
+      }
+    `;
+    act(() => {
+      track(TestRenderer.create(<Box />));
+    });
+    const calls = timingSpy.mock.calls.map(c => ({
+      duration: c[1].duration,
+      toValue: c[1].toValue,
+      useNativeDriver: c[1].useNativeDriver,
+    }));
+    expect(calls).toEqual([
+      { duration: 500, toValue: 1, useNativeDriver: false },
+      { duration: 1000, toValue: 1, useNativeDriver: false },
+      { duration: 0, toValue: 0, useNativeDriver: false },
+      { duration: 500, toValue: 1, useNativeDriver: false },
+    ]);
+  });
+
+  it('treats quoted "none" as a valid keyframe name distinct from bare none', () => {
+    const Quoted = styled.View`
+      animation: 'none' 500ms linear;
+      @keyframes 'none' {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+    `;
+    const Bare = styled.View`
+      animation: none 500ms linear;
+      @keyframes 'none' {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+    `;
+    act(() => {
+      track(TestRenderer.create(<Quoted />));
+    });
+    expect(timingSpy).toHaveBeenCalledTimes(1);
+
+    timingSpy.mockClear();
+    act(() => {
+      track(TestRenderer.create(<Bare />));
+    });
+    expect(timingSpy).not.toHaveBeenCalled();
   });
 
   it('starts both timings for multiple animations', () => {
@@ -2150,6 +2508,65 @@ describe('Animated adapter: lifecycle events (CSS Animations §5.1 / Transitions
         expect.objectContaining({
           animationName: 'fade',
           elapsedTime: 0.1,
+        })
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('onAnimationEnd elapsedTime preserves original active duration with negative delay', () => {
+    jest.useFakeTimers();
+    try {
+      const onAnimationEnd = jest.fn();
+      const Fader = styled.View`
+        animation: fade 1s -2500ms linear 3;
+        @keyframes fade {
+          from {
+            opacity: 0;
+          }
+          to {
+            opacity: 1;
+          }
+        }
+      `;
+      act(() => {
+        track(TestRenderer.create(<Fader onAnimationEnd={onAnimationEnd} />));
+      });
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(onAnimationEnd).toHaveBeenCalledTimes(1);
+      expect(onAnimationEnd).toHaveBeenCalledWith(
+        expect.objectContaining({
+          animationName: 'fade',
+          elapsedTime: 3,
+        })
+      );
+
+      const onFinishedEnd = jest.fn();
+      const FinishedOnMount = styled.View`
+        animation: fade 1s -4s linear 3;
+        @keyframes fade {
+          from {
+            opacity: 0;
+          }
+          to {
+            opacity: 1;
+          }
+        }
+      `;
+      act(() => {
+        track(TestRenderer.create(<FinishedOnMount onAnimationEnd={onFinishedEnd} />));
+      });
+      act(() => {
+        jest.advanceTimersByTime(100);
+      });
+      expect(onFinishedEnd).toHaveBeenCalledTimes(1);
+      expect(onFinishedEnd).toHaveBeenCalledWith(
+        expect.objectContaining({
+          animationName: 'fade',
+          elapsedTime: 3,
         })
       );
     } finally {

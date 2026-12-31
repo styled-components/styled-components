@@ -29,6 +29,7 @@ import {
 } from '../native/transform/passthrough';
 import {
   buildResolver,
+  CUSTOM_PROP_INITIAL,
   ResolveEnv,
   Resolver,
   substituteVars,
@@ -61,7 +62,7 @@ import {
   TRANSLATE_SENTINEL_KEY,
 } from '../native/transform/polyfills/standaloneTransform';
 import { registerCssProperty } from '../native/propertyRegistry';
-import { tokenize } from '../native/transform/tokenize';
+import { decodeName, tokenize } from '../native/transform/tokenize';
 import { TokenKind } from '../native/transform/tokens';
 import {
   ANIMATION_LONGHAND_KEYS,
@@ -74,9 +75,11 @@ import {
 import { AUTO_TIMELINE } from '../native/animation/types';
 import { parse } from '../parser/parser';
 import { Dict, StyleSheet } from '../types';
-import { normalize } from '../utils/normalize';
+import { normalize } from '../parser/scan';
 import { fifoSet } from '../utils/fifoMap';
 import { isWS, UPPER_TO_LOWER } from '../utils/charCodes';
+
+export { CUSTOM_PROP_INITIAL };
 
 export const RN_UNSUPPORTED_VALUES = ['fit-content', 'min-content', 'max-content'];
 
@@ -1448,12 +1451,20 @@ function pickCycled(list: unknown[] | null, i: number, fallback: unknown): unkno
   return list[i % list.length];
 }
 
-function hasOwnKeys(o: object): boolean {
+/** Returns true if the object has at least one enumerable key. */
+export function hasOwnKeys(o: object): boolean {
   for (const _k in o) {
     void _k;
     return true;
   }
   return false;
+}
+
+function removeResolverByKey(list: Array<[string, Resolver]> | null, key: string): void {
+  if (list === null) return;
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i][0] === key) list.splice(i, 1);
+  }
 }
 
 /**
@@ -1768,6 +1779,7 @@ function processDecls(decls: StaticDeclNode[]): {
   let important: Dict<unknown> | null = null;
   let importantResolvers: Array<[string, Resolver]> | null = null;
   let customProperties: Map<string, string> | null = null;
+  let importantCustomProps: Set<string> | null = null;
   let varDeferred: Array<[string, string, boolean]> | null = null;
   let hasFoldableKey = false;
   let varFoldableMask = 0;
@@ -1778,10 +1790,20 @@ function processDecls(decls: StaticDeclNode[]): {
     let { value } = decl;
     if (prop.charCodeAt(0) === 0x2d && prop.charCodeAt(1) === 0x2d) {
       if (prop.length === 2) continue;
+      const isCustomImportant = findImportantStart(value) !== -1;
+      if (!isCustomImportant && importantCustomProps !== null && importantCustomProps.has(prop)) {
+        continue;
+      }
+      if (isCustomImportant) {
+        if (importantCustomProps === null) importantCustomProps = new Set();
+        importantCustomProps.add(prop);
+      }
       const cleaned = stripImportant(value);
-      if (cleaned === 'initial') continue;
       if (customProperties === null) customProperties = new Map();
-      customProperties.set(prop, cleaned);
+      customProperties.set(
+        prop,
+        cleaned.toLowerCase() === 'initial' ? CUSTOM_PROP_INITIAL : cleaned
+      );
       continue;
     }
     const bangPos = findImportantStart(value);
@@ -1854,16 +1876,22 @@ function processDecls(decls: StaticDeclNode[]): {
       if (isImportant) {
         if (important === null) important = {};
         if (r !== null) {
+          delete important[k];
           if (importantResolvers === null) importantResolvers = [];
+          else removeResolverByKey(importantResolvers, k);
           importantResolvers.push([k, r]);
         } else {
+          removeResolverByKey(importantResolvers, k);
           important[k] = v;
         }
         continue;
       }
       if (r !== null) {
+        delete base[k];
+        removeResolverByKey(resolvers, k);
         resolvers.push([k, r]);
       } else {
+        removeResolverByKey(resolvers, k);
         base[k] = v;
       }
     }
@@ -2338,10 +2366,11 @@ function walkRoot(
         });
       }
     } else if (kind === NodeKind.AtRule) {
-      if (node.name !== 'else') layerState.lastWhenChain = null;
+      const lowerName = node.name.toLowerCase();
+      if (lowerName !== 'else') layerState.lastWhenChain = null;
       const beforeCond = conditional.length;
       handleAtRule(node, baseDecls, conditional, keyframes, startingDecls, whenChains, layerState);
-      if (node.name !== 'layer') {
+      if (lowerName !== 'layer') {
         for (let j = beforeCond; j < conditional.length; j++) {
           layerState.condEntries.push({
             item: conditional[j],
@@ -2386,7 +2415,16 @@ function compileKeyframes(node: StaticAtRuleNode, children: StaticNode[]): Compi
     }
     frames.push(out);
   }
-  return { name: node.prelude, frames };
+  const prelude = node.prelude.trim();
+  const first = prelude.charCodeAt(0);
+  let name = decodeName(prelude);
+  if (first === 0x22 || first === 0x27) {
+    const tokens = tokenize(prelude);
+    if (tokens.length === 1 && tokens[0].kind === TokenKind.String) {
+      name = tokens[0].text;
+    }
+  }
+  return { name, frames };
 }
 
 /** Enclosing at-rule gate (`@media` / `@container` / `@supports`) threaded
@@ -2892,16 +2930,17 @@ function handlePropertyAtRule(node: StaticAtRuleNode): void {
     for (let i = 0; i < node.children.length; i++) {
       const child = node.children[i];
       if (child.kind !== NodeKind.Decl) continue;
-      const prop = child.prop;
+      const prop = child.prop.toLowerCase();
       const value = String(child.value).trim();
       if (prop === 'syntax') {
         // The descriptor value is a <string>; strip the quotes.
         const m = /^['"](.*)['"]$/.exec(value);
         syntax = m !== null ? m[1].trim() : null;
       } else if (prop === 'inherits') {
-        if (value === 'true') inherits = true;
-        else if (value === 'false') inherits = false;
-      } else if (prop === 'initial-value' || prop === 'initialValue') {
+        const lowerVal = value.toLowerCase();
+        if (lowerVal === 'true') inherits = true;
+        else if (lowerVal === 'false') inherits = false;
+      } else if (prop === 'initial-value' || prop === 'initialvalue') {
         initialValue = value;
       }
       // Unknown descriptors are ignored without invalidating the rule.
@@ -2994,7 +3033,7 @@ function handleAtRule(
   whenChains: WhenBranch[][],
   layerState: LayerState
 ): void {
-  const name = node.name;
+  const name = node.name.toLowerCase();
 
   if (name === 'layer') {
     if (node.children === null) {
@@ -3070,7 +3109,7 @@ function handleAtRule(
     return;
   }
 
-  if (cls.kind !== 'unsupported' && cls.kind !== 'layer') {
+  if (cls.kind !== 'unsupported') {
     if (!node.children) return;
     const outer = {
       type: cls.kind,
@@ -3107,7 +3146,6 @@ function handleAtRule(
     return;
   }
 
-  if (cls.kind === 'layer') return;
   const warnKind = cls.warn;
   if (__DEV__) {
     if (warnKind === 'web-only') {

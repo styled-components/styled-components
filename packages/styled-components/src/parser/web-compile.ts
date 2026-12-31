@@ -95,16 +95,12 @@ const AUTO_PROPS =
 const DECL_AT_RULES =
   /^(?:font-(?:face|(?:feature|palette)-values)|page|property|c(?:ounter-style|olor-profile)|position-try|view-transition)$/i;
 
-const enum ScanState {
-  Off,
-  Other,
-  Own,
-}
-
 const enum WalkState {
-  Off,
-  On,
-  Root,
+  Off = 0,
+  Other = 1,
+  Own = 2,
+  Root = 3,
+  Pseudo = 4,
 }
 
 const enum EmitMode {
@@ -148,7 +144,8 @@ let curCompanions = '';
 let hasFrameDecl = false;
 let f: EmitFrame = makeFrame();
 
-const scanStack: Array<string[] | null> = [];
+const otherWalk = (walk: WalkState): WalkState =>
+  walk ? (walk & ~3) | WalkState.Other : WalkState.Off;
 
 const holdsNothing = (text: string): boolean => text === '' || text === '0' || text === 'NaN';
 
@@ -161,11 +158,27 @@ const isSafeField = (text: string, stop = 0): boolean =>
   ((!stop || text.indexOf(',') === -1) && !NEEDS_FIELD_SCAN.test(text)) ||
   staysOneField(text, stop);
 
-const splice = (s: string, slotCount: number): string | null =>
-  slotCount ? spliceSentinels(s, curFilled, slotCount) : null;
+const slotText = (idx: number): string => {
+  const frag = curFragments?.[idx];
+  return frag ? stringifyEmbeddedFragment(frag) : curFilled[idx];
+};
 
-const atHeader = (name: string, prelude: string): string =>
-  '@' + name + (prelude ? ' ' + prelude : '');
+const splice = (s: string, slotCount: number): string | null => {
+  const frags = curFragments;
+  return slotCount
+    ? spliceSentinels(
+        s,
+        curFilled,
+        slotCount,
+        frags
+          ? idx => {
+              const frag = frags[idx];
+              return frag ? stringifyEmbeddedFragment(frag) : undefined;
+            }
+          : undefined
+      )
+    : null;
+};
 
 function joinParts(parts: string[], slotCount: number): string {
   return parts.map(part => splice(part, slotCount) ?? part).join(',');
@@ -211,36 +224,6 @@ function formatDecl(prop: string, value: string): string {
     out += pair + ';';
   }
   return out;
-}
-
-function scanState(): ScanState {
-  let state = ScanState.Own;
-  for (const selectors of scanStack) {
-    if (!selectors?.length) {
-      state = ScanState.Other;
-      continue;
-    }
-    for (const s of selectors) {
-      if (
-        s.charCodeAt(0) !== $.AMPERSAND ||
-        scanQPB(s, 1, s.length, STOP_WS | STOP_COMBINATOR) !== s.length
-      ) {
-        return ScanState.Off;
-      }
-      if (!/^&+$/.test(s)) state = ScanState.Other;
-    }
-  }
-  return state;
-}
-
-function onElement(): boolean {
-  if (!scanState()) return false;
-
-  for (let i = 0; i < scanStack.length; i++) {
-    const selectors = scanStack[i];
-    if (selectors && selectors.some(holdsPseudoElement)) return false;
-  }
-  return true;
 }
 
 function holdsPseudoElement(selector: string): boolean {
@@ -308,13 +291,13 @@ function resolveSingle(selector: string, rawParent: string): string {
       } else if (c === $.DOUBLE_QUOTE || c === $.SINGLE_QUOTE) quote = c;
       else if (c === $.AMPERSAND) {
         if ((composedSize += parent.length) > MAX_COMPOSED_SIZE) return '';
-        expanded += selector.substring(from, i) + parent;
+        expanded += selector.slice(from, i) + parent;
         from = i + 1;
       }
     }
   }
   composedSize += selector.length;
-  if (from) return expanded + selector.substring(from);
+  if (from) return expanded + selector.slice(from);
   composedSize += parent.length;
   return parent ? parent + ' ' + selector : selector;
 }
@@ -329,19 +312,19 @@ function resolveRuleSelectors(selectors: string[], parent: string): string | nul
 
   let out: string;
   if (selectors.length === 1 && parent.indexOf(',') === -1) {
-    out = resolveSingle(selectors[0], parent);
+    out = applySelfRef(resolveSingle(selectors[0], parent));
   } else {
     const parents = parent ? splitTopLevelCommas(parent) : [parent];
     const resolved: string[] = [];
     for (const c of selectors) {
       for (const p of parents) {
         if (composedSize > MAX_COMPOSED_SIZE) break;
-        resolved.push(resolveSingle(c, p));
+        resolved.push(applySelfRef(resolveSingle(c, p)));
       }
     }
     out = resolved.join(',');
   }
-  return exceededSize(parent) ? null : applySelfRef(out);
+  return exceededSize(parent) ? null : out;
 }
 
 function applySelfRef(compiledSelector: string): string {
@@ -368,7 +351,7 @@ function applySelfRef(compiledSelector: string): string {
 }
 
 function filterRefSelectors(selectors: string[]): string[] {
-  return CAN_HOLD_REFERENCE && activeCheckRef
+  return activeCheckRef && CAN_HOLD_REFERENCE
     ? selectors.filter(s => !hasReferenceMarker(s))
     : selectors;
 }
@@ -394,16 +377,8 @@ function flushFrame(frame: EmitFrame): string[] {
 
   if (frame.emWalk === WalkState.Root && foundNames) {
     const names = stripTokenDots(autoIds);
-    if (
-      (foundNames & ((1 << AutoProp.ContainerName) | (1 << AutoProp.ContainerType))) ===
-      1 << AutoProp.ContainerType
-    ) {
-      body += formatDecl(AUTO_PROPS[AutoProp.ContainerName], names);
-    }
-    if (
-      (foundNames & ((1 << AutoProp.ViewTransitionClass) | (1 << AutoProp.ViewTransitionName))) ===
-      1 << AutoProp.ViewTransitionName
-    ) {
+    if ((foundNames & 3) === 2) body += formatDecl(AUTO_PROPS[AutoProp.ContainerName], names);
+    if ((foundNames & 12) === 8) {
       body += formatDecl(AUTO_PROPS[AutoProp.ViewTransitionClass], names);
     }
   }
@@ -438,29 +413,19 @@ function runChild(
   ctx: ScanContext,
   emMode: EmitMode,
   emSelector = '',
-  emWalk = WalkState.Off,
-  stackEntry: string[] | null = null
+  emWalk = WalkState.Off
 ): EmitFrame {
   const prev = f;
-  let prevCompanions = '';
+  const prevCompanions = __NATIVE_WEB__ ? curCompanions : '';
   const child = (f = makeFrame(emSelector, emMode, emWalk));
-  if (emWalk) scanStack.push(stackEntry);
-  if (emMode === EmitMode.Normal) {
-    if (__NATIVE_WEB__) {
-      prevCompanions = curCompanions;
-      curCompanions = '';
-    }
-  }
+  if (__NATIVE_WEB__ && emMode === EmitMode.Normal) curCompanions = '';
 
   enterBlock(ctx, webVisitor);
   flushPending(ctx.depth + 2);
-  if (emMode === EmitMode.Normal) {
-    if (__NATIVE_WEB__) {
-      if (curCompanions) child.emBody = curCompanions + child.emBody;
-      curCompanions = prevCompanions;
-    }
+  if (__NATIVE_WEB__ && emMode === EmitMode.Normal) {
+    if (curCompanions) child.emBody = curCompanions + child.emBody;
+    curCompanions = prevCompanions;
   }
-  if (emWalk) scanStack.pop();
   f = prev;
   return child;
 }
@@ -499,9 +464,9 @@ function scanValue(value: string, depth: number, dropBodiless = false): void {
 function emitSlot(index: number, depth: number): void {
   const frag = curFragments?.[index];
   if (frag) {
-    if (depth <= MAX_DEPTH && frag.source._css) {
+    if (depth <= MAX_DEPTH && frag._src._css) {
       scanIntoCurrentBucket(
-        makeCtx(frag.source._css, frag.source.interpolations.length, depth),
+        makeCtx(frag._src._css, frag._src.interpolations.length, depth),
         frag.filled,
         frag.fragments,
         false
@@ -514,8 +479,8 @@ function emitSlot(index: number, depth: number): void {
 
 function emitDecl(prop: string, rawVal: string): void {
   if (
-    CAN_HOLD_REFERENCE &&
     activeCheckRef &&
+    CAN_HOLD_REFERENCE &&
     (hasReferenceMarker(prop) || hasReferenceMarker(rawVal))
   ) {
     return;
@@ -536,15 +501,10 @@ function emitDecl(prop: string, rawVal: string): void {
       if (
         f.emWalk &&
         idx < AutoProp.Container &&
-        !(resetMatch && resetMatch[1].length === (idx === AutoProp.ContainerType ? 6 : 4))
+        !(resetMatch && resetMatch[1].length === (idx === AutoProp.ContainerType ? 6 : 4)) &&
+        (idx === AutoProp.ViewTransitionName || (f.emWalk & 3) >= WalkState.Own)
       ) {
-        const bit = 1 << idx;
-        if (!(foundNames & bit)) {
-          const state = scanState();
-          if (state && (idx === AutoProp.ViewTransitionName || state === ScanState.Own)) {
-            foundNames |= bit;
-          }
-        }
+        foundNames |= 1 << idx;
       }
       if (!(idx & 1)) value = stripTokenDots(value);
     }
@@ -555,23 +515,22 @@ function emitDecl(prop: string, rawVal: string): void {
   const authored = formatDecl(prop, value);
   f.emBody += authored;
 
-  if (mode === EmitMode.Normal && f.emWalk) {
+  if (f.emWalk && mode === EmitMode.Normal) {
     if (
       __NATIVE_WEB__ &&
+      !(f.emWalk & WalkState.Pseudo) &&
       authored &&
       prop.length === 14 &&
       (prop.charCodeAt(0) | $.UPPER_TO_LOWER) === LOWER_V
     ) {
       const alignContent = alignContentFor(prop, rawVal);
-      if (alignContent && onElement()) {
-        curCompanions += formatDecl('align-content', alignContent);
-      }
+      if (alignContent) curCompanions += formatDecl('align-content', alignContent);
     }
   }
 }
 
 function emitRuleBody(selectors: string[], ctx: ScanContext): void {
-  if (CAN_HOLD_REFERENCE && activeCheckRef && selectors.length) {
+  if (activeCheckRef && CAN_HOLD_REFERENCE && selectors.length) {
     selectors = filterRefSelectors(selectors);
     if (!selectors.length) {
       skipNested(ctx);
@@ -601,7 +560,24 @@ function emitRuleBody(selectors: string[], ctx: ScanContext): void {
     return;
   }
 
-  const child = runChild(ctx, mode, resolved, f.emWalk ? WalkState.On : WalkState.Off, selectors);
+  let walk = f.emWalk;
+  if (walk) {
+    if ((walk & 3) === WalkState.Root) walk = WalkState.Own;
+    if (!selectors.length) walk = otherWalk(walk);
+    for (const s of selectors) {
+      if (
+        s.charCodeAt(0) !== $.AMPERSAND ||
+        scanQPB(s, 1, s.length, STOP_WS | STOP_COMBINATOR) !== s.length
+      ) {
+        walk = WalkState.Off;
+        break;
+      }
+      if (!/^&+$/.test(s)) walk = otherWalk(walk);
+      if (__NATIVE_WEB__ && holdsPseudoElement(s)) walk |= WalkState.Pseudo;
+    }
+  }
+
+  const child = runChild(ctx, mode, resolved, walk);
   const childResults = flushFrame(child);
   if (childResults.length) {
     if (!f.emOther) f.emOther = childResults;
@@ -612,12 +588,13 @@ function emitRuleBody(selectors: string[], ctx: ScanContext): void {
 function emitAtRuleBody(name: string, prelude: string, hasBody: boolean, ctx: ScanContext): void {
   const lowerName = name.toLowerCase();
   const isKf = isKeyframesName(lowerName);
+  const mode = f.emMode;
   if (
-    (CAN_HOLD_REFERENCE &&
-      activeCheckRef &&
+    (activeCheckRef &&
+      CAN_HOLD_REFERENCE &&
       (hasReferenceMarker(name) || hasReferenceMarker(prelude))) ||
-    f.emMode >= EmitMode.Keyframes ||
-    (f.emMode === EmitMode.DeclBody
+    mode >= EmitMode.Keyframes ||
+    (mode === EmitMode.DeclBody
       ? !hasBody || isKf
       : lowerName === 'charset' || (!hasBody && f.emDropBodiless))
   ) {
@@ -625,17 +602,21 @@ function emitAtRuleBody(name: string, prelude: string, hasBody: boolean, ctx: Sc
     return;
   }
 
-  if (f.emMode === EmitMode.DeclBody) {
-    const body = runChild(ctx, EmitMode.DeclBody).emBody;
-    if (body) f.emBody += wholeRule(atHeader(name, prelude), '{' + body + '}');
-    return;
-  }
-
-  if (lowerName === AUTO_PROPS[AutoProp.Container] && prelude[0] === '.') {
+  if (
+    mode !== EmitMode.DeclBody &&
+    lowerName === AUTO_PROPS[AutoProp.Container] &&
+    prelude[0] === '.'
+  ) {
     prelude = prelude.slice(1);
   }
 
-  const header = atHeader(name, prelude);
+  const header = '@' + name + (prelude ? ' ' + prelude : '');
+  if (mode === EmitMode.DeclBody) {
+    const body = runChild(ctx, mode).emBody;
+    if (body) f.emBody += wholeRule(header, '{' + body + '}');
+    return;
+  }
+
   if (!hasBody) {
     pushOther(wholeRule(header, ';'));
     return;
@@ -647,12 +628,12 @@ function emitAtRuleBody(name: string, prelude: string, hasBody: boolean, ctx: Sc
     return;
   }
 
-  if (lowerName === 'scope' || f.emMode === EmitMode.Scope) {
+  if (lowerName === 'scope' || mode === EmitMode.Scope) {
     const child = runChild(
       ctx,
       EmitMode.Scope,
       '',
-      f.emWalk && (lowerName !== 'scope' || prelude === '(&)') ? WalkState.On : WalkState.Off
+      f.emWalk && (lowerName !== 'scope' || prelude === '(&)') ? otherWalk(f.emWalk) : WalkState.Off
     );
     const body = child.emBody + (child.emOther ? child.emOther.join('') : '');
     if (body) {
@@ -670,12 +651,7 @@ function emitAtRuleBody(name: string, prelude: string, hasBody: boolean, ctx: Sc
     return;
   }
 
-  const child = runChild(
-    ctx,
-    EmitMode.Normal,
-    bodySelector,
-    f.emWalk ? WalkState.On : WalkState.Off
-  );
+  const child = runChild(ctx, EmitMode.Normal, bodySelector, otherWalk(f.emWalk));
 
   const childStrings = flushFrame(child);
   if (childStrings.length || (lowerName === 'layer' && prelude)) {
@@ -692,7 +668,7 @@ function emitHead(head: string, ctx: ScanContext): void {
         if (!hb) return;
         pc.i = probe.length;
         matched = true;
-        emitAtRuleBody(probe.substring(ns, ne), trimRange(probe, ps, pe), true, ctx);
+        emitAtRuleBody(probe.slice(ns, ne), trimRange(probe, ps, pe), true, ctx);
       },
       onDecl() {},
       onRule(ss, se, pc) {
@@ -721,34 +697,36 @@ function emitHead(head: string, ctx: ScanContext): void {
 
 const webVisitor: BlockVisitor = {
   onAtRule(ns, ne, ps, pe, hasBody, c) {
-    flushPending(c.depth + 1);
-    const rawName = c.css.substring(ns, ne);
-    const rawPrelude = trimRange(c.css, ps, pe);
-    const sn = splice(rawName, c.slotCount);
-    const sp = splice(rawPrelude, c.slotCount);
+    const { _css: css, depth, slotCount } = c;
+    flushPending(depth + 1);
+    const rawName = css.slice(ns, ne);
+    const rawPrelude = trimRange(css, ps, pe);
+    const sn = splice(rawName, slotCount);
+    const sp = splice(rawPrelude, slotCount);
     const name = sn ?? rawName;
     const prelude = sp ?? rawPrelude;
     if (sn !== null || (sp !== null && !isSafeField(prelude))) {
       const head = '@' + name + ' ' + prelude;
       if (hasBody) emitHead(head, c);
-      else scanValue(head + ';', c.depth + 1);
+      else scanValue(head + ';', depth + 1);
       return;
     }
     emitAtRuleBody(name, prelude, hasBody, c);
   },
   onDecl(ps, pe, vs, ve, c) {
-    if (f.emPending) flushPending(c.depth + 1);
-    let prop = trimRange(c.css, ps, pe);
+    const { _css: css, depth, slotCount } = c;
+    if (f.emPending) flushPending(depth + 1);
+    let prop = trimRange(css, ps, pe);
     if (!prop) return;
-    let val = trimRange(c.css, vs, ve);
-    if (c.slotCount > 0) {
-      const sp = splice(prop, c.slotCount);
-      const sv = splice(val, c.slotCount);
+    let val = trimRange(css, vs, ve);
+    if (slotCount > 0) {
+      const sp = splice(prop, slotCount);
+      const sv = splice(val, slotCount);
       if (sp !== null || sv !== null) {
         const p = sp ?? prop;
         const v = sv ?? val;
         if ((sp !== null && !isSafeField(p)) || (sv !== null && !isSafeField(v))) {
-          scanValue(p + ':' + v, c.depth + 1);
+          scanValue(p + ':' + v, depth + 1);
           return;
         }
         if (sp !== null && !(prop = trimRange(p))) return;
@@ -758,16 +736,15 @@ const webVisitor: BlockVisitor = {
     if (val || isCustomProperty(prop)) emitDecl(prop, val);
   },
   onRule(ss, se, c) {
-    const rawSelector = trimRange(c.css, ss, se);
+    const { _css: css, depth, slotCount } = c;
+    const rawSelector = trimRange(css, ss, se);
     const parts = splitSelectors(rawSelector);
     const pending = f.emPending;
     if (pending) {
       let head = '';
       let headStart = 0;
       for (let k = 0; k < pending.length; k++) {
-        const idx = pending[k];
-        const frag = curFragments?.[idx];
-        const text = trimRange(frag ? stringifyEmbeddedFragment(frag) : curFilled[idx]);
+        const text = trimRange(slotText(pending[k]));
         if (holdsNothing(text)) continue;
         const named = /^[\w-]+\s*:(\s?)/.exec(text);
         if (
@@ -787,24 +764,24 @@ const webVisitor: BlockVisitor = {
       }
 
       if (head) {
-        const joined = joinParts(parts, c.slotCount);
+        const joined = joinParts(parts, slotCount);
         if (!atRuleEnds(head, joined)) {
-          flushPending(c.depth + 1, headStart);
+          flushPending(depth + 1, headStart);
           emitHead(head + joined, c);
           return;
         }
       }
-      flushPending(c.depth + 1);
+      flushPending(depth + 1);
     }
 
-    if (!c.slotCount || rawSelector.indexOf('\0') === -1) {
+    if (!slotCount || rawSelector.indexOf('\0') === -1) {
       emitRuleBody(parts, c);
       return;
     }
 
     const filledSelectors: string[] = [];
     for (const part of parts) {
-      const spliced = splice(part, c.slotCount);
+      const spliced = splice(part, slotCount);
       if (spliced === null) {
         filledSelectors.push(part);
         continue;
@@ -813,13 +790,14 @@ const webVisitor: BlockVisitor = {
       if (bare === null || bare[0] === '@') {
         SLOT_RE.lastIndex = 0;
         const m = SLOT_RE.exec(parts[0]);
-        const opening = m && +m[1] < c.slotCount ? curFilled[+m[1]] : '';
-        const headText = joinParts(parts, c.slotCount);
+        const openIdx = m ? +m[1] : -1;
+        const opening = openIdx >= 0 && openIdx < slotCount ? slotText(openIdx) : '';
+        const headText = joinParts(parts, slotCount);
         const lead =
           /[;}]\s*$/.test(normalize(opening)) || atRuleEnds(opening, headText.slice(opening.length))
             ? opening
             : '';
-        if (lead) scanValue(lead, c.depth + 1);
+        if (lead) scanValue(lead, depth + 1);
         emitHead(headText.slice(lead.length), c);
         return;
       }
@@ -847,6 +825,7 @@ function initFrame(
   options: EmitOptions | undefined,
   checkRef: boolean
 ): void {
+  composedSize = 0;
   activeOptions = options;
   activeDeclTransform = options?.decl;
   activeCheckRef = checkRef;
@@ -872,7 +851,6 @@ function runRoot(
     walk = WalkState.Root;
     autoIds = ids;
     foundNames = 0;
-    scanStack.length = 0;
   }
 
   initFrame(filled, fragments, parentSelector, walk, options, checkRef);
@@ -893,7 +871,6 @@ export function compileWebSource(
   options?: EmitOptions,
   fragments?: ReadonlyArray<FastPathFragment | null> | null
 ): string[] {
-  composedSize = 0;
   return runRoot(
     source._css,
     parentSelector,
@@ -911,7 +888,6 @@ export function compileWebSource(
  * Enables auto-naming when `options.ids || options.componentId` and `parentSelector` are set.
  */
 export function emitWebCss(css: string, parentSelector: string, options?: EmitOptions): string[] {
-  composedSize = 0;
   return runRoot(css, parentSelector, options, CAN_HOLD_REFERENCE && hasReferenceMarker(css), true);
 }
 
@@ -927,27 +903,24 @@ export function compileWebString(
   const norm = normalize(css);
   const checkRef =
     CAN_HOLD_REFERENCE && (hasReferenceMarker(norm) || hasReferenceMarker(wrapSelector));
-  composedSize = 0;
-
-  let resolved = '';
-  if (wrapSelector) {
-    if (wrapSelector[0] === '@') {
-      const space = wrapSelector.indexOf(' ');
-      initFrame(EMPTY_FILLED, null, '', WalkState.Off, options, checkRef);
-      emitAtRuleBody(
-        wrapSelector.substring(1, space === -1 ? wrapSelector.length : space),
-        space === -1 ? '' : trimRange(wrapSelector, space + 1),
-        true,
-        makeCtx(norm, 0, -1)
-      );
-      return f.emOther || [];
-    }
-    activeOptions = options;
-    activeCheckRef = checkRef;
-    const selectors = filterRefSelectors(splitSelectors(trimRange(wrapSelector)));
-    const r = selectors.length ? resolveRuleSelectors(selectors, '') : null;
-    if (r === null) return [];
-    resolved = r;
+  const trimmed = wrapSelector ? trimRange(wrapSelector) : '';
+  if (!trimmed) return runRoot(norm, '', options, checkRef);
+  if (trimmed[0] === '@') {
+    initFrame(EMPTY_FILLED, null, '', WalkState.Off, options, checkRef);
+    const space = trimmed.indexOf(' ');
+    emitAtRuleBody(
+      trimmed.slice(1, space === -1 ? trimmed.length : space),
+      space === -1 ? '' : trimRange(trimmed, space + 1),
+      true,
+      makeCtx(norm, 0, -1)
+    );
+    return f.emOther || [];
   }
-  return runRoot(norm, resolved, options, checkRef);
+  composedSize = 0;
+  activeOptions = options;
+  activeCheckRef = checkRef;
+  const selectors = filterRefSelectors(splitSelectors(trimmed));
+  if (!selectors.length) return [];
+  const resolved = resolveRuleSelectors(selectors, '');
+  return resolved === null ? [] : runRoot(norm, resolved, options, checkRef);
 }

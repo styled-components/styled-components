@@ -1531,4 +1531,128 @@ describe('compiling a filled AST', () => {
     const resolvedTransform = applyVarDeferred(transform.varDeferred!, new Map([['--dx', '10px']]));
     expect(resolvedTransform.normal?.transform).toBe('translateX(10px) rotate(45deg)');
   });
+
+  it('keeps normal and !important cascade order when static and dynamic declarations supersede each other', () => {
+    const staticWins = compile('width: 50vw; width: 100px;');
+    expect(staticWins.base.width).toBe(100);
+    expect((staticWins.resolvers ?? []).filter(([k]) => k === 'width')).toEqual([]);
+
+    const dynamicWins = compile('width: 100px; width: 50vw;');
+    expect(dynamicWins.base.width).toBeUndefined();
+    expect((dynamicWins.resolvers ?? []).filter(([k]) => k === 'width')).toHaveLength(1);
+
+    const dynamicReplace = compile('width: 50vw; width: 80vw;');
+    expect((dynamicReplace.resolvers ?? []).filter(([k]) => k === 'width')).toHaveLength(1);
+
+    const impStaticWins = compile('width: 50vw !important; width: 100px !important;');
+    expect(impStaticWins.important?.width).toBe(100);
+    expect((impStaticWins.importantResolvers ?? []).filter(([k]) => k === 'width')).toEqual([]);
+
+    const impDynamicWins = compile('width: 100px !important; width: 50vw !important;');
+    expect(impDynamicWins.important?.width).toBeUndefined();
+    expect((impDynamicWins.importantResolvers ?? []).filter(([k]) => k === 'width')).toHaveLength(
+      1
+    );
+
+    const impDynamicReplace = compile('width: 50vw !important; width: 80vw !important;');
+    expect(
+      (impDynamicReplace.importantResolvers ?? []).filter(([k]) => k === 'width')
+    ).toHaveLength(1);
+  });
+
+  it('stores the initial sentinel for --foo: initial (case-insensitive)', () => {
+    const lower = compile('--foo: red; --foo: initial;');
+    expect(lower.customProperties?.get('--foo')).toBe('\0');
+
+    const upper = compile('--foo: red; --foo: INITIAL;');
+    expect(upper.customProperties?.get('--foo')).toBe('\0');
+  });
+
+  it('handles @MEDIA, @SUPPORTS, and @CONTAINER case-insensitively', () => {
+    const r = compile(
+      '@MEDIA (min-width: 600px) { color: red; } @SUPPORTS (display: flex) { opacity: 0.5; } @CONTAINER (min-width: 200px) { padding: 8px; }'
+    );
+    expect(r.conditional.map(c => c.type)).toEqual(['media', 'supports', 'container']);
+  });
+
+  it('handles uppercase @LAYER and @ELSE in walkRoot', () => {
+    const layered = compile(`
+      @LAYER base, theme;
+      @LAYER theme {
+        &:hover { color: green; }
+      }
+      @LAYER base {
+        &:hover { color: red; }
+      }
+    `);
+    expect(layered.conditional).toHaveLength(2);
+    expect(layered.conditional[0].styles.color).toBe('red');
+    expect(layered.conditional[1].styles.color).toBe('green');
+
+    const chained = compile(
+      '@WHEN media((min-width: 600px)) { opacity: 0.5; } @ELSE { opacity: 1; }'
+    );
+    expect(chained.whenChains).toHaveLength(1);
+    expect(chained.whenChains?.[0]).toHaveLength(2);
+  });
+
+  it('normalizes quoted @keyframes names to match unquoted animation-name tokens', () => {
+    const doubleQuoted = compile('@keyframes "foo" { from { opacity: 0; } to { opacity: 1; } }');
+    expect(doubleQuoted.keyframes[0].name).toBe('foo');
+
+    const singleQuoted = compile("@keyframes 'bar' { from { opacity: 0; } to { opacity: 1; } }");
+    expect(singleQuoted.keyframes[0].name).toBe('bar');
+
+    const escaped = compile('@keyframes "\\66 oo" { from { opacity: 0; } to { opacity: 1; } }');
+    expect(escaped.keyframes[0].name).toBe('foo');
+
+    const identEscaped = compile('@keyframes \\66 oo { from { opacity: 0; } to { opacity: 1; } }');
+    expect(identEscaped.keyframes[0].name).toBe('foo');
+
+    const trimmed = compile('@keyframes   fade   { from { opacity: 0; } to { opacity: 1; } }');
+    expect(trimmed.keyframes[0].name).toBe('fade');
+  });
+
+  it('case-folds @property descriptor names and inherits values', () => {
+    const { getCssPropertyRegistration, resetCssPropertiesForTest } =
+      require('../../native/propertyRegistry') as typeof import('../../native/propertyRegistry');
+    resetCssPropertiesForTest();
+    try {
+      compile(`
+        @property --brand-len {
+          SYNTAX: '<length>';
+          INHERITS: TRUE;
+          INITIAL-VALUE: 10px;
+        }
+        @property --brand-len-2 {
+          SYNTAX: '<length>';
+          INHERITS: FALSE;
+          INITIAL-VALUE: 4px;
+        }
+      `);
+      expect(getCssPropertyRegistration('--brand-len')).toMatchObject({
+        inherits: true,
+        initialValue: '10px',
+        syntax: '<length>',
+      });
+      expect(getCssPropertyRegistration('--brand-len-2')).toMatchObject({
+        inherits: false,
+        initialValue: '4px',
+        syntax: '<length>',
+      });
+    } finally {
+      resetCssPropertiesForTest();
+    }
+  });
+
+  it('prevents non-important custom properties from overriding !important ones', () => {
+    const initAfterImp = compile('--x: red !important; --x: initial;');
+    expect(initAfterImp.customProperties?.get('--x')).toBe('red');
+
+    const normalAfterImp = compile('--x: red !important; --x: blue;');
+    expect(normalAfterImp.customProperties?.get('--x')).toBe('red');
+
+    const impInitAfterImp = compile('--x: red !important; --x: initial !important;');
+    expect(impInitAfterImp.customProperties?.get('--x')).toBe('\0');
+  });
 });

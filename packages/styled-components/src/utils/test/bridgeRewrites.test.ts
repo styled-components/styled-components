@@ -181,6 +181,8 @@ describe('wrapComponentNots', () => {
     ['.c.c:not([a])', '.c.c:where(:not([a]))'],
     ['.c:NOT([x])', '.c:where(:NOT([x]))'],
     ['.c:Not([x]):nOt([y])', '.c:where(:Not([x]):nOt([y]))'],
+    ['.c:not(.a)\\20 .b', '.c:where(:not(.a))\\20 .b'],
+    ['.c:not(.a):foo-url("bar")', '.c:where(:not(.a)):foo-url("bar")'],
   ])('wraps %s', (selector, expected) => {
     expect(wrapComponentNots(selector, '.c')).toBe(expected);
   });
@@ -398,6 +400,7 @@ describe('rewriteDisabledTokens', () => {
   test.each([
     '.x\\:disabled',
     '.x\\:enabled',
+    '.cls:foo(url(:disabled))',
     '::disabled',
     '::enabled',
     '[title=":disabled"]',
@@ -517,6 +520,7 @@ describe('alignContentFor', () => {
 
   test.each([
     ['vertical-align', 'start'],
+    ['vertical\ralign', undefined],
     ['VERTICAL-ALIGN', 'start'],
     ['Vertical-Align', 'start'],
     ['align-content', undefined],

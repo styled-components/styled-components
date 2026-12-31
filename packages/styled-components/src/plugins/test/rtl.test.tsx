@@ -288,6 +288,75 @@ describe('rtl plugin', () => {
     });
   });
 
+  describe('shorthands of the swapped longhands', () => {
+    // css-position-3 #inset-shorthands: "assigning values to the longhands representing each
+    // side exactly as the margin property does for its longhands."
+    // css-scroll-snap-1 #scroll-margin uses the same words, and #scroll-padding says the same
+    // with "exactly as the padding property does".
+    it.each(['inset', 'scroll-margin', 'scroll-padding'])('swaps right and left in %s', prop => {
+      expect(rtl.decl?.(prop, '1px 2px 3px 4px')).toEqual({ prop, value: '1px 4px 3px 2px' });
+      expect(rtl.decl?.(prop, '1px 2px 3px')).toBeUndefined();
+      expect(rtl.decl?.(prop, '1px 2px')).toBeUndefined();
+      expect(rtl.decl?.(prop, '1px')).toBeUndefined();
+    });
+
+    // css-borders-4 #border-radius: "The four values for each radii are given in the order
+    // top-left, top-right, bottom-right, bottom-left. If bottom-left is omitted it is the same
+    // as top-right. If bottom-right is omitted it is the same as top-left. If top-right is
+    // omitted it is the same as top-left."
+    // "If values are given before and after the slash, then the values before the slash set the
+    // horizontal radii and the values after the slash set the vertical radii."
+    it.each([
+      ['1px 2px 3px 4px', '2px 1px 4px 3px'],
+      ['1px 2px 3px', '2px 1px 2px 3px'],
+      ['1px 2px', '2px 1px'],
+      ['8px 0 0 8px !important', '0 8px 8px 0 !important'],
+      ['1px 2px 3px 4px / 5px 6px 7px 8px', '2px 1px 4px 3px / 6px 5px 8px 7px'],
+      ['1px 2px/3px', '2px 1px / 3px'],
+      ['1px / 2px 3px', '1px / 3px 2px'],
+      ['calc(8px / 2) var(--r, 1px 2px)', 'var(--r, 1px 2px) calc(8px / 2)'],
+    ])('swaps the left and right corners of border-radius: %s', (value, expected) => {
+      expect(rtl.decl?.('border-radius', value)).toEqual({
+        prop: 'border-radius',
+        value: expected,
+      });
+    });
+
+    it.each([
+      ['one radius', '4px'],
+      ['one elliptical radius', '10px/5px'],
+      ['matching corners', '4px 4px 0 0'],
+      ['a slash inside a function', 'calc(8px / 2)'],
+      ['a quote', '"a b" 1px'],
+    ])('leaves border-radius with %s as written', (_label, value) => {
+      expect(rtl.decl?.('border-radius', value)).toBeUndefined();
+    });
+
+    it('matches the longhands in a rendered component', () => {
+      const Comp = styled.div`
+        inset: 0 auto 0 8px;
+        border-radius: 0 4px 4px 0;
+        @media (min-width: 1px) {
+          left: 8px;
+          border-top-right-radius: 4px;
+        }
+      `;
+      renderWithRtl(Comp);
+      expect(getRenderedCSS()).toMatchInlineSnapshot(`
+        ".b {
+          inset: 0 8px 0 auto;
+          border-radius: 4px 0 0 4px;
+        }
+        @media (min-width:1px) {
+          .b {
+            right: 8px;
+            border-top-left-radius: 4px;
+          }
+        }"
+      `);
+    });
+  });
+
   describe('scoping', () => {
     it('is opt-in per StyleSheetManager subtree', () => {
       const A = styled.div`

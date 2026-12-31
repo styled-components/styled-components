@@ -1,6 +1,7 @@
 import type { Dict } from '../../types';
 import { register } from '../transform/shorthands';
-import { tokenizeFunctionArgs } from '../transform/tokenize';
+import { resolveStaticMathFunction } from '../transform/polyfills/mathFns';
+import { decodeName, tokenizeFunctionArgs } from '../transform/tokenize';
 import type { TimeToken, Token } from '../transform/tokens';
 import { TokenKind } from '../transform/tokens';
 import type {
@@ -134,14 +135,21 @@ function parseSingleAnimation(tokens: Token[]): Partial<AnimationDescriptor> | n
     }
     if (t.kind === TokenKind.Function && t.name === 'calc') {
       if (out.iterationCount !== undefined) return null;
-      const iter = calcToIterationCount(t.args || '');
+      const iter = calcToIterationCount(t);
       if (iter === null) return null;
       out.iterationCount = iter;
       continue;
     }
+    if (t.kind === TokenKind.String) {
+      if (out.name === undefined && t.text !== '') {
+        out.name = t.text === 'none' ? '\0none' : t.text;
+        continue;
+      }
+      return null;
+    }
     if (t.kind === TokenKind.Ident) {
       const name = t.name;
-      if (name === 'infinite' || name === 'infinity') {
+      if (name === 'infinite') {
         if (out.iterationCount !== undefined) return null;
         out.iterationCount = Infinity;
         continue;
@@ -162,7 +170,7 @@ function parseSingleAnimation(tokens: Token[]): Partial<AnimationDescriptor> | n
         continue;
       }
       if (out.name === undefined) {
-        out.name = t.raw;
+        out.name = name === 'none' ? 'none' : decodeName(t.raw);
         continue;
       }
       return null;
@@ -353,9 +361,12 @@ const TRANSITION_LONGHAND_MAPPING: ReadonlyArray<[string, keyof TransitionDescri
 // `listLonghand` with a per-token validator/extractor.
 
 export function animationNameLonghand(tokens: Token[]): Dict<unknown> | null {
-  return listLonghand(tokens, 'animationName', t =>
-    t.kind === TokenKind.Ident || t.kind === TokenKind.String ? t.raw : null
-  );
+  return listLonghand(tokens, 'animationName', t => {
+    if (t.kind === TokenKind.Ident) return t.name === 'none' ? 'none' : decodeName(t.raw);
+    if (t.kind === TokenKind.String)
+      return t.text === '' ? null : t.text === 'none' ? '\0none' : t.text;
+    return null;
+  });
 }
 
 export function animationDurationLonghand(tokens: Token[]): Dict<unknown> | null {
@@ -370,23 +381,20 @@ export function animationTimingFunctionLonghand(tokens: Token[]): Dict<unknown> 
   return listLonghand(tokens, 'animationTimingFunction', tokenToEasing);
 }
 
-// Positive `infinity` inside a calc() body maps to JS Infinity for the
-// iteration-count slot. The boundary class `[^\w-]` excludes `-`, so
-// `-infinity` and `NaN` fall through to the null path.
-const CALC_HAS_INFINITY_RE = /(?:^|[^\w-])infinity(?:[^\w-]|$)/i;
-
-function calcToIterationCount(args: string): number | null {
-  return CALC_HAS_INFINITY_RE.test(args) ? Infinity : null;
+function calcToIterationCount(t: Token): number | null {
+  const r = resolveStaticMathFunction(t, true);
+  if (r === null || r.unit !== '' || Number.isNaN(r.value) || r.value < 0) return null;
+  return r.value;
 }
 
 export function animationIterationCountLonghand(tokens: Token[]): Dict<unknown> | null {
   return listLonghand(tokens, 'animationIterationCount', t => {
     if (t.kind === TokenKind.Number) return t.value >= 0 ? t.value : null;
-    if (t.kind === TokenKind.Ident) {
-      if (t.name === 'infinite' || t.name === 'infinity') return Infinity;
+    if (t.kind === TokenKind.Ident && t.name === 'infinite') {
+      return Infinity;
     }
     if (t.kind === TokenKind.Function && t.name === 'calc') {
-      return calcToIterationCount(t.args || '');
+      return calcToIterationCount(t);
     }
     return null;
   });
@@ -479,22 +487,26 @@ export function animationTimelineLonghand(tokens: Token[]): Dict<unknown> | null
   return listLonghand(tokens, 'animationTimeline', parseSingleTimelineValue);
 }
 
+function parseTimelineName(t: Token): string | null {
+  if (t.kind !== TokenKind.Ident) return null;
+  if (t.name === 'none') return 'none';
+  return isDashedIdent(t) ? t.raw : null;
+}
+
+function parseTimelineAxis(t: Token): string | null {
+  return t.kind === TokenKind.Ident && TIMELINE_AXES.has(t.name) ? t.name : null;
+}
+
 /**
  * `scroll-timeline-name: [ none | <dashed-ident> ]#`. Emits the raw
  * (case-sensitive) ident, or the string `'none'`.
  */
 export function scrollTimelineNameLonghand(tokens: Token[]): Dict<unknown> | null {
-  return listLonghand(tokens, 'scrollTimelineName', t => {
-    if (t.kind !== TokenKind.Ident) return null;
-    if (t.name === 'none') return 'none';
-    return isDashedIdent(t) ? t.raw : null;
-  });
+  return listLonghand(tokens, 'scrollTimelineName', parseTimelineName);
 }
 
 export function scrollTimelineAxisLonghand(tokens: Token[]): Dict<unknown> | null {
-  return listLonghand(tokens, 'scrollTimelineAxis', t =>
-    t.kind === TokenKind.Ident && TIMELINE_AXES.has(t.name) ? t.name : null
-  );
+  return listLonghand(tokens, 'scrollTimelineAxis', parseTimelineAxis);
 }
 
 /** `scroll-timeline: [ <'scroll-timeline-name'> <'scroll-timeline-axis'>? ]#` */
@@ -538,17 +550,11 @@ function isViewInsetToken(t: Token): boolean {
  * (case-sensitive) ident, or the string `'none'`.
  */
 export function viewTimelineNameLonghand(tokens: Token[]): Dict<unknown> | null {
-  return listLonghand(tokens, 'viewTimelineName', t => {
-    if (t.kind !== TokenKind.Ident) return null;
-    if (t.name === 'none') return 'none';
-    return isDashedIdent(t) ? t.raw : null;
-  });
+  return listLonghand(tokens, 'viewTimelineName', parseTimelineName);
 }
 
 export function viewTimelineAxisLonghand(tokens: Token[]): Dict<unknown> | null {
-  return listLonghand(tokens, 'viewTimelineAxis', t =>
-    t.kind === TokenKind.Ident && TIMELINE_AXES.has(t.name) ? t.name : null
-  );
+  return listLonghand(tokens, 'viewTimelineAxis', parseTimelineAxis);
 }
 
 /** `view-timeline-inset: [ [ auto | <length-percentage> ]{1,2} ]#` */

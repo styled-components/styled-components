@@ -33,7 +33,7 @@ node-compile-cache
 native-compile-profile.md
 devservers.json
 
-# Bun CPU profiles (`bun --cpu-prof-md`, see AGENTS.md Profiling)
+# Bun CPU profiles (`bun --cpu-prof-md`, see docs/profiling.md)
 .cpu-profiles
 parser-profile-harness
 

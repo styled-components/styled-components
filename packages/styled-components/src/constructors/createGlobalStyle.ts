@@ -44,7 +44,7 @@ export default function createGlobalStyle<Props extends object>(
 ) {
   const rules = css<Props>(strings, ...interpolations);
   const styledComponentId = `${GLOBAL_ID_PREFIX}${generateComponentId(
-    JSON.stringify(rules, (_key, value) => (typeof value === 'bigint' ? value.toString() : value))
+    JSON.stringify(rules, (_k, v) => (typeof v === 'bigint' ? v + '' : v))
   )}`;
   const isStatic = isStaticGlobal(rules);
   StyleSheet.registerId(styledComponentId);
@@ -57,16 +57,18 @@ export default function createGlobalStyle<Props extends object>(
   }
 
   const GlobalStyleComponent: React.ComponentType<ExecutionProps & Props> = props => {
-    const ssc = useStyleSheetContext();
+    const { compiler, styleSheet } = useStyleSheetContext();
     // biome-ignore-start lint/correctness/useHookAtTopLevel: IS_RSC and __SERVER__ are load/build-time constants, so these branches are fixed for the whole bundle rather than varying per render
     const theme = !IS_RSC ? React.useContext(ThemeContext) : undefined;
     const reactId = !IS_RSC ? React.useId() : '';
-    const adoptedIdRef = !__SERVER__ && !IS_RSC ? React.useRef('') : undefined;
+    let instance = reactId;
+    if (!__SERVER__ && !IS_RSC) {
+      const adoptedIdRef = React.useRef('');
+      if (isCSSStyleSheet(styleSheet.options.target)) {
+        instance = adoptedIdRef.current || (adoptedIdRef.current = 'a' + ++nextAdoptedGlobalId);
+      }
+    }
     // biome-ignore-end lint/correctness/useHookAtTopLevel: end of the load/build-constant-gated region
-    const instance =
-      adoptedIdRef && isCSSStyleSheet(ssc.styleSheet.options.target)
-        ? adoptedIdRef.current || (adoptedIdRef.current = 'a' + ++nextAdoptedGlobalId)
-        : reactId;
 
     if (__DEV__ && React.Children.count((props as { children?: React.ReactNode }).children)) {
       warnOnce(
@@ -84,20 +86,11 @@ export default function createGlobalStyle<Props extends object>(
       );
     }
 
-    // Not `__SERVER__`: the server build has no insertion effects below, so a
-    // write here under jsdom would pile up with no cleanup. A sheet forced into
-    // server mode under a build where `__SERVER__` is false needs the runtime
-    // flag too. A server component writes nothing: its rules travel in the element it renders (see docs/react.md "Server component styles").
-    const writesInRender = !IS_RSC && ssc.styleSheet.server;
-
-    // A server render with no sheet to collect the result has no use for it.
+    const writesInRender = !IS_RSC && styleSheet.server;
     if (__SERVER__ && !IS_RSC && !writesInRender) return null;
 
-    // Interpolations are this component's render body and may call hooks, so
-    // they run on every render that writes. Only the sheet write waits. A
-    // static global has none, so it keeps the entry it registered.
     const entry =
-      (!IS_RSC && isStatic && getInstance(ssc.styleSheet, styledComponentId, instance)) ||
+      (!IS_RSC && isStatic && getInstance(styleSheet, styledComponentId, instance)) ||
       computeGlobalRules(
         rules,
         styledComponentId,
@@ -106,40 +99,25 @@ export default function createGlobalStyle<Props extends object>(
         (isStatic
           ? STATIC_EXECUTION_CONTEXT
           : { ...props, theme: determineTheme(props, theme) }) as ExecutionContext & Props,
-        ssc.compiler
+        compiler
       );
 
     if (writesInRender) {
-      writeInstance(ssc.styleSheet, styledComponentId, instance, entry);
+      writeInstance(styleSheet, styledComponentId, instance, entry);
     }
 
     if (!__SERVER__ && !IS_RSC) {
-      // Two insertion effects: cleanup (removeStyles → rebuildGroup) only
-      // fires on unmount/sheet/globalStyle swap, not every render; dynamic
-      // globals would otherwise rebuild twice per render (issue #5730).
-      //
-      // useInsertionEffect rather than useLayoutEffect because both halves
-      // only write to the stylesheet, which is the one job the hook exists
-      // for, and because it lands global rules ahead of every consumer's
-      // layout effect instead of beside them. Neither half may start
-      // reading a ref or setting state: React attaches refs after insertion
-      // effects run, and scheduling an update from one is a runtime error.
-
       // biome-ignore-start lint/correctness/useHookAtTopLevel: this whole block sits under `if (!__SERVER__ && !IS_RSC)`, both build or load-time constants, so a given bundle always runs all of these hooks or none of them
       React.useInsertionEffect(() => {
-        if (!ssc.styleSheet.server) {
-          writeInstance(ssc.styleSheet, styledComponentId, instance, entry);
-        }
-      }, [instance, entry, ssc.styleSheet, styledComponentId]);
+        if (!styleSheet.server) writeInstance(styleSheet, styledComponentId, instance, entry);
+      }, [instance, entry, styleSheet, styledComponentId]);
 
-      // Cleanup-only effect: fires on unmount, sheet swap, or HMR swap.
-      React.useInsertionEffect(() => {
-        return () => {
-          if (!ssc.styleSheet.server) {
-            removeInstance(ssc.styleSheet, styledComponentId, instance);
-          }
-        };
-      }, [instance, ssc.styleSheet, styledComponentId]);
+      React.useInsertionEffect(
+        () => () => {
+          if (!styleSheet.server) removeInstance(styleSheet, styledComponentId, instance);
+        },
+        [instance, styleSheet, styledComponentId]
+      );
       // biome-ignore-end lint/correctness/useHookAtTopLevel: end of the build-constant-gated region
     }
 

@@ -121,6 +121,7 @@ register('lineHeight', lineHeightHandler);
 register('letterSpacing', letterSpacingHandler);
 register('aspectRatio', aspectRatioShorthand);
 register('textAlign', textAlignHandler);
+register('textAlignAll', textAlignHandler);
 register('textDecoration', textDecorationShorthand);
 register('textDecorationLine', textDecorationLineShorthand);
 register('textDecorationThickness', textDecorationThicknessHandler);

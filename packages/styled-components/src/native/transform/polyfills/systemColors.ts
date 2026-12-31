@@ -1,3 +1,4 @@
+import { isIdentChar } from '../../../utils/charCodes';
 import { getReactNativePlatformOS } from '../dev';
 
 type PlatformColorFn = (...names: string[]) => unknown;
@@ -194,10 +195,6 @@ export function isCssSystemColorKeyword(ident: string): boolean {
 
 function isAsciiLetter(c: number): boolean {
   return (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a);
-}
-
-function isIdentChar(c: number): boolean {
-  return isAsciiLetter(c) || (c >= 0x30 && c <= 0x39) || c === 0x2d || c === 0x5f;
 }
 
 /**

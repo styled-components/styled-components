@@ -581,6 +581,9 @@ function walkForHas(
     return false;
   }
   if (!React.isValidElement(children)) return false;
+  if (children.type === React.Fragment) {
+    return walkForHas((children.props as { children?: React.ReactNode }).children, inner);
+  }
   if (matchesHasInner(children, inner)) return true;
   const grand = (children.props as { children?: React.ReactNode }).children;
   return grand !== undefined && grand !== null && walkForHas(grand, inner);

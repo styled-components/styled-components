@@ -31,7 +31,7 @@ import { hasRelativeFromPrefix } from './polyfills/relativeColorPrefix';
 import { getSystemColorPlatformColor } from './polyfills/systemColors';
 import { getShorthand } from './shorthands';
 import { tokenize } from './tokenize';
-import { Token, TokenKind } from './tokens';
+import { hasUpperInPrefix, Token, TokenKind } from './tokens';
 import { warnIfConicGradientNative } from './handlers/background';
 import {
   warnIfUnsupportedTextDecorationColor,
@@ -327,15 +327,6 @@ function hasUnbuildableMathText(out: Dict<unknown>): boolean {
     ) {
       return true;
     }
-  }
-  return false;
-}
-
-function hasUpperInPrefix(v: string, endExclusive: number): boolean {
-  const limit = v.length < endExclusive ? v.length : endExclusive;
-  for (let i = 0; i < limit; i++) {
-    const c = v.charCodeAt(i);
-    if (c >= 0x41 && c <= 0x5a) return true;
   }
   return false;
 }

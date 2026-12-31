@@ -59,12 +59,6 @@ function isIdentPart(c: number): boolean {
   return isIdentStart(c) || isDigit(c);
 }
 
-function isHexDigit(c: number): boolean {
-  return (
-    isDigit(c) || (c >= $.LOWER_A && c <= $.LOWER_A + 5) || (c >= $.UPPER_A && c <= $.UPPER_A + 5)
-  );
-}
-
 /**
  * Whitespace check resistant to paste artifacts. Recognises CSS-spec
  * whitespace ($.TAB/$.LF/FF/$.CR/$.SPACE) plus a pragmatic set of Unicode
@@ -174,7 +168,7 @@ export function tokenize(value: string): Token[] {
     // Hex color: #RGB / #RGBA / #RRGGBB / #RRGGBBAA
     if (c === $.HASH) {
       let j = i + 1;
-      while (j < len && isHexDigit(value.charCodeAt(j))) j++;
+      while (j < len && $.isHexDigit(value.charCodeAt(j))) j++;
       const hexLen = j - i - 1;
       if (hexLen === 3 || hexLen === 4 || hexLen === 6 || hexLen === 8) {
         tokens.push(hashToken(value.substring(i, j), value.substring(i + 1, j)));
@@ -195,7 +189,15 @@ export function tokenize(value: string): Token[] {
         i = end + 1;
         continue;
       }
-      // Unterminated string; consume the rest as a single raw token
+      // CSS Syntax 3 §4.3.4: an unescaped newline terminates a string as a
+      // bad-string token before the newline rather than spanning across lines.
+      const nl = findUnescapedNewline(value, i + 1);
+      if (nl !== -1) {
+        tokens.push(opToken(value.substring(i, nl)));
+        i = nl;
+        continue;
+      }
+      // Unterminated string at EOF; consume the rest as a single raw token.
       tokens.push(stringToken(value.substring(i), decodeEscapes(value.substring(i + 1), ''), c));
       i = len;
       continue;
@@ -303,11 +305,30 @@ function consumeEscapes(value: string, escapeAt: number): number {
   return end;
 }
 
+function findUnescapedNewline(value: string, start: number): number {
+  let i = start;
+  while (i < value.length) {
+    const c = value.charCodeAt(i);
+    if (c === $.BACKSLASH) {
+      i = $.skipCssEscape(value, i, value.length);
+      continue;
+    }
+    if (c === $.LF || c === $.CR || c === FF) return i;
+    i++;
+  }
+  return -1;
+}
+
 function findStringEnd(value: string, start: number, quote: number): number {
   let i = start + 1;
   while (i < value.length) {
     const c = value.charCodeAt(i);
-    if (c === quote && !$.isEscaped(value, i)) return i;
+    if (c === $.BACKSLASH) {
+      i = $.skipCssEscape(value, i, value.length);
+      continue;
+    }
+    if (c === $.LF || c === $.CR || c === FF) return -1;
+    if (c === quote) return i;
     i++;
   }
   return -1;
@@ -435,7 +456,7 @@ function consumeNumber(value: string, start: number): NumberResult | null {
       i++;
       return { token: percentToken(value.substring(start, i), numeric), end: i };
     }
-    if (isIdentStart(c)) {
+    if (isIdentStart(c) && (c !== $.HYPHEN || hyphenStartsName(value, i))) {
       const unitStart = i;
       while (i < len && isIdentPart(value.charCodeAt(i))) i++;
       const unit = toLowerIfMixed(value.substring(unitStart, i));

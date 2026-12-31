@@ -340,6 +340,16 @@ export const COMMA_TOKEN: CommaToken = {
   fallback: undefined,
 };
 
+/** True if any ASCII uppercase letter appears before `endExclusive` in `v`. */
+export function hasUpperInPrefix(v: string, endExclusive: number): boolean {
+  const limit = v.length < endExclusive ? v.length : endExclusive;
+  for (let i = 0; i < limit; i++) {
+    const c = v.charCodeAt(i);
+    if (c >= 0x41 && c <= 0x5a) return true;
+  }
+  return false;
+}
+
 export const SLASH_TOKEN: SlashToken = {
   kind: TokenKind.Slash,
   raw: '/',
