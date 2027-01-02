@@ -765,9 +765,8 @@ const webVisitor: BlockVisitor = {
 
       if (head) {
         const joined = joinParts(parts, slotCount);
-        // a glued value that ends a statement cannot take the loose text before it
         if (
-          (!/^\0\d+\0[\w-]/.test(rawSelector) || isSafeField(joined)) &&
+          (rawSelector[0] !== '\0' || staysOneField(normalize(joined))) &&
           !atRuleEnds(head, joined)
         ) {
           flushPending(depth + 1, headStart);
@@ -792,15 +791,22 @@ const webVisitor: BlockVisitor = {
       }
       const bare = isSafeField(spliced, STOP_COMMA) ? trimRange(spliced) : null;
       if (bare === null || bare[0] === '@') {
-        SLOT_RE.lastIndex = 0;
-        const m = SLOT_RE.exec(parts[0]);
-        const openIdx = m ? +m[1] : -1;
-        const opening = openIdx >= 0 && openIdx < slotCount ? slotText(openIdx) : '';
         const headText = joinParts(parts, slotCount);
-        const lead =
-          /[;}]\s*$/.test(normalize(opening)) || atRuleEnds(opening, headText.slice(opening.length))
-            ? opening
-            : '';
+        let lead = '';
+        for (let pos = 0; ; pos = SLOT_RE.lastIndex) {
+          SLOT_RE.lastIndex = pos;
+          const m = SLOT_RE.exec(parts[0]);
+          if (!m || +m[1] >= slotCount) break;
+          const text = slotText(+m[1]);
+          if (
+            text &&
+            !holdsNothing(trimRange(text)) &&
+            !/[;}]\s*$/.test(normalize(text)) &&
+            !atRuleEnds(text, headText.slice(lead.length + text.length))
+          )
+            break;
+          lead += text;
+        }
         if (lead) scanValue(lead, depth + 1);
         emitHead(headText.slice(lead.length), c);
         return;

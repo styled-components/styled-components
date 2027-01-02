@@ -300,7 +300,12 @@ export function fillAst(
     const node = nodes[i];
     if (out && head && node.kind === NodeKind.Rule) {
       const selectors = joinSelectors(node.selectors, filled);
-      if (!atRuleEnds(head, selectors)) {
+      const first = node.selectors[0];
+      const startsWithSlot = typeof first !== 'string' && !first.chunks[0];
+      if (
+        (!startsWithSlot || staysOneField(normalize(selectors))) &&
+        !atRuleEnds(head, selectors)
+      ) {
         out.length = headStart;
         const rule = fillHead(head + selectors, fillAst(node.children, filled, fragments));
         for (let j = 0; j < rule.length; j++) out.push(rule[j]);
@@ -389,14 +394,26 @@ function fillNode(
         const bare = sel === null || typeof field === 'string' ? null : trimRange(sel);
         if (sel === null || bare?.charCodeAt(0) === AT) {
           const first = node.selectors[0];
-          const opening =
-            typeof first !== 'string' && !first.chunks[0] ? filled[first.slots[0]] : '';
           const headText = joinSelectors(node.selectors, filled);
-          const lead =
-            /[;}]\s*$/.test(normalize(opening)) ||
-            atRuleEnds(opening, headText.slice(opening.length))
-              ? opening
-              : '';
+          let lead = '';
+          if (typeof first !== 'string') {
+            for (let k = 0; k < first.slots.length && !first.chunks[k]; k++) {
+              const text = filled[first.slots[k]];
+              if (!text || holdsNothing(trimRange(text))) {
+                lead += text;
+                continue;
+              }
+              const nextLead = lead + text;
+              if (
+                /[;}]\s*$/.test(normalize(text)) ||
+                atRuleEnds(text, headText.slice(nextLead.length))
+              ) {
+                lead = nextLead;
+                continue;
+              }
+              break;
+            }
+          }
           return parseValue(lead).concat(fillHead(headText.slice(lead.length), children));
         }
         if (bare === null || node.selectors.length === 1 || !holdsNothing(bare)) {

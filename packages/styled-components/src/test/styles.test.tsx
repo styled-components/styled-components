@@ -54,6 +54,15 @@ describe('with styles', () => {
       ${p => p.$block}__title {
         color: red;
       }
+      ${p => p.$block}__über {
+        color: blue;
+      }
+      ${p => p.$block}\\31 a {
+        color: green;
+      }
+      ${'my-'}el[data-x='a;b'] {
+        color: purple;
+      }
     `;
     render(<Comp $side="margin" $prefix="-webkit-" $block=".card" />);
     expect(getRenderedCSS()).toMatchInlineSnapshot(`
@@ -64,6 +73,31 @@ describe('with styles', () => {
       }
       .a .card__title {
         color: red;
+      }
+      .a .card__über {
+        color: blue;
+      }
+      .a .card\\31 a {
+        color: green;
+      }
+      .a my-el[data-x='a;b'] {
+        color: purple;
+      }"
+    `);
+  });
+
+  it('keeps a semicolon-free mixin separate from a vendor or custom property after it', () => {
+    const Comp = styled.div`
+      ${'color: red'}-webkit-transform: none;
+      ${'opacity: 1'}--token: 2px;
+    `;
+    render(<Comp />);
+    expect(getRenderedCSS()).toMatchInlineSnapshot(`
+      ".a {
+        color: red;
+        -webkit-transform: none;
+        opacity: 1;
+        --token: 2px;
       }"
     `);
   });
@@ -106,15 +140,155 @@ describe('with styles', () => {
 
   it('keeps the rule when a value ending in `;` runs into its selector', () => {
     const mixin = 'color: red;';
+    const bold = css`
+      font-weight: bold;`;
     const Comp = styled.div`
       ${false}${mixin}Title { color: blue; }
       ${'.x'} ${mixin}Icon { color: green; }
+      ${'.x'} ${mixin}über { color: purple; }
+      ${'.x'} ${mixin}.item { color: orange; }
+      ${bold}${mixin}Badge { color: teal; }
+      ${mixin}${'.card'}__label { color: navy; }
     `;
     render(<Comp />);
-    const out = getRenderedCSS();
-    expect(out).toMatch(/color: red;/);
-    expect(out).toMatch(/\.a Title \{\s*color: blue;/);
-    expect(out).toMatch(/\.a Icon \{\s*color: green;/);
+    expect(getRenderedCSS()).toMatchInlineSnapshot(`
+      ".a {
+        color: red;
+        font-weight: bold;
+      }
+      .a Title {
+        color: blue;
+      }
+      .a Icon {
+        color: green;
+      }
+      .a über {
+        color: purple;
+      }
+      .a .item {
+        color: orange;
+      }
+      .a Badge {
+        color: teal;
+      }
+      .a .card__label {
+        color: navy;
+      }"
+    `);
+  });
+
+  it('composes css and value partials anywhere in a template', () => {
+    const propPrefix = css`margin-`;
+    const propSuffix = css`top`;
+    const composedProp = css`${propPrefix}${propSuffix}`;
+    const dynamicSide = css<{ $side: string }>`${p => p.$side}`;
+    const colorVal = css<{ $c: string }>`${p => p.$c}`;
+    const borderVal = css<{ $c: string }>`1px solid ${colorVal}`;
+    const blockSel = css`.card`;
+    const elemSel = css`__title`;
+    const mediaHead = css<{ $bp: number }>`@media (min-width: ${p => p.$bp}px)`;
+    const declPartial = css`opacity: 0.9;`;
+
+    const Comp = styled.div<{ $side: string; $c: string; $bp: number }>`
+      ${'margin-'}${'bottom'}: 4px;
+      ${propPrefix}${propSuffix}: 1px;
+      ${composedProp}: 2px;
+      ${dynamicSide}-left: 3px;
+      border-${dynamicSide}-width: 5px;
+      ${p => css`${p.$side}-right`}: 7px;
+      ${['letter', '-spacing']}: 1px;
+      ${'border'}${'-'}${'top'}${'-style'}: solid;
+      --${'accent'}-${'bg'}: ${colorVal};
+      border: ${borderVal};
+      ${declPartial}${propPrefix}right: 6px;
+      ${'.card'}${'__icon'} {
+        color: ${colorVal};
+      }
+      ${blockSel}${elemSel} {
+        color: red;
+      }
+      ${blockSel} > ${'span'} {
+        color: blue;
+      }
+      ${mediaHead} {
+        ${'padding-'}${'left'}: 8px;
+      }
+      @${'media'} (${'min'}-width: ${p => p.$bp}px) {
+        ${blockSel}__footer {
+          color: green;
+        }
+      }
+      ${css`@media`} (max-width: ${p => p.$bp}px) {
+        ${blockSel}__header {
+          color: gold;
+        }
+      }
+    `;
+
+    render(<Comp $side="padding" $c="rebeccapurple" $bp={600} />);
+    expect(getRenderedCSS()).toMatchInlineSnapshot(`
+      ".a {
+        margin-bottom: 4px;
+        margin-top: 2px;
+        padding-left: 3px;
+        border-padding-width: 5px;
+        padding-right: 7px;
+        letter-spacing: 1px;
+        border-top-style: solid;
+        --accent-bg: rebeccapurple;
+        border: 1px solid rebeccapurple;
+        opacity: 0.9;
+        margin-right: 6px;
+      }
+      .a .card__icon {
+        color: rebeccapurple;
+      }
+      .a .card__title {
+        color: red;
+      }
+      .a .card > span {
+        color: blue;
+      }
+      @media (min-width:600px) {
+        .a {
+          padding-left: 8px;
+        }
+      }
+      @media (min-width:600px) {
+        .a .card__footer {
+          color: green;
+        }
+      }
+      @media (max-width:600px) {
+        .a .card__header {
+          color: gold;
+        }
+      }"
+    `);
+  });
+
+  it('contains untrusted back-to-back glued partials that try to escape their block', () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const Comp = styled.div<{ $a: string; $b: string }>`
+      color: blue;
+      ${p => p.$a}${p => p.$b}-top: 1px;
+      ${p => p.$a}${p => p.$b}__title {
+        color: red;
+      }
+      &:hover {
+        color: green;
+      }
+    `;
+    render(<Comp $a="a: 1; } body { background: red; } .x {" $b="b" />);
+    expect(getRenderedCSS()).toMatchInlineSnapshot(`
+      ".a {
+        color: blue;
+        a: 1;
+      }
+      .a:hover {
+        color: green;
+      }"
+    `);
   });
 
   it('keeps rendering when a runtime value nests rules past the parser depth cap', () => {

@@ -2,4 +2,4 @@
 'styled-components': patch
 ---
 
-An interpolation written against the rest of a property name or selector, as in `${side}-top: 1px`, `${prefix}box-shadow: none` or `${block}__title`, is part of that name again instead of being split from it.
+Interpolations and composed `css` partials written against each other or against the rest of a property name or selector (such as `${side}-top: 1px`, `${'margin-'}${'top'}: 1px`, `${prefix}box-shadow: none`, or `${block}__title`) stay joined as part of that name instead of being split from it.

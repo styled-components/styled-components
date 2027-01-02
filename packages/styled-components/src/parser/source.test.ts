@@ -32,6 +32,8 @@ describe('parseSource', () => {
       ['declarations', ';\n  top: 0;\n'],
       ['commented declarations', ';\n  top: 0; /* note */\n'],
       ['a value slot in each statement', ';\n  top: 0px '],
+      ['glued property names', '-top: 0;\n'],
+      ['glued tokens without colons', 'x;\n'],
     ])('reads a template of many slots between %s in linear time', (_title, gap) => {
       const template = (slots: number) => ({
         interpolations: Array.from({ length: slots }, () => () => ''),
