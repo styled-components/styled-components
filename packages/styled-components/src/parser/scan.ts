@@ -231,6 +231,13 @@ export const SLOT_RE = /\0(\d+)\0/y;
 const JOINS = '{&:>+~,*.#[';
 const SPACED_JOIN_COUNT = 7;
 
+/**
+ * Start of a declaration or selector name written against a slot, as in
+ * `${side}-width`, `${prefix}box-shadow`, or `${block}__über`. `-webkit-`
+ * (and other vendor prefixes) and `--x` open names of their own.
+ */
+const GLUED_NAME_START = /(?!-(?:-|webkit-|moz-|ms-|o-))[\w\x80-\uffff\\-]/iy;
+
 const DASHED_IDENT =
   /^--[\w\x80-\uffff-]*(?:\\(?:[\da-f]{1,6}(?:\r\n|[ \t\n\r\f])|[^\r\n\f])[\w\x80-\uffff-]*)*$/i;
 
@@ -472,28 +479,42 @@ export function enterBlock(ctx: ScanContext, visitor: BlockVisitor): void {
 function takeSlots(ctx: ScanContext, visitor: BlockVisitor, from: number): number {
   const { _css: css, len, slotCount } = ctx;
   let at = from;
-  let last = -1;
-  let lastIndex = 0;
+  let gluedStart = -1;
   let end = from;
   let next = from;
+  const emitRun = (ended: boolean) => {
+    for (let pos = gluedStart; pos < end; pos = SLOT_RE.lastIndex) {
+      SLOT_RE.lastIndex = pos;
+      const m = SLOT_RE.exec(css);
+      if (!m) break;
+      visitor.onSlot?.(+m[1], ended && SLOT_RE.lastIndex === end, ctx);
+    }
+  };
   for (;;) {
     SLOT_RE.lastIndex = at;
     const match = SLOT_RE.exec(css);
     if (!match || +match[1] >= slotCount) break;
 
-    if (last !== -1) visitor.onSlot?.(lastIndex, false, ctx);
-    last = at;
-    lastIndex = +match[1];
+    if (gluedStart === -1) gluedStart = at;
+    else if (at > end) {
+      emitRun(false);
+      gluedStart = at;
+    }
     next = end = SLOT_RE.lastIndex;
     while ($.isSpace(css.charCodeAt(next))) next++;
     if (css.charCodeAt(next) !== $.NUL) break;
     at = next;
   }
-  if (last === -1) return from;
+  if (gluedStart === -1) return from;
 
   const join = next < len ? JOINS.indexOf(css[next]) : -1;
-  if (join !== -1 && (next === end || join < SPACED_JOIN_COUNT)) return last;
-  visitor.onSlot?.(lastIndex, css.charCodeAt(next) === $.SEMICOLON, ctx);
+  if (join !== -1 && (next === end || join < SPACED_JOIN_COUNT)) return gluedStart;
+  if (next === end && ((GLUED_NAME_START.lastIndex = next), GLUED_NAME_START.test(css))) {
+    const stop = scanQPB(css, next, len, STOP_STATEMENT);
+    if (stop < len && (css.charCodeAt(stop) === $.COLON || css.charCodeAt(stop) === $.OPEN_BRACE))
+      return gluedStart;
+  }
+  emitRun(css.charCodeAt(next) === $.SEMICOLON);
   ctx.i = end;
   return -1;
 }

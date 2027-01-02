@@ -156,6 +156,33 @@ describe('native', () => {
     expect(interpolated.props.style).toEqual({ fontFamily: 'Foo Bar' });
   });
 
+  it('joins a value glued to the rest of a property name', () => {
+    const prefix = css`margin-`;
+    const suffix = css`bottom`;
+    const composed = css`${prefix}${suffix}`;
+    const mixin = css`opacity: 0.5;`;
+    const Comp = styled.Text`
+      ${'margin'}-top: 1px;
+      ${'border'}-${'left'}-width: 2px;
+      ${'padding-'}left: 3px;
+      ${'padding-'}${'right'}: 4px;
+      ${composed}: 5px;
+      ${mixin}${'margin'}-left: 6px;
+    `;
+
+    const view = TestRenderer.create(<Comp />).root.findByType(Text);
+
+    expect(view.props.style).toEqual({
+      marginTop: 1,
+      borderLeftWidth: 2,
+      paddingLeft: 3,
+      paddingRight: 4,
+      marginBottom: 5,
+      opacity: 0.5,
+      marginLeft: 6,
+    });
+  });
+
   it('propagates attrs across an extended chain', () => {
     const Inner = styled.View.attrs<ViewProps & { testID?: string }>({
       testID: 'inner-default',
