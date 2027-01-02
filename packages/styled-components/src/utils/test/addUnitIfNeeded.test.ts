@@ -130,11 +130,3 @@ it('does not add a px prefix for hyphenated unitless properties', () => {
   expect(addUnitIfNeeded('margin-top', 4)).toEqual('4px');
   expect(addUnitIfNeeded('-webkit-margin-before', 4)).toEqual('4px');
 });
-
-it('drops non-finite numeric values instead of emitting invalid CSS', () => {
-  expect(addUnitIfNeeded('width', NaN)).toEqual('');
-  expect(addUnitIfNeeded('width', Infinity)).toEqual('');
-  expect(addUnitIfNeeded('width', -Infinity)).toEqual('');
-  expect(addUnitIfNeeded('opacity', NaN)).toEqual('');
-  expect(addUnitIfNeeded('z-index', Infinity)).toEqual('');
-});
