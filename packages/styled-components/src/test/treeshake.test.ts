@@ -1270,4 +1270,52 @@ describe('published package contents', () => {
       ])
     );
   });
+
+  it('declares optional @types peers for every untyped external package imported by published .d.ts files', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
+    const dtsFiles = packed.filter(file => file.startsWith('dist/') && file.endsWith('.d.ts'));
+    expect(dtsFiles.length).toBeGreaterThan(0);
+
+    const externalPackages = new Set<string>();
+    const expectedTypesPeers = new Set<string>();
+
+    for (const rel of dtsFiles) {
+      const content = fs.readFileSync(path.join(packageDir, rel), 'utf8');
+      for (const match of content.matchAll(/(?:from\s+|import\s*\(\s*)['"]([^'"]+)['"]/g)) {
+        const spec = match[1];
+        if (spec.startsWith('.') || spec === pkg.name || spec.startsWith(`${pkg.name}/`)) continue;
+        const name = spec.startsWith('@') ? spec.split('/', 2).join('/') : spec.split('/', 1)[0];
+        externalPackages.add(name);
+      }
+      for (const match of content.matchAll(/\/\/\/\s*<reference\s+types=['"]([^'"]+)['"]/g)) {
+        expectedTypesPeers.add(`@types/${match[1]}`);
+      }
+    }
+
+    for (const name of externalPackages) {
+      const depPkgPath = require.resolve(`${name}/package.json`, { paths: [packageDir] });
+      const depPkg = JSON.parse(fs.readFileSync(depPkgPath, 'utf8'));
+      const hasBundledTypes = Boolean(
+        depPkg.types ||
+          depPkg.typings ||
+          depPkg.exports?.['.']?.types ||
+          fs.existsSync(path.join(path.dirname(depPkgPath), 'index.d.ts'))
+      );
+      if (!hasBundledTypes) {
+        expectedTypesPeers.add(
+          name.startsWith('@') ? `@types/${name.slice(1).replace('/', '__')}` : `@types/${name}`
+        );
+      }
+    }
+
+    const expected = [...expectedTypesPeers].sort();
+    const declaredTypesPeers = Object.keys(pkg.peerDependencies ?? {})
+      .filter(name => name.startsWith('@types/'))
+      .sort();
+
+    expect(declaredTypesPeers).toEqual(expected);
+    for (const typesName of expected) {
+      expect(pkg.peerDependenciesMeta?.[typesName]).toEqual({ optional: true });
+    }
+  });
 });

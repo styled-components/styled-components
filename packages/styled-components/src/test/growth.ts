@@ -5,6 +5,8 @@ const MIN_COST_US = 100;
 
 /** The first runs are slower than the rest until the engine has optimized the code, so none of them decides. */
 const MIN_ATTEMPTS = 5;
+const HOPELESS_MIN_ATTEMPTS = 8;
+const HOPELESS_STALE_RUNS = 3;
 const MAX_ATTEMPTS = 20;
 
 const ORDERS = {
@@ -34,15 +36,28 @@ function expectGrowth<T>(
   const smallSize = Math.ceil(size / GROWTH);
   let small = Infinity;
   let large = Infinity;
+  let staleLarge = 0;
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     small = Math.min(small, costOf(smallSize));
-    large = Math.min(large, costOf(size));
+    const largeCost = costOf(size);
+    if (largeCost < large) {
+      large = largeCost;
+      staleLarge = 0;
+    } else {
+      staleLarge++;
+    }
     if (attempt < MIN_ATTEMPTS) continue;
 
     const ratio = large / small;
     if (ratio <= maxRatio) return;
-    if (ratio > hopelessRatio) break;
+    if (
+      ratio > hopelessRatio &&
+      attempt >= HOPELESS_MIN_ATTEMPTS &&
+      staleLarge >= HOPELESS_STALE_RUNS
+    ) {
+      break;
+    }
   }
 
   throw new Error(
