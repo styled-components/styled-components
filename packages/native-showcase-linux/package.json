@@ -1,0 +1,30 @@
+{
+  "name": "native-showcase-linux",
+  "private": true,
+  "main": "index.js",
+  "scripts": {
+    "gtk": "react-native run-gtk",
+    "drive": "react-native drive-gtk",
+    "container:build": "bash scripts/container.sh build",
+    "container:shell": "bash scripts/container.sh shell",
+    "container:drive": "bash scripts/container.sh drive"
+  },
+  "dependencies": {
+    "@react-native-gtk/gtk": "0.89.0-alpha.3",
+    "markdown-to-jsx": "9.7.16",
+    "react": "19.3.1",
+    "react-native": "0.89.1"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.25.2",
+    "@react-native-community/cli": "^20.0.0",
+    "@react-native-gtk/automation": "0.89.0-alpha.3",
+    "@react-native/babel-preset": "0.89.1",
+    "@react-native/community-cli-plugin": "0.89.1",
+    "@react-native/metro-config": "0.89.1",
+    "babel-plugin-styled-components": "2.1.4"
+  },
+  "engines": {
+    "node": ">= 22.11.0"
+  }
+}

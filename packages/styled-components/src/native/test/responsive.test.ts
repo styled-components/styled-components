@@ -1,4 +1,14 @@
-import { matchMedia, MediaQueryEnv, parseMediaQuery, resetResponsiveCache } from '../responsive';
+import React from 'react';
+import { Appearance } from 'react-native';
+import TestRenderer from 'react-test-renderer';
+import { splitTopLevelKeyword } from '../boolCondition';
+import {
+  matchMedia,
+  MediaQueryEnv,
+  parseMediaQuery,
+  resetResponsiveCache,
+  useMediaEnv,
+} from '../responsive';
 
 const env = (overrides: Partial<MediaQueryEnv> = {}): MediaQueryEnv => ({
   width: 375,
@@ -301,57 +311,155 @@ describe('matchMedia', () => {
       expect(matchMedia('(unsupported-feature: foo)', env())).toBe(false);
     });
 
-    it('treats bare features with no colon as always-true (css-like `all`)', () => {
-      expect(matchMedia('(all)', env())).toBe(true);
-    });
-  });
-
-  describe('createTheme sentinel arms in feature values', () => {
-    beforeEach(() => resetResponsiveCache());
-
-    it('min-width with sentinel value uses fallback', () => {
-      // `@media (min-width: ${t.bp.md}px)` → after fill the parser sees
-      // `(min-width: \0sc:bp.md:768px)`. We resolve to the createTheme
-      // fallback because the live theme isn't reachable from the parsed
-      // Query AST; breakpoints are theme-stable so this is correct.
-      const sentinel = '\0sc:bp.md:768px';
-      expect(matchMedia(`(min-width: ${sentinel})`, env({ width: 800 }))).toBe(true);
-      expect(matchMedia(`(min-width: ${sentinel})`, env({ width: 400 }))).toBe(false);
+    it('rejects parenthesized media types like (all) as invalid features', () => {
+      expect(matchMedia('(all)', env())).toBe(false);
     });
 
-    it('max-width with sentinel value uses fallback', () => {
-      const sentinel = '\0sc:bp.lg:1024px';
-      expect(matchMedia(`(max-width: ${sentinel})`, env({ width: 1000 }))).toBe(true);
-      expect(matchMedia(`(max-width: ${sentinel})`, env({ width: 1200 }))).toBe(false);
+    it('keeps commas and parens inside quoted style() values intact', () => {
+      const styleEnv = {
+        ...env(),
+        customProperties: new Map([['--label', '"a), b"']]),
+      };
+      expect(matchMedia('style(--label: "a), b")', styleEnv)).toBe(true);
     });
 
-    it('orientation with sentinel ident value uses fallback', () => {
-      const sentinel = '\0sc:layout.preferred:portrait';
-      expect(matchMedia(`(orientation: ${sentinel})`, env({ width: 300, height: 600 }))).toBe(true);
+    it('requires whitespace after boolean keywords', () => {
+      expect(splitTopLevelKeyword('(a)and(b)')).toEqual({
+        op: null,
+        terms: ['(a)and(b)'],
+      });
+      expect(splitTopLevelKeyword('(a)or(b)')).toEqual({
+        op: null,
+        terms: ['(a)or(b)'],
+      });
     });
 
-    it('prefers-color-scheme with sentinel ident value uses fallback', () => {
-      const sentinel = '\0sc:scheme:dark';
-      expect(matchMedia(`(prefers-color-scheme: ${sentinel})`, env({ colorScheme: 'dark' }))).toBe(
-        true
-      );
-      expect(matchMedia(`(prefers-color-scheme: ${sentinel})`, env({ colorScheme: 'light' }))).toBe(
+    it('rejects unparenthesized not (<feature>) and (<feature>)', () => {
+      expect(matchMedia('not (min-width: 800px) and (max-width: 900px)', env({ width: 500 }))).toBe(
         false
       );
     });
 
-    it('aspect-ratio with sentinel value uses fallback', () => {
-      const sentinel = '\0sc:ratios.wide:16/9';
-      // env aspect-ratio = 1600/900 ≈ 1.778, target ≈ 1.778
-      expect(matchMedia(`(aspect-ratio: ${sentinel})`, env({ width: 1600, height: 900 }))).toBe(
-        true
+    it('rejects unparenthesized not (<feature>) or (<feature>)', () => {
+      expect(matchMedia('not (min-width: 800px) or (max-width: 900px)', env({ width: 500 }))).toBe(
+        false
       );
     });
 
-    it('range-syntax with sentinel value uses fallback', () => {
-      const sentinel = '\0sc:bp.md:768px';
-      expect(matchMedia(`(width >= ${sentinel})`, env({ width: 800 }))).toBe(true);
-      expect(matchMedia(`(width >= ${sentinel})`, env({ width: 600 }))).toBe(false);
+    it('rejects invalid Media Queries 4 boolean, only, and media-type combinations', () => {
+      const e = env({ width: 500 });
+      const styleEnv: MediaQueryEnv = {
+        ...e,
+        customProperties: new Map([['--a', '1']]),
+      };
+
+      expect(matchMedia('(min-width: 100px) and not (min-width: 800px)', e)).toBe(false);
+      expect(matchMedia('(min-width: 800px) or not (min-width: 800px)', e)).toBe(false);
+      expect(matchMedia('not style(--a: 2) and (min-width: 100px)', styleEnv)).toBe(false);
+      expect(matchMedia('(min-width: 100px) or not style(--a: 2)', styleEnv)).toBe(false);
+      expect(matchMedia('((min-width: 100px) and not (min-width: 800px))', e)).toBe(false);
+      expect(matchMedia('(not (min-width: 800px) or (min-width: 800px))', e)).toBe(false);
+      expect(matchMedia('not not (min-width: 100px)', e)).toBe(false);
+      expect(matchMedia('only (min-width: 100px)', e)).toBe(false);
+      expect(matchMedia('only style(--a: 1)', styleEnv)).toBe(false);
+      expect(matchMedia('(min-width: 100px) and screen', e)).toBe(false);
+      expect(matchMedia('screen or (min-width: 100px)', e)).toBe(false);
+      expect(matchMedia('(min-width: 100px) or all', e)).toBe(false);
+      expect(matchMedia('(screen)', e)).toBe(false);
+
+      expect(matchMedia('not screen and (min-width: 800px)', e)).toBe(true);
+      expect(matchMedia('only screen and (min-width: 100px)', e)).toBe(true);
+      expect(matchMedia('(min-width: 100px) and (not (min-width: 800px))', e)).toBe(true);
+      expect(matchMedia('not (min-width: 800px)', e)).toBe(true);
+      expect(matchMedia('not style(--a: 2)', styleEnv)).toBe(true);
     });
+  });
+});
+
+describe('useMediaEnv colorScheme', () => {
+  beforeEach(() => resetResponsiveCache());
+  afterEach(() => resetResponsiveCache());
+
+  function readColorScheme(): MediaQueryEnv['colorScheme'] {
+    let seen: MediaQueryEnv['colorScheme'] = 'light';
+    function Probe() {
+      seen = useMediaEnv().colorScheme;
+      return null;
+    }
+    TestRenderer.act(() => {
+      TestRenderer.create(React.createElement(Probe));
+    });
+    return seen;
+  }
+
+  // MediaQueryEnv declares `'light' | 'dark' | null | undefined`. React Native
+  // also reports `'unspecified'` when the platform has no preference; that is
+  // "no scheme", which the env models as null.
+  it("reports null when the platform scheme is 'unspecified'", () => {
+    const spy = jest.spyOn(Appearance, 'getColorScheme').mockReturnValue('unspecified');
+    try {
+      expect(readColorScheme()).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("reports null when an appearance change delivers 'unspecified'", () => {
+    const getSpy = jest.spyOn(Appearance, 'getColorScheme').mockReturnValue('light');
+    const addSpy = jest.spyOn(Appearance, 'addChangeListener');
+    try {
+      let seen: MediaQueryEnv['colorScheme'];
+      function Probe() {
+        seen = useMediaEnv().colorScheme;
+        return null;
+      }
+      TestRenderer.act(() => {
+        TestRenderer.create(React.createElement(Probe));
+      });
+      expect(seen).toBe('light');
+      const listener = addSpy.mock.calls[addSpy.mock.calls.length - 1][0];
+      TestRenderer.act(() => {
+        listener({ colorScheme: 'unspecified' });
+      });
+      expect(seen).toBeNull();
+    } finally {
+      getSpy.mockRestore();
+      addSpy.mockRestore();
+    }
+  });
+
+  it('passes light and dark through unchanged', () => {
+    const spy = jest.spyOn(Appearance, 'getColorScheme').mockReturnValue('dark');
+    try {
+      expect(readColorScheme()).toBe('dark');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('defaults to fine pointer and hover capabilities on gtk and linux', () => {
+    const { Platform } = require('react-native') as { Platform: { OS: string } };
+    const realOS = Platform.OS;
+    try {
+      for (const os of ['gtk', 'linux']) {
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: os });
+        resetResponsiveCache();
+        let seen: MediaQueryEnv | undefined;
+        function Probe() {
+          seen = useMediaEnv();
+          return null;
+        }
+        TestRenderer.act(() => {
+          TestRenderer.create(React.createElement(Probe));
+        });
+        expect(seen?.hover).toBe('hover');
+        expect(seen?.anyHover).toBe('hover');
+        expect(seen?.pointer).toBe('fine');
+        expect(seen?.anyPointer).toBe('fine');
+      }
+    } finally {
+      Object.defineProperty(Platform, 'OS', { configurable: true, value: realOS });
+      resetResponsiveCache();
+    }
   });
 });

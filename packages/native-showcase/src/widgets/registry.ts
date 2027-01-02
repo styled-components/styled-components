@@ -9,6 +9,7 @@ import { BackgroundShorthandBoard } from './BackgroundShorthandBoard';
 import { BlendModeBoard } from './BlendModeBoard';
 import { BoxSizingHyphensBoard } from './BoxSizingHyphensBoard';
 import { CaretColorBoard } from './CaretColorBoard';
+import { CascadeInheritanceWidget } from './CascadeInheritanceWidget';
 import { ColorFunctionsLab } from './ColorFunctionsLab';
 import { CompositeRules } from './CompositeRules';
 import { CornerShapeBoard } from './CornerShapeBoard';
@@ -20,10 +21,10 @@ import { EmLhCascadeBoard } from './EmLhCascadeBoard';
 import { FieldSizingBoard } from './FieldSizingBoard';
 import { FilterStack } from './FilterStack';
 import { GradientPalette } from './GradientPalette';
-import { GridLayoutBoard } from './GridLayoutBoard';
 import { GridTiles } from './GridTiles';
 import { InteractivityBoard } from './InteractivityBoard';
 import { KeyframeOrchestra } from './KeyframeOrchestra';
+import { LayoutPaintScrollWidget } from './LayoutPaintScrollWidget';
 import { LightDarkSwatch } from './LightDarkSwatch';
 import { LogicalSpacingDial } from './LogicalSpacingDial';
 import { MathFunctionsLab } from './MathFunctionsLab';
@@ -32,10 +33,12 @@ import { ObjectFitBoard } from './ObjectFitBoard';
 import { PlaceShelf } from './PlaceShelf';
 import { PressInteractive } from './PressInteractive';
 import { PropertyRegistration } from './PropertyRegistration';
+import { QueriesExtendedWidget } from './QueriesExtendedWidget';
 import { RelativeUnitsScale } from './RelativeUnitsScale';
 import { ScrollStory } from './ScrollStory';
 import { ScrollSurfacesBoard } from './ScrollSurfacesBoard';
 import { SelectorComboBoard } from './SelectorComboBoard';
+import { SelectorsPseudoElementsWidget } from './SelectorsPseudoElementsWidget';
 import { SiblingNthBoard } from './SiblingNthBoard';
 import { SnapCarousel } from './SnapCarousel';
 import { HasSelectorBoard } from './HasSelectorBoard';
@@ -43,10 +46,12 @@ import { ImportantBoard } from './ImportantBoard';
 import { ReducedMotionBeacon } from './ReducedMotionBeacon';
 import { SafeAreaInsetsBadge } from './SafeAreaInsetsBadge';
 import { ShadowComposer } from './ShadowComposer';
+import { ShorthandsUnitsWidget } from './ShorthandsUnitsWidget';
 import { StandaloneTransforms } from './StandaloneTransforms';
 import { SystemColorsBoard } from './SystemColorsBoard';
 import { TextDecorationAlignment } from './TextDecorationAlignment';
 import { TextInputAlignment } from './TextInputAlignment';
+import { TextInputStates } from './TextInputStates';
 import { TextOverflowBoard } from './TextOverflowBoard';
 import { TextWrapShelf } from './TextWrapShelf';
 import { ThemeOverrides } from './ThemeOverrides';
@@ -54,6 +59,7 @@ import { TransformPlayground } from './TransformPlayground';
 import { TransitionGallery } from './TransitionGallery';
 import { TreeCountingStaircase } from './TreeCountingStaircase';
 import { TypeFeaturesShelf } from './TypeFeaturesShelf';
+import { Values5FunctionsWidget } from './Values5FunctionsWidget';
 import { ViewportUnitsRibbon } from './ViewportUnitsRibbon';
 
 export type FidgetCategory =
@@ -142,8 +148,8 @@ export const fidgets: ReadonlyArray<FidgetEntry> = [
     slug: 'shadow-composer',
     title: 'Box shadows',
     summary:
-      'Soft, layered, `inset`, spread, theme-colored. RN 0.84+ supports `inset` and `spread`.',
-    feature: 'box-shadow',
+      'Soft, layered, `inset`, spread, theme-colored `box-shadow` shorthand plus independent `box-shadow-offset`, `box-shadow-blur`, `box-shadow-spread`, and `box-shadow-color` longhands.',
+    feature: 'box-shadow / box-shadow-*',
     category: 'Visual effects',
     Widget: ShadowComposer,
   },
@@ -160,8 +166,8 @@ export const fidgets: ReadonlyArray<FidgetEntry> = [
     slug: 'standalone-transforms',
     title: 'Standalone transform properties',
     summary:
-      '`translate`, `rotate`, `scale` as independent properties (CSS Transforms L2). Each declaration cascades on its own - no `transform:` array required.',
-    feature: 'translate / rotate / scale',
+      '`translate`, `rotate`, and `scale` as independent properties, spec-order composition alongside `transform`, and 16-element `matrix3d()`.',
+    feature: 'translate / rotate / scale / matrix3d',
     category: 'Visual effects',
     Widget: StandaloneTransforms,
   },
@@ -205,8 +211,8 @@ export const fidgets: ReadonlyArray<FidgetEntry> = [
     slug: 'anchored-tooltip',
     title: 'Anchor positioning',
     summary:
-      'A tooltip with zero measurement code: the button declares `anchor-name: --save` and the tooltip binds its edges with `anchor(--save bottom)` / `anchor(--save left)` and matches widths with `anchor-size()`. Tap the button to move it; the tooltip tracks through CSS alone.',
-    feature: 'anchor() / anchor-name',
+      'Satellites with zero measurement JS: `--save` drives `anchor()` on `top`/`left` and `bottom`/`right`, `anchor-size()` width matching, and `position-anchor` + `position-area` placement. Tap to move the anchor and watch every satellite track through CSS.',
+    feature: 'anchor() / position-area',
     category: 'Layout',
     Widget: AnchoredTooltip,
   },
@@ -214,8 +220,8 @@ export const fidgets: ReadonlyArray<FidgetEntry> = [
     slug: 'snap-carousel',
     title: 'Scroll snap',
     summary:
-      '`scroll-snap-type: x mandatory` on a `styled.ScrollView` with `scroll-snap-align: start` on the cards, the same CSS the web needs. The scroller measures its aligned children and snaps to real card positions; the bottom carousel omits the declarations and drifts to rest anywhere. The browser handles it natively on web.',
-    feature: 'scroll-snap-type',
+      '`scroll-snap-type: x mandatory` with `scroll-snap-align: start` cards, contrasted against a free-drifting strip and a `scroll-padding` + `scroll-margin` peek strip that parks each snapped slide 28px inward.',
+    feature: 'scroll-snap / scroll-padding',
     category: 'Layout',
     Widget: SnapCarousel,
   },
@@ -223,8 +229,8 @@ export const fidgets: ReadonlyArray<FidgetEntry> = [
     slug: 'scroll-story',
     title: 'Scroll-driven animations',
     summary:
-      'Animations whose timeline is the scroll position: a progress bar, a hue sweep, a balloon inflating through the middle of the range, staged reveals bound to `animation-range` slices, and `view()` cards that slide in as they cross the scrollport. Release mid-scroll and the scene freezes with your finger.',
-    feature: 'animation-timeline: scroll() / view()',
+      'Animations driven by scroll offset: `scroll()` gauges, `animation-range` slices, anonymous `view()` entry cards, and a named `view-timeline` with `view-timeline-inset: 40px` driving a descendant progress bar. Release mid-scroll and the scene freezes.',
+    feature: 'scroll() / view() / view-timeline',
     category: 'Animation',
     Widget: ScrollStory,
   },
@@ -240,8 +246,8 @@ export const fidgets: ReadonlyArray<FidgetEntry> = [
     slug: 'background-shorthand',
     title: 'Background shorthand',
     summary:
-      'Single `background:` declaration expands to eight longhands per CSS Backgrounds 3 §2.10. Comma-layered, position/size split by slash, color on the final layer.',
-    feature: 'background shorthand',
+      'Single `background:` declarations expanding to eight longhands (comma-layered, position/size slash syntax, final-layer color) plus independent `background-position-x` and `background-position-y` longhands.',
+    feature: 'background / background-position-x·y',
     category: 'Visual effects',
     Widget: BackgroundShorthandBoard,
   },
@@ -255,20 +261,11 @@ export const fidgets: ReadonlyArray<FidgetEntry> = [
     Widget: BackgroundBlendStudio,
   },
   {
-    slug: 'grid-layout-board',
-    title: 'Flex columns',
-    summary:
-      '`flex-direction: row` + `flex-wrap` + per-cell `width` %. RN 0.85 has no `display: grid`; this is the closest reliable substitute.',
-    feature: 'flex-wrap + width %',
-    category: 'Layout',
-    Widget: GridLayoutBoard,
-  },
-  {
     slug: 'grid-tiles',
     title: 'Grid tiles',
     summary:
-      'Real `display: grid` + `grid-template-columns: repeat(3, 1fr)` + `gap`. One tile uses `grid-column: span 2` to span two columns.',
-    feature: 'display: grid',
+      'Real `display: grid` tracks: `repeat(3, 1fr)` with `grid-column: span 2`, responsive `repeat(auto-fill, minmax(100px, 1fr))`, and proportional `1fr 2fr` columns.',
+    feature: 'display: grid / auto-fill / fr',
     category: 'Layout',
     Widget: GridTiles,
   },
@@ -284,8 +281,8 @@ export const fidgets: ReadonlyArray<FidgetEntry> = [
     slug: 'direction-board',
     title: 'Direction',
     summary:
-      '`direction: ltr | rtl` drives logical inline edges. `display: contents` and `position: static` ride along as passthrough locks.',
-    feature: 'direction',
+      '`direction: ltr | rtl` drives logical inline edges, `text-align: start | end`, and `:dir(ltr)` / `:dir(rtl)` pseudo-classes. `display: contents` and `position: static` ride along as passthrough locks.',
+    feature: 'direction / :dir()',
     category: 'Layout',
     Widget: DirectionBoard,
   },
@@ -311,8 +308,8 @@ export const fidgets: ReadonlyArray<FidgetEntry> = [
     slug: 'scroll-surfaces-board',
     title: 'Scroll surfaces',
     summary:
-      '`overscroll-behavior: auto | contain | none` and `scrollbar-width: auto | none` on a `styled.ScrollView`. Drag past the top edge to feel the bounce / over-scroll glow change; toggle the indicator visibility live. `scrollbar-width: thin` is treated like `auto` on iOS and Android.',
-    feature: 'overscroll-behavior / scrollbar-width',
+      '`overscroll-behavior: auto | contain | none` and `scrollbar-width: auto | none` on `styled.ScrollView`, plus `overflow-x` / `overflow-y` axis clipping.',
+    feature: 'overscroll-behavior / scrollbar-width / overflow-x·y',
     category: 'Layout',
     Widget: ScrollSurfacesBoard,
   },
@@ -397,8 +394,9 @@ export const fidgets: ReadonlyArray<FidgetEntry> = [
   {
     slug: 'type-features-shelf',
     title: 'Typography features',
-    summary: 'Tabular nums, `line-clamp`, `letter-spacing`, themed `text-decoration`.',
-    feature: 'font-variant / line-clamp',
+    summary:
+      '`font-variant` and `font-variant-numeric: tabular-nums`, `line-clamp` and `-webkit-line-clamp` (static and `&[data-compact]` selector-conditional), `letter-spacing`, themed `text-decoration`, font-size keywords, and generic font families.',
+    feature: 'font-variant-numeric / line-clamp',
     category: 'Typography',
     Widget: TypeFeaturesShelf,
   },
@@ -406,8 +404,8 @@ export const fidgets: ReadonlyArray<FidgetEntry> = [
     slug: 'text-wrap-shelf',
     title: 'Text wrap',
     summary:
-      'Five line-breaking strategies side by side. `wrap` / `nowrap` are universal; `balance` / `pretty` lean on Android `textBreakStrategy`; `stable` is web-only.',
-    feature: 'text-wrap',
+      '`text-wrap` (`wrap`, `nowrap`, `balance`, `pretty`, `stable`), `text-wrap-mode` / `text-wrap-style` longhands, and `white-space: nowrap` single-line clipping.',
+    feature: 'text-wrap / white-space: nowrap',
     category: 'Typography',
     Widget: TextWrapShelf,
   },
@@ -500,6 +498,15 @@ export const fidgets: ReadonlyArray<FidgetEntry> = [
     Widget: PressInteractive,
   },
   {
+    slug: 'text-input-states',
+    title: 'TextInput states',
+    summary:
+      '`:read-write`, `:read-only`, `:disabled` on one TextInput. `disabled` makes it non-editable and unfocusable; `readOnly` only blocks typing.',
+    feature: ':disabled / :read-only / :read-write',
+    category: 'Selectors & state',
+    Widget: TextInputStates,
+  },
+  {
     slug: 'attribute-variants',
     title: 'Attribute variants',
     summary: 'Styles drive entirely off `[aria-pressed]` and `[data-variant]`. No JS branching.',
@@ -570,6 +577,60 @@ export const fidgets: ReadonlyArray<FidgetEntry> = [
     category: 'Selectors & state',
     Widget: ImportantBoard,
   },
+  {
+    slug: 'shorthands-units-parity',
+    title: 'Borders, logical sizing & absolute units',
+    summary:
+      'Physical per-side borders, logical sizing (`inline-size` / `block-size`), 2-corner radii, `input-security`, and absolute length units (`pt` / `cm` / `in`).',
+    feature: 'inline-size / input-security / pt·in·cm',
+    category: 'Layout',
+    Widget: ShorthandsUnitsWidget,
+  },
+  {
+    slug: 'cascade-inheritance',
+    title: 'Cascade & inheritance',
+    summary:
+      'Scoped `color-scheme`, `currentColor` cascade into `border-color` and `color-mix()`, `View` to `Text` typography inheritance, `font-weight: bolder | lighter`, CSS-wide keywords (`initial`, `inherit`, `unset`, `all: initial`), and `@layer` ordering.',
+    feature: 'color-scheme / @layer / cascade',
+    category: 'Theming',
+    Widget: CascadeInheritanceWidget,
+  },
+  {
+    slug: 'values-5-functions',
+    title: 'Values 5 & color functions',
+    summary:
+      '`contrast-color()`, dynamic CSS Values 4 math (`abs()`, `round()`, `hypot()`), `progress()`, `if()`, `inherit(--prop)`, `first-valid()`, `random()` / `random-item()`, and `env(preferred-text-scale)` / `env(keyboard-inset-height)`.',
+    feature: 'contrast-color / if / env',
+    category: 'Math & units',
+    Widget: Values5FunctionsWidget,
+  },
+  {
+    slug: 'queries-extended',
+    title: 'Extended queries',
+    summary:
+      'MQ4 `not`/`or`, `resolution`, `prefers-contrast`, `prefers-reduced-transparency`, `inverted-colors`, `hover`/`pointer`, `@container` `inline-size` + `style()`, `@supports selector()`, `@custom-media`, and `@when`/`@else`.',
+    feature: '@media / @container / @when',
+    category: 'Responsive environment',
+    Widget: QueriesExtendedWidget,
+  },
+  {
+    slug: 'selectors-pseudo-elements',
+    title: 'Selectors & pseudo-elements',
+    summary:
+      '`:empty`, `:checked` / `:unchecked` / `:indeterminate`, `:placeholder-shown`, `::placeholder`, `::selection`, `:focus-within`, `:root`, compound `:has()`, multi-hop combinators, and `::before` / `::after`.',
+    feature: ':empty / :has / ::before',
+    category: 'Selectors & state',
+    Widget: SelectorsPseudoElementsWidget,
+  },
+  {
+    slug: 'layout-paint-scroll',
+    title: 'Visibility, sticky & fixed positioning',
+    summary:
+      'Standalone `background-image: url()` / `image-set()`, `visibility: hidden`, `position: sticky` with top inset and push-off, and `FixedPortalHost` with `position: fixed`.',
+    feature: 'url() / visibility / sticky / fixed',
+    category: 'Layout',
+    Widget: LayoutPaintScrollWidget,
+  },
 ];
 
 export function getFidget(slug: string): FidgetEntry | undefined {
@@ -595,8 +656,10 @@ export function fidgetsByCategory(): Array<{ category: FidgetCategory; entries: 
     if (list) list.push(f);
     else groups.set(f.category, [f]);
   }
-  return CATEGORY_ORDER.filter(c => groups.has(c)).map(category => ({
-    category,
-    entries: groups.get(category)!,
-  }));
+  const ordered: Array<{ category: FidgetCategory; entries: FidgetEntry[] }> = [];
+  for (const category of CATEGORY_ORDER) {
+    const entries = groups.get(category);
+    if (entries) ordered.push({ category, entries });
+  }
+  return ordered;
 }

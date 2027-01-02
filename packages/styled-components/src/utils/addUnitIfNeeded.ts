@@ -1,59 +1,32 @@
-/**
- * CSS properties that accept unitless numeric values.
- * Inlined from @emotion/unitless with IE-only entries removed
- * (boxFlex, boxFlexGroup, boxOrdinalGroup, flexPositive, flexNegative,
- * flexOrder, msGridRow, msGridRowSpan, msGridColumn, msGridColumnSpan).
- */
-const unitless: Record<string, 1> = {
-  animationIterationCount: 1,
-  aspectRatio: 1,
-  borderImageOutset: 1,
-  borderImageSlice: 1,
-  borderImageWidth: 1,
-  columnCount: 1,
-  columns: 1,
-  flex: 1,
-  flexGrow: 1,
-  flexShrink: 1,
-  gridRow: 1,
-  gridRowEnd: 1,
-  gridRowSpan: 1,
-  gridRowStart: 1,
-  gridColumn: 1,
-  gridColumnEnd: 1,
-  gridColumnSpan: 1,
-  gridColumnStart: 1,
-  fontWeight: 1,
-  lineHeight: 1,
-  opacity: 1,
-  order: 1,
-  orphans: 1,
-  scale: 1,
-  tabSize: 1,
-  widows: 1,
-  zIndex: 1,
-  zoom: 1,
-  WebkitLineClamp: 1,
-  fillOpacity: 1,
-  floodOpacity: 1,
-  stopOpacity: 1,
-  strokeDasharray: 1,
-  strokeDashoffset: 1,
-  strokeMiterlimit: 1,
-  strokeOpacity: 1,
-  strokeWidth: 1,
-};
+import { phash } from './hash';
 
-// Taken from https://github.com/facebook/react/blob/b87aabdfe1b7461e7331abb3601d9e6bb27544bc/packages/react-dom/src/shared/dangerousStyleValue.js
-export default function addUnitIfNeeded(name: string, value: any) {
-  // https://github.com/amilajack/eslint-plugin-flowtype-errors/issues/133
-  if (value == null || typeof value === 'boolean' || value === '') {
+const UNITLESS_SEED = 2038;
+const UNITLESS_DELTAS =
+  "9x)Z.I N$:+1 .$b*'$@&];u2[&Z)' L J(V*{%n#P(=As=E$0#h-N { i$:,=&5,>#lDa&4$j7)*Q(.,XY9 q/a/: f,[/L!-!Y @wn n,z#$>x+G";
+let unitlessSet: Set<number> | undefined;
+
+function isUnitless(name: string): boolean {
+  if (!unitlessSet) {
+    unitlessSet = new Set();
+    for (let acc = 0, i = 0; i < UNITLESS_DELTAS.length; ) {
+      acc += 93 * (UNITLESS_DELTAS.charCodeAt(i++) - 32) + (UNITLESS_DELTAS.charCodeAt(i++) - 32);
+      unitlessSet.add(acc);
+    }
+  }
+  return unitlessSet.has(phash(UNITLESS_SEED, name.replace(/-/g, '').toLowerCase()) & 0xffff);
+}
+
+/** Append `px` to non-zero numeric values for CSS properties that take a length unit. */
+export default function addUnitIfNeeded(name: string, value: unknown): string {
+  if (
+    value == null ||
+    typeof value === 'boolean' ||
+    value === '' ||
+    (typeof value === 'number' && !Number.isFinite(value))
+  )
     return '';
+  if (typeof value === 'number' && value !== 0 && !name.startsWith('--') && !isUnitless(name)) {
+    return value + 'px';
   }
-
-  if (typeof value === 'number' && value !== 0 && !(name in unitless) && !name.startsWith('--')) {
-    return value + 'px'; // Presumes implicit 'px' suffix for unitless numbers except for CSS variables
-  }
-
   return String(value).trim();
 }

@@ -1,12 +1,8 @@
-import { Token, TokenKind } from './tokens';
+import { Token } from './tokens';
 
 /**
  * Rewindable cursor over a {@link Token} array. Shorthand parsers use
- * {@link save} / {@link rewind} for backtracking and {@link expect} for
- * hard assertions.
- *
- * The class shape keeps one hidden class per consumer; field access is
- * monomorphic across all shorthand handlers.
+ * {@link save} / {@link rewind} for backtracking.
  */
 export class TokenStream {
   tokens: Token[];
@@ -35,26 +31,5 @@ export class TokenStream {
 
   rewind(saved: number): void {
     this.pos = saved;
-  }
-
-  matchKind(kind: TokenKind): Token | null {
-    const t = this.tokens[this.pos];
-    if (t !== undefined && t.kind === kind) {
-      this.pos++;
-      return t;
-    }
-    return null;
-  }
-
-  /**
-   * Match an ident by its lowercased name. Advances on match.
-   */
-  matchIdent(name: string): boolean {
-    const t = this.tokens[this.pos];
-    if (t !== undefined && t.kind === TokenKind.Ident && t.name === name) {
-      this.pos++;
-      return true;
-    }
-    return false;
   }
 }

@@ -3,6 +3,7 @@ import { IS_RSC } from '../utils/isRsc';
 import styledError from '../utils/error';
 import isFunction from '../utils/isFunction';
 
+// biome-ignore lint/suspicious/noExplicitAny: public base of `DefaultTheme`, which consumers augment by declaration merging; the value type does not change the resolved shape (`keyof object` is `never`), but any other argument changes the emitted .d.ts
 type DefaultThemeAsObject<T = object> = Record<keyof T, any>;
 
 /**
@@ -58,14 +59,21 @@ export const ThemeConsumer = ThemeContext.Consumer;
  * Class instances, `Date`, `RegExp`, `Map`, `Set`, etc. are taken whole from
  * the inner theme so their prototype methods stay intact.
  */
-function isPlainObject(o: unknown): o is Record<string, any> {
+function isPlainObject(o: unknown): o is Record<string, unknown> {
   if (o === null || typeof o !== 'object') return false;
+  if ('$$typeof' in o && o.$$typeof) return false;
   const proto = Object.getPrototypeOf(o);
   return proto === null || proto === Object.prototype;
 }
 
-function deepMergeTheme(outer: DefaultTheme | undefined, inner: DefaultTheme): DefaultTheme {
+function deepMergeTheme(
+  outer: DefaultTheme | undefined,
+  inner: DefaultTheme,
+  seen: WeakSet<object> = new WeakSet()
+): DefaultTheme {
   if (outer == null) return inner;
+  if (seen.has(inner)) return inner;
+  seen.add(inner);
   const innerRec = inner as Record<string, unknown>;
   const outerRec = outer as Record<string, unknown>;
   const out: Record<string, unknown> = { ...outerRec };
@@ -74,11 +82,12 @@ function deepMergeTheme(outer: DefaultTheme | undefined, inner: DefaultTheme): D
     const v = innerRec[k];
     const o = outerRec[k];
     if (isPlainObject(v) && isPlainObject(o)) {
-      out[k] = deepMergeTheme(o, v);
+      out[k] = deepMergeTheme(o, v, seen);
     } else {
       out[k] = v;
     }
   }
+  seen.delete(inner);
   return out;
 }
 
@@ -88,12 +97,11 @@ function mergeTheme(theme: ThemeArgument, outerTheme?: DefaultTheme | undefined)
   }
 
   if (isFunction(theme)) {
-    const themeFn = theme as ThemeFn;
-    const mergedTheme = themeFn(outerTheme);
+    const mergedTheme = (theme as ThemeFn)(outerTheme);
 
     if (
       __DEV__ &&
-      (mergedTheme === null || Array.isArray(mergedTheme) || typeof mergedTheme !== 'object')
+      (!mergedTheme || Array.isArray(mergedTheme) || typeof mergedTheme !== 'object')
     ) {
       throw styledError(7);
     }
@@ -109,10 +117,11 @@ function mergeTheme(theme: ThemeArgument, outerTheme?: DefaultTheme | undefined)
   // outer theme propagate through unless specifically overridden. The
   // web path keeps its original shallow-spread because the CSS cascade
   // handles per-variable inheritance.
-  if (__NATIVE__) {
-    return outerTheme ? deepMergeTheme(outerTheme, theme) : theme;
-  }
-  return outerTheme ? { ...outerTheme, ...theme } : theme;
+  return outerTheme
+    ? __NATIVE__
+      ? deepMergeTheme(outerTheme, theme)
+      : { ...outerTheme, ...theme }
+    : theme;
 }
 
 /** Returns the current theme; throws if no `ThemeProvider` ancestor. */
@@ -142,9 +151,7 @@ export default function ThemeProvider(props: Props): React.JSX.Element | null {
   );
   // biome-ignore-end lint/correctness/useHookAtTopLevel: end of the IS_RSC-gated region
 
-  if (!props.children) {
-    return null;
-  }
-
-  return <ThemeContext.Provider value={themeContext}>{props.children}</ThemeContext.Provider>;
+  return props.children ? (
+    <ThemeContext.Provider value={themeContext}>{props.children}</ThemeContext.Provider>
+  ) : null;
 }

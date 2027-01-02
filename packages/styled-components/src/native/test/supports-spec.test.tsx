@@ -74,6 +74,36 @@ describe('@supports spec compliance (CSS Conditional 3 §6)', () => {
       expect(matchSupports('(corner-shape: scoop)')).toBe(false);
       expect(warnSpy).not.toHaveBeenCalled();
     });
+
+    it('accepts uppercase keywords, var(), and dynamic functions on RN enum properties', () => {
+      expect(matchSupports('(display: FLEX)')).toBe(true);
+      expect(matchSupports('(display: var(--d))')).toBe(true);
+      expect(matchSupports('(flex-direction: if(style(--row: 1): row; else: column))')).toBe(true);
+      expect(matchSupports('(display: block)')).toBe(false);
+    });
+
+    it('accepts valid no-op lowering declarations that emit empty partials without warning', () => {
+      expect(matchSupports('(caret-color: auto)')).toBe(true);
+      expect(matchSupports('(text-wrap: wrap)')).toBe(true);
+      expect(matchSupports('(text-wrap: auto)')).toBe(true);
+      expect(matchSupports('(text-wrap-mode: wrap)')).toBe(true);
+      expect(matchSupports('(text-wrap-style: auto)')).toBe(true);
+      expect(matchSupports('(max-width: initial)')).toBe(true);
+      expect(matchSupports('(max-height: initial)')).toBe(true);
+      expect(matchSupports('(white-space: normal)')).toBe(true);
+      expect(matchSupports('(text-wrap: garbage)')).toBe(false);
+    });
+
+    it('rejects bare custom property prefix (--: bar)', () => {
+      expect(matchSupports('(--: bar)')).toBe(false);
+    });
+
+    it('accepts custom property declarations, boolean keywords in values, and quoted bangs', () => {
+      expect(matchSupports('(--foo: bar)')).toBe(true);
+      expect(matchSupports('(font-family: Black and White)')).toBe(true);
+      expect(matchSupports('(font-family: "hello!")')).toBe(true);
+      expect(matchSupports('(font-family: "hello"!)')).toBe(false);
+    });
   });
 
   describe('boolean algebra', () => {
@@ -96,6 +126,13 @@ describe('@supports spec compliance (CSS Conditional 3 §6)', () => {
     it('or requires any term', () => {
       expect(matchSupports('(backdrop-filter: blur(4px)) or (color: red)')).toBe(true);
       expect(matchSupports('(backdrop-filter: blur(4px)) or (mask-image: none)')).toBe(false);
+    });
+
+    it('evaluates parenthesized boolean conditions starting with selector()', () => {
+      expect(matchSupports('(selector(:hover) or (color: red))')).toBe(true);
+      expect(matchSupports('(selector(:hover) and (color: red))')).toBe(true);
+      expect(matchSupports('(selector(a:hover) or (color: red))')).toBe(true);
+      expect(matchSupports('(selector(a:hover) and (color: red))')).toBe(false);
     });
 
     it('parenthesized conditions nest', () => {
@@ -129,6 +166,13 @@ describe('@supports spec compliance (CSS Conditional 3 §6)', () => {
     it('a false general-enclosed term still participates in the algebra', () => {
       expect(matchSupports('(color: red) or selector(a:hover)')).toBe(true);
       expect(matchSupports('not selector(a:hover)')).toBe(true);
+    });
+
+    it('splits selector() lists at top-level commas before classifying', () => {
+      expect(matchSupports('selector(:hover, :focus)')).toBe(true);
+      expect(matchSupports('selector(:hover, a:hover)')).toBe(false);
+      expect(matchSupports('selector(:hover, )')).toBe(false);
+      expect(matchSupports('selector(, :hover)')).toBe(false);
     });
   });
 

@@ -1,14 +1,30 @@
 import { act, render } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import React from 'react';
-import WebGlobalStyle from '../../models/WebGlobalStyle';
-import { mainCompiler, StyleSheetManager } from '../../models/StyleSheetManager';
+import { hydrateRoot } from 'react-dom/client';
+import { renderToString } from 'react-dom/server';
+import ServerStyleSheet from '../../models/ServerStyleSheet';
+import WebGlobalStyle, {
+  deleteInstance,
+  getInstance,
+  liveInstanceCount,
+  writeInstance,
+} from '../../models/WebGlobalStyle';
+import { mainCompiler, mainSheet, StyleSheetManager } from '../../models/StyleSheetManager';
 import ThemeProvider from '../../models/ThemeProvider';
 import StyleSheet from '../../sheet';
-import { getRenderedCSS, resetStyled } from '../../test/utils';
+import { getGroup } from '../../sheet/GroupedTag';
+import { groupForId } from '../../sheet/GroupIDAllocator';
+import { resetWarnOnce } from '../../utils/warnOnce';
+import { getRenderedCSS, rehydrateTestStyles, resetStyled } from '../../test/utils';
 import createGlobalStyle from '../createGlobalStyle';
 import css from '../css';
 import keyframes from '../keyframes';
+import styled from '../styled';
+
+/** A render pass and its commit, on the model alone. */
+const renderInto = (gs: WebGlobalStyle<any>, instance: string, ctx: any, sheet: StyleSheet) =>
+  gs.renderStyles(instance, gs.computeRules(instance, ctx, mainCompiler), sheet);
 
 describe(`createGlobalStyle`, () => {
   beforeEach(() => {
@@ -23,6 +39,458 @@ describe(`createGlobalStyle`, () => {
         color: red;
       }"
     `);
+  });
+
+  describe('a slot at the start of a statement', () => {
+    const body = css`
+      body {
+        margin: 0;
+      }
+    `;
+
+    it.each<[string, unknown, string]>([
+      ['a css fragment', body, 'html'],
+      ['a css fragment', body, '.foo'],
+      ['a function returning a css fragment', () => body, 'html'],
+      ['a function returning a css fragment', () => body, '.foo'],
+      ['a function returning a string', () => 'body { margin: 0; }', 'html'],
+      ['a function returning a string', () => 'body { margin: 0; }', '.foo'],
+    ])('keeps %s with no semicolon before `%s`', (_title, mixin, selector) => {
+      const strings = Object.assign(['', `\n${selector} { top: 0; }`], {
+        raw: ['', `\n${selector} { top: 0; }`],
+      });
+      const Component = createGlobalStyle(strings, mixin as string);
+      render(<Component />);
+      expect(getRenderedCSS()).toEqual(`body {\n  margin: 0;\n}\n${selector} {\n  top: 0;\n}`);
+    });
+
+    it('keeps a component before a type selector', () => {
+      const Child = resetStyled().span``;
+      const Component = createGlobalStyle`${Child} h2 { top: 0; }`;
+      render(<Component />);
+      expect(getRenderedCSS()).toEqual(`.${Child.styledComponentId} h2 {\n  top: 0;\n}`);
+    });
+
+    it.each<[string, unknown]>([
+      ['a string', 'body { margin: 0; }'],
+      ['a function returning a string', () => 'body { margin: 0; }'],
+      ['a css fragment', body],
+    ])('keeps a mixin held by %s beside a component selector', (_title, mixin) => {
+      const Child = resetStyled().span``;
+      const Component = createGlobalStyle`${mixin as string} ${Child} h2 { top: 0; }`;
+      render(<Component />);
+      expect(getRenderedCSS()).toEqual(
+        `body {\n  margin: 0;\n}\n.${Child.styledComponentId} h2 {\n  top: 0;\n}`
+      );
+    });
+
+    it.each<[string, unknown]>([
+      ['a string', 'body { margin: 0; }'],
+      ['a css fragment', body],
+    ])('keeps a mixin held by %s beside a selector list', (_title, mixin) => {
+      const Component = createGlobalStyle`${mixin as string} ${'h1, h2'} { top: 0; }`;
+      render(<Component />);
+      expect(getRenderedCSS()).toEqual('body {\n  margin: 0;\n}\nh1, h2 {\n  top: 0;\n}');
+    });
+
+    it('writes keyframes used after a mixin with no semicolon', () => {
+      const spin = keyframes`
+        to {
+          top: 0;
+        }
+      `;
+      const Component = createGlobalStyle`
+        ${body}
+        .foo {
+          animation: ${spin} 1s;
+        }
+      `;
+      render(<Component />);
+      expect(getRenderedCSS()).toEqual(
+        `@keyframes ${spin.id.replace('sc-keyframes-', '')} {\n  to {\n    top: 0;\n  }\n}\nbody {\n  margin: 0;\n}\n.foo {\n  animation: ${spin.id.replace('sc-keyframes-', '')} 1s;\n}`
+      );
+    });
+
+    it('keeps a value with no semicolon of its own as a declaration before a rule', () => {
+      const Component = createGlobalStyle`
+        body {
+          ${() => 'color: red'}
+          h2 {
+            top: 0;
+          }
+        }
+      `;
+      render(<Component />);
+      expect(getRenderedCSS()).toEqual('body {\n  color: red;\n}\nbody h2 {\n  top: 0;\n}');
+    });
+
+    it('drops the first selector of a list when its slot is empty', () => {
+      const Component = createGlobalStyle`${false}, h2 { top: 0; }`;
+      render(<Component />);
+      expect(getRenderedCSS()).toEqual('h2 {\n  top: 0;\n}');
+    });
+  });
+
+  it('drops the statement around a stray `}` and keeps the rule on the next line', () => {
+    const Component = createGlobalStyle`body { color: red; } }
+      html { margin: 0; }`;
+    render(<Component />);
+    expect(getRenderedCSS()).toMatchInlineSnapshot(`
+      "body {
+        color: red;
+      }
+      html {
+        margin: 0;
+      }"
+    `);
+  });
+
+  it('drops a statement whose template leaves a paren open for a value to close', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    resetWarnOnce();
+    const Component = createGlobalStyle`body { color: red; } a { width: calc(${'1px)'}; top: 0; }`;
+    render(<Component />);
+    expect(getRenderedCSS()).toMatchInlineSnapshot(`
+      "body {
+        color: red;
+      }"
+    `);
+    expect(warn.mock.calls).toEqual([
+      [
+        '[sc] `width: calc(${...}; top: 0; }` holds a `(`, a `[`, or a quote that never closes, so it and everything after it in that text are dropped. Close it, and keep a string on one line.',
+      ],
+    ]);
+    warn.mockRestore();
+  });
+
+  it('keeps its rules when an interpolated value holds a `;`', () => {
+    const Component = createGlobalStyle`body { color: ${'red; top: 0'}; }`;
+    render(<Component />);
+    expect(getRenderedCSS()).toMatchInlineSnapshot(`
+      "body {
+        color: red;
+        top: 0;
+      }"
+    `);
+  });
+
+  describe('a value holds only declarations and whole rules', () => {
+    const after = 'a {\n  top: 0;\n}';
+    const redBody = 'body {\n  color: red;\n}';
+
+    beforeEach(() => {
+      jest.spyOn(console, 'warn').mockImplementation(() => {});
+    });
+
+    it.each<[string, string, string]>([
+      ['a `}` after a semicolon', 'red; } html { display: none', redBody + '\n' + after],
+      ['a `}` with no semicolon', 'red } html { display: none }', after],
+      [
+        'a `}` before an @import',
+        'red; } @import url(//x/y.css); .x { top: 0',
+        redBody + '\n' + after,
+      ],
+      ['a bare `}`', 'red; }', redBody + '\n' + after],
+    ])(
+      'drops %s, its statement, and what follows it in a declaration value',
+      (_title, value, expected) => {
+        const Component = createGlobalStyle`body { color: ${value}; } a { top: 0; }`;
+        render(<Component />);
+        expect(getRenderedCSS()).toEqual(expected);
+      }
+    );
+
+    it.each<[string, () => React.ComponentType]>([
+      [
+        'a style object',
+        () => createGlobalStyle({ body: { color: 'red; } html { display: none' } }),
+      ],
+      [
+        'a style object from css',
+        () => createGlobalStyle`${css({ body: { color: 'red; } html { display: none' } })}`,
+      ],
+      [
+        'a style object returned by a function',
+        () => createGlobalStyle`${() => ({ body: { color: 'red; } html { display: none' } })}`,
+      ],
+    ])('keeps a value in %s inside its rule', (_title, build) => {
+      const Component = build();
+      render(<Component />);
+      expect(getRenderedCSS()).toEqual(redBody);
+    });
+
+    it.each<[string, () => React.ComponentType]>([
+      ['a style object', () => createGlobalStyle({ a: { color: '"', top: '"} x"', left: '0' } })],
+      [
+        'a style object returned by a function',
+        () => createGlobalStyle`${() => ({ a: { color: '"', top: '"} x"', left: '0' } })}`,
+      ],
+    ])('does not let two values in %s pair up across their keys', (_title, build) => {
+      const Component = build();
+      render(<Component />);
+      expect(getRenderedCSS()).toEqual('a {\n  top: "} x";\n  left: 0;\n}');
+    });
+
+    it.each<[string, () => React.ComponentType]>([
+      ['a style object', () => createGlobalStyle({ body: { color: 'red; top: 0' } })],
+      [
+        'a style object returned by a function',
+        () => createGlobalStyle`${() => ({ body: { color: 'red; top: 0' } })}`,
+      ],
+    ])('keeps a `;` in a value in %s', (_title, build) => {
+      const Component = build();
+      render(<Component />);
+      expect(getRenderedCSS()).toEqual('body {\n  color: red;\n  top: 0;\n}');
+    });
+
+    it('drops a `}` returned by a function', () => {
+      const Component = createGlobalStyle`body { color: ${() => 'red; } html { display: none'}; }`;
+      render(<Component />);
+      expect(getRenderedCSS()).toEqual(redBody);
+    });
+
+    it('keeps a `}` from leaving a nested block in an at-rule', () => {
+      const Component = createGlobalStyle`@media print { a { top: ${'0; } } html { display: none'}; } b { top: 1; } }`;
+      render(<Component />);
+      expect(getRenderedCSS()).toEqual(
+        '@media print {\n  a {\n    top: 0;\n  }\n  b {\n    top: 1;\n  }\n}'
+      );
+    });
+
+    it('drops a `}` in a value in a block slot', () => {
+      const Component = createGlobalStyle`body { ${'color: red; } html { display: none }'} } a { top: 0; }`;
+      render(<Component />);
+      expect(getRenderedCSS()).toEqual(redBody + '\n' + after);
+    });
+
+    it('drops a `}` in a selector value', () => {
+      const Component = createGlobalStyle`${'a } html'} { top: 0; }`;
+      render(<Component />);
+      expect(getRenderedCSS()).toEqual('');
+    });
+
+    it.each<[string, () => React.ComponentType, string]>([
+      [
+        'a quote the template opened',
+        () =>
+          createGlobalStyle`a { content: "${'"; } html { display: none } b { content: "'}"; top: 0; }`,
+        'a {\n  content: "";\n  top: 0;\n}',
+      ],
+      [
+        'a paren the template opened',
+        () =>
+          createGlobalStyle`a { width: calc(${'1px); } html { display: none } b { width: calc(1px'}); top: 0; }`,
+        'a {\n  width: calc(1px);\n  top: 0;\n}',
+      ],
+      [
+        'a comment the template opened',
+        () => createGlobalStyle`a { /* ${'*/ } html { display: none } /*'} */ top: 0; }`,
+        'a {\n  top: 0;\n}',
+      ],
+      [
+        'a raw newline ending a string the value opened',
+        () => createGlobalStyle`a { color: ${'"\n } html { display: none }'}; top: 0; }`,
+        'a {\n  top: 0;\n}',
+      ],
+      [
+        'an object value',
+        () =>
+          createGlobalStyle`a { ${{ color: 'red; } html { display: none' } as unknown as string} }`,
+        'a {\n  color: red;\n}',
+      ],
+      [
+        'a css fragment',
+        () => createGlobalStyle`a { color: ${css`${'red; } html { display: none'}`}; }`,
+        'a {\n  color: red;\n}',
+      ],
+    ])('drops a `}` past %s', (_title, make, expected) => {
+      const Component = make();
+      render(<Component />);
+      expect(getRenderedCSS()).toEqual(expected);
+    });
+
+    it('drops a `}` past a string the template left open on an earlier line', () => {
+      const Component = createGlobalStyle`a { content: "x
+        ; color: ${'red; } html { display: none }'}; }`;
+      render(<Component />);
+      expect(getRenderedCSS()).toEqual('');
+    });
+
+    it.each<[string, string, string]>([
+      ['at the root', 'body { color: red', ''],
+      ['after whole statements', 'a { top: 0; } body { color: red', after],
+      ['with its block left open in a string', 'a { top: 0; } body { content: "x', after],
+    ])('drops a statement with an unclosed `{` %s', (_title, value, expected) => {
+      const Component = createGlobalStyle`${value}`;
+      render(<Component />);
+      expect(getRenderedCSS()).toEqual(expected);
+    });
+
+    it('drops an unclosed `{` in a block slot without taking the declaration after it', () => {
+      const Component = createGlobalStyle`a { ${'b { top: 1'} top: 0; }`;
+      render(<Component />);
+      expect(getRenderedCSS()).toEqual(after);
+    });
+
+    it('drops an unclosed `{` in a declaration value without changing the template around it', () => {
+      const Component = createGlobalStyle`body { color: ${'red; a { top: 1'}; margin: 0; } html { top: 2; }`;
+      render(<Component />);
+      expect(getRenderedCSS()).toEqual(
+        'body {\n  color: red;\n  margin: 0;\n}\nhtml {\n  top: 2;\n}'
+      );
+    });
+
+    it('drops a value that opens a block for the template to close', () => {
+      const Component = createGlobalStyle`${'body {'} color: red; }
+        a { top: 0; }`;
+      render(<Component />);
+      expect(getRenderedCSS()).toEqual(after);
+    });
+
+    it.each<[string, () => React.ComponentType, string]>([
+      [
+        'declarations',
+        () => createGlobalStyle`body { color: ${'red; top: 0'}; }`,
+        'body {\n  color: red;\n  top: 0;\n}',
+      ],
+      ['a whole rule', () => createGlobalStyle`${'body { color: red }'}`, redBody],
+      [
+        'several whole rules',
+        () => createGlobalStyle`${'a { top: 0 } body { color: red }'}`,
+        after + '\n' + redBody,
+      ],
+      [
+        'a function returning whole rules',
+        () => createGlobalStyle`${() => 'a { top: 0 } body { color: red }'}`,
+        after + '\n' + redBody,
+      ],
+      [
+        'declarations then a nested whole rule in a declaration value',
+        () => createGlobalStyle`body { color: ${'red; a { top: 0 }'}; }`,
+        redBody + '\nbody a {\n  top: 0;\n}',
+      ],
+      [
+        'a `}` in a string the value holds',
+        () => createGlobalStyle`${'a::before { content: "}" }'}`,
+        'a::before {\n  content: "}";\n}',
+      ],
+      [
+        'a `}` in a string the template holds, beside a value that takes the joined text',
+        () => createGlobalStyle`a { content: "${'}'}"; color: ${'red; top: 0'}; }`,
+        'a {\n  content: "}";\n  color: red;\n  top: 0;\n}',
+      ],
+    ])('keeps %s', (_title, make, expected) => {
+      const Component = make();
+      render(<Component />);
+      expect(getRenderedCSS()).toEqual(expected);
+    });
+
+    describe('the template blocks come from authored text alone', () => {
+      const EVIL = 'html { display: none }';
+
+      it.each<[string, () => React.ComponentType, string]>([
+        [
+          'a comment formed across a slot',
+          () => createGlobalStyle`a { font: 12px/${'*x*/} ' + EVIL} serif; }`,
+          '',
+        ],
+        [
+          'a comment formed across a slot from the other side',
+          () => createGlobalStyle`a { *${'/} ' + EVIL + ' /* z'} x: y; }`,
+          '',
+        ],
+        [
+          'a stray comment close in an earlier value',
+          () => createGlobalStyle`a { x: ${'*/'}; y: ${'} ' + EVIL + ' //'}; }`,
+          'a {\n  x: */;\n}',
+        ],
+        [
+          'a comment opened by an earlier value',
+          () => createGlobalStyle`a { x: ${'/*'}; y: ${'{ */ } ' + EVIL + ' /*'}; } b { c: d; }`,
+          'a html {\n  display: none;\n}\nb {\n  c: d;\n}',
+        ],
+        [
+          'a slot inside an authored comment',
+          () => createGlobalStyle`a { /* ${'{ */ } ' + EVIL + ' /*'} */ x: ${'y; z: 1'}; }`,
+          'a {\n  x: y;\n  z: 1;\n}',
+        ],
+        [
+          'a quote opened by an earlier value, read from a fragment',
+          () => createGlobalStyle`a { color: ${'"'}; ${css`b: ${'"; } ' + EVIL + ' x { y: "'};`} }`,
+          // One string value. The formatter behind `getRenderedCSS` collapses spaces inside it.
+          'a {\n  b: "; } html{ display:none } x{ y:";\n}',
+        ],
+      ])('writes nothing outside its block through %s', (_title, make, expected) => {
+        const Component = make();
+        render(<Component />);
+        expect(getRenderedCSS()).toEqual(expected);
+      });
+
+      it('keeps an authored block when two values hold quotes around its brace', () => {
+        const Component = createGlobalStyle`a { x: ${'"'} b { ${'"'} top: 0; } ${EVIL} }`;
+        render(<Component />);
+        expect(getRenderedCSS()).toEqual('a html {\n  display: none;\n}');
+      });
+
+      it('keeps an authored rule inside its at-rule when a value ends in a backslash', () => {
+        const Component = createGlobalStyle`@media print { a${'\\'}{ top: 0; } .secret { color: red; } }`;
+        render(<Component />);
+        expect(getRenderedCSS()).toEqual('@media print {\n  .secret {\n    color: red;\n  }\n}');
+      });
+
+      it.each<[string, () => React.ComponentType]>([
+        ['an at-rule condition', () => createGlobalStyle`@media ${'print } x'} { a { top: 0; } }`],
+        ['a selector', () => createGlobalStyle`.admin ${'b } x'} { display: block; }`],
+      ])('drops the whole rule when a value in %s is dropped', (_title, make) => {
+        const Component = make();
+        render(<Component />);
+        expect(getRenderedCSS()).toEqual('');
+      });
+
+      it('reads a fragment the same with and without a value beside it that holds a `;`', () => {
+        const fragment = css`
+          top: 0;
+          b {
+            left: 0;
+          }
+        `;
+        const Alone = createGlobalStyle`a { ${fragment} }`;
+        const { unmount } = render(<Alone />);
+        expect(getRenderedCSS()).toEqual('a {\n  top: 0;\n}\na b {\n  left: 0;\n}');
+        unmount();
+
+        const Beside = createGlobalStyle`a { x: ${'y; z: 1'}; ${fragment} }`;
+        render(<Beside />);
+        expect(getRenderedCSS()).toEqual(
+          'a {\n  x: y;\n  z: 1;\n  top: 0;\n}\na b {\n  left: 0;\n}'
+        );
+      });
+
+      it('does not warn about a value inside an authored comment', () => {
+        const Component = createGlobalStyle`a { /* ${'}'} */ top: 0; }`;
+        render(<Component />);
+        expect(getRenderedCSS()).toEqual(after);
+        expect(console.warn).not.toHaveBeenCalled();
+      });
+    });
+
+    it('warns in development naming the value it dropped from and how to write it', () => {
+      resetWarnOnce();
+      const warn = console.warn as jest.Mock<Console['warn']>;
+      const Component = createGlobalStyle`body { color: ${'blue; } html { display: none'}; }`;
+      render(<Component />);
+      expect(warn.mock.calls).toEqual([
+        [
+          '[sc] An interpolated value holds an unmatched brace or leaves a string, paren, or bracket open, so "} html { display: none" was dropped. Write a value as `property: value;` declarations or whole `selector { ... }` rules.',
+        ],
+      ]);
+    });
+
+    it('does not warn for a value that holds whole rules', () => {
+      const Component = createGlobalStyle`${'body { color: red }'}`;
+      render(<Component />);
+      expect(console.warn).not.toHaveBeenCalled();
+    });
   });
 
   it(`supports interpolation`, () => {
@@ -681,7 +1149,7 @@ describe(`createGlobalStyle`, () => {
     const warn = console.warn as jest.Mock<Console['warn']>;
 
     expect(warn.mock.calls[0][0]).toMatchInlineSnapshot(
-      `"[sc] the global style component sc-global-a was given child JSX. createGlobalStyle does not render children."`
+      `"[sc] the global style component sc-global-a was given child JSX. createGlobalStyle does not render children. Remove the children."`
     );
   });
 
@@ -696,7 +1164,7 @@ describe(`createGlobalStyle`, () => {
     const warn = console.warn as jest.Mock<Console['warn']>;
 
     expect(warn.mock.calls[0][0]).toMatchInlineSnapshot(
-      `"[sc] please do not use @import CSS syntax in createGlobalStyle at this time, as the CSSOM APIs we use in production do not handle it well. Instead, we recommend using a library such as react-helmet to inject a typical <link> meta tag to the stylesheet, or simply embedding it manually in your index.html <head> section for a simpler app."`
+      `"[sc] @import CSS syntax is not supported in createGlobalStyle. Load the stylesheet with a <link> tag instead, injected with a library such as react-helmet or added to your index.html <head>."`
     );
   });
 
@@ -841,6 +1309,386 @@ describe(`createGlobalStyle`, () => {
   });
 });
 
+describe('createGlobalStyle interpolations run during render', () => {
+  beforeEach(() => {
+    resetStyled();
+  });
+
+  const rendered = (color: string) => `body {\n  color: ${color};\n}`;
+
+  it('reads a context with a hook and follows it with no prop change', () => {
+    const ColorContext = React.createContext('red');
+    const GlobalStyle = createGlobalStyle`
+      body { color: ${() => React.useContext(ColorContext)}; }
+    `;
+    const App = ({ color }: { color: string }) => (
+      <ColorContext.Provider value={color}>
+        <GlobalStyle />
+      </ColorContext.Provider>
+    );
+
+    const { rerender } = render(<App color="red" />);
+    expect(getRenderedCSS()).toEqual(rendered('red'));
+
+    rerender(<App color="blue" />);
+    expect(getRenderedCSS()).toEqual(rendered('blue'));
+  });
+
+  it('holds state with a hook and follows its updates', () => {
+    let setColor: (color: string) => void = () => {};
+    const GlobalStyle = createGlobalStyle`
+      body {
+        color: ${() => {
+          const [color, set] = React.useState('red');
+          setColor = set;
+          return color;
+        }};
+      }
+    `;
+
+    render(<GlobalStyle />);
+    expect(getRenderedCSS()).toEqual(rendered('red'));
+
+    act(() => setColor('blue'));
+    expect(getRenderedCSS()).toEqual(rendered('blue'));
+  });
+
+  it('follows an outside store read with a hook', () => {
+    let color = 'red';
+    const listeners = new Set<() => void>();
+    const subscribe = (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    };
+    const GlobalStyle = createGlobalStyle`
+      body { color: ${() => React.useSyncExternalStore(subscribe, () => color)}; }
+    `;
+
+    render(<GlobalStyle />);
+    expect(getRenderedCSS()).toEqual(rendered('red'));
+
+    act(() => {
+      color = 'blue';
+      for (const listener of listeners) listener();
+    });
+    expect(getRenderedCSS()).toEqual(rendered('blue'));
+  });
+
+  it('reads a hook inside a nested css helper', () => {
+    const ColorContext = React.createContext('red');
+    const nested = css`
+      color: ${() => React.useContext(ColorContext)};
+    `;
+    const GlobalStyle = createGlobalStyle`
+      body { ${nested} }
+    `;
+
+    render(<GlobalStyle />);
+    expect(getRenderedCSS()).toEqual(rendered('red'));
+  });
+
+  it('waits under Suspense for a promise read with `use`', async () => {
+    const color = Promise.resolve('red');
+    const GlobalStyle = createGlobalStyle`
+      body { color: ${() => React.use(color)}; }
+    `;
+
+    await act(async () => {
+      render(
+        <React.Suspense fallback={null}>
+          <GlobalStyle />
+        </React.Suspense>
+      );
+    });
+    expect(getRenderedCSS()).toEqual(rendered('red'));
+  });
+
+  it('runs every interpolation on a render where one has no text form', () => {
+    const GlobalStyle = createGlobalStyle<{ bad: boolean }>`
+      ${p => (p.bad ? Symbol('no text form') : '')}
+      body { color: ${() => React.useState('red')[0]}; }
+    `;
+
+    const { rerender } = render(<GlobalStyle bad={false} />);
+    expect(getRenderedCSS()).toEqual(rendered('red'));
+
+    rerender(<GlobalStyle bad />);
+    expect(getRenderedCSS()).toEqual('');
+
+    rerender(<GlobalStyle bad={false} />);
+    expect(getRenderedCSS()).toEqual(rendered('red'));
+  });
+
+  it('runs a hook in a style object function on every render', () => {
+    const GlobalStyle = createGlobalStyle<{ n: number }>`
+      ${{
+        body: {
+          color: () => {
+            const [color] = React.useState('red');
+            return color;
+          },
+        },
+      }}
+    `;
+
+    const { rerender } = render(<GlobalStyle n={1} />);
+    expect(getRenderedCSS()).toEqual(rendered('red'));
+
+    rerender(<GlobalStyle n={2} />);
+    expect(getRenderedCSS()).toEqual(rendered('red'));
+  });
+
+  it('reads the theme in a style object function, and follows it', () => {
+    const GlobalStyle = createGlobalStyle`
+      ${{ body: { color: (p: { theme: { color: string } }) => p.theme.color } }}
+    `;
+    const App = ({ color }: { color: string }) => (
+      <ThemeProvider theme={{ color }}>
+        <GlobalStyle />
+      </ThemeProvider>
+    );
+
+    const { rerender } = render(<App color="red" />);
+    expect(getRenderedCSS()).toEqual(rendered('red'));
+
+    rerender(<App color="blue" />);
+    expect(getRenderedCSS()).toEqual(rendered('blue'));
+  });
+
+  describe('in the server build', () => {
+    const globals = globalThis as unknown as { __SERVER__: boolean };
+
+    beforeEach(() => {
+      globals.__SERVER__ = true;
+    });
+
+    afterEach(() => {
+      globals.__SERVER__ = false;
+    });
+
+    it('skips the interpolations when no sheet collects what they return', () => {
+      const interpolation = jest.fn(() => 'red');
+      const GlobalStyle = createGlobalStyle`
+        body { color: ${interpolation}; }
+      `;
+
+      expect(renderToString(<GlobalStyle />)).toEqual('');
+      expect(interpolation).not.toHaveBeenCalled();
+    });
+
+    it('runs them when a sheet collects what they return', () => {
+      const interpolation = jest.fn(() => 'red');
+      const GlobalStyle = createGlobalStyle`
+        body { color: ${interpolation}; }
+      `;
+
+      const sheet = new ServerStyleSheet();
+      renderToString(sheet.collectStyles(<GlobalStyle />));
+      sheet.seal();
+      expect(interpolation).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('runs once per render on the client, and picks up a value read outside props', () => {
+    let outside = 'red';
+    const interpolation = jest.fn(() => outside);
+    const GlobalStyle = createGlobalStyle<{ count: number }>`
+      body { color: ${interpolation}; }
+    `;
+
+    const { rerender } = render(<GlobalStyle count={0} />);
+    expect(interpolation).toHaveBeenCalledTimes(1);
+
+    outside = 'blue';
+    rerender(<GlobalStyle count={1} />);
+    expect(interpolation).toHaveBeenCalledTimes(2);
+    expect(getRenderedCSS()).toEqual(rendered('blue'));
+  });
+
+  it('runs once per render into a server sheet, and collects what a hook returned', () => {
+    const ColorContext = React.createContext('red');
+    const interpolation = jest.fn(() => React.useContext(ColorContext));
+    const GlobalStyle = createGlobalStyle`
+      body { color: ${interpolation}; }
+    `;
+
+    const sheet = new ServerStyleSheet();
+    renderToString(sheet.collectStyles(<GlobalStyle />));
+    expect(interpolation).toHaveBeenCalledTimes(1);
+    expect(sheet.getStyleTags()).toEqual(
+      '<style data-styled="true" data-styled-version="JEST_MOCK_VERSION">body {color: red;}/*!sc*/\ndata-styled.g1[id="sc-global-a"]{content:"sc-global-a_R_0_,"}/*!sc*/\n</style>'
+    );
+    sheet.seal();
+  });
+
+  /**
+   * StrictMode runs the render body twice back to back, so a mount records two passes. The two
+   * must call the same hooks, with the interpolation's among them, and so must an update.
+   */
+  it('keeps the hook sequence identical across render passes', () => {
+    const reactHooks = React as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const hookNames = Object.keys(React).filter(
+      key => key.startsWith('use') && typeof reactHooks[key] === 'function'
+    );
+    const originals = new Map<string, (...args: unknown[]) => unknown>();
+    const calls: string[] = [];
+
+    try {
+      for (const name of hookNames) {
+        const original = reactHooks[name];
+        originals.set(name, original);
+        reactHooks[name] = (...args) => {
+          calls.push(name);
+          return original(...args);
+        };
+      }
+
+      const ColorContext = React.createContext('red');
+      const GlobalStyle = createGlobalStyle`
+        body {
+          color: ${() => {
+            React.useId();
+            return React.useContext(ColorContext);
+          }};
+        }
+      `;
+      const App = ({ color }: { color: string }) => (
+        <React.StrictMode>
+          <ColorContext.Provider value={color}>
+            <GlobalStyle />
+          </ColorContext.Provider>
+        </React.StrictMode>
+      );
+
+      const { rerender, unmount } = render(<App color="red" />);
+      const mount = calls.splice(0);
+      rerender(<App color="blue" />);
+      const update = calls.splice(0);
+      unmount();
+
+      // The sheet and theme contexts, then the instance id and adopted-sheet ref, then the interpolation's two hooks,
+      // then the two effects. Anything before the first context is not the component's.
+      const pass = [
+        'useContext',
+        'useContext',
+        'useId',
+        'useRef',
+        'useId',
+        'useContext',
+        'useInsertionEffect',
+        'useInsertionEffect',
+      ];
+      expect(mount.slice(mount.indexOf('useContext'))).toEqual([...pass, ...pass]);
+      expect(update.slice(update.indexOf('useContext'))).toEqual([...pass, ...pass]);
+    } finally {
+      for (const [name, original] of originals) reactHooks[name] = original;
+    }
+  });
+
+  it('skips the interpolations when a parent re-render passes equal props', () => {
+    const interpolation = jest.fn(() => 'red');
+    const GlobalStyle = createGlobalStyle`
+      body { color: ${interpolation}; }
+    `;
+    const Parent = ({ count }: { count: number }) => (
+      <>
+        <span>{count}</span>
+        <GlobalStyle />
+      </>
+    );
+
+    const { rerender } = render(<Parent count={0} />);
+    rerender(<Parent count={1} />);
+    expect(interpolation).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes nothing from a render React throws away', () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const fade = keyframes`
+      from { opacity: 0; }
+    `;
+    const GlobalStyle = createGlobalStyle`
+      body { animation: ${fade} 1s; color: ${() => 'red'}; }
+    `;
+    const Throws = (): React.ReactNode => {
+      throw new Error('discarded');
+    };
+    class Boundary extends React.Component<{ children: React.ReactNode }, { failed: boolean }> {
+      state = { failed: false };
+
+      static getDerivedStateFromError() {
+        return { failed: true };
+      }
+
+      render() {
+        return this.state.failed ? null : this.props.children;
+      }
+    }
+
+    const insertRules = jest.spyOn(StyleSheet.prototype, 'insertRules');
+    render(
+      <Boundary>
+        <GlobalStyle />
+        <Throws />
+      </Boundary>
+    );
+
+    expect(insertRules).not.toHaveBeenCalled();
+    expect(getRenderedCSS()).toEqual('');
+
+    insertRules.mockRestore();
+    consoleError.mockRestore();
+  });
+
+  it('neither recomputes nor writes when a theme change re-renders a static global', () => {
+    const GlobalStyle = createGlobalStyle`
+      body { color: red; }
+    `;
+    const App = ({ mode }: { mode: string }) => (
+      <ThemeProvider theme={{ mode }}>
+        <GlobalStyle />
+      </ThemeProvider>
+    );
+
+    const { rerender } = render(<App mode="light" />);
+    const computeRules = jest.spyOn(WebGlobalStyle.prototype, 'computeRules');
+    const insertRules = jest.spyOn(StyleSheet.prototype, 'insertRules');
+    const clearRules = jest.spyOn(StyleSheet.prototype, 'clearRules');
+
+    rerender(<App mode="dark" />);
+    expect(computeRules).not.toHaveBeenCalled();
+    expect(insertRules).not.toHaveBeenCalled();
+    expect(clearRules).not.toHaveBeenCalled();
+    expect(getRenderedCSS()).toEqual(rendered('red'));
+
+    computeRules.mockRestore();
+    insertRules.mockRestore();
+    clearRules.mockRestore();
+  });
+
+  it('writes a static global to a new sheet when a manager swaps the sheet', () => {
+    const GlobalStyle = createGlobalStyle`
+      body { color: red; }
+    `;
+    const first = new StyleSheet({ isServer: false });
+    const second = new StyleSheet({ isServer: false });
+    const App = ({ sheet }: { sheet: StyleSheet }) => (
+      <StyleSheetManager sheet={sheet}>
+        <GlobalStyle />
+      </StyleSheetManager>
+    );
+
+    const { rerender } = render(<App sheet={first} />);
+    rerender(<App sheet={second} />);
+
+    expect(second.hasNameForId(GlobalStyle.styledComponentId, GlobalStyle.styledComponentId)).toBe(
+      true
+    );
+    expect(liveInstanceCount(first, GlobalStyle.styledComponentId)).toBe(0);
+    expect(liveInstanceCount(second, GlobalStyle.styledComponentId)).toBe(1);
+  });
+});
+
 describe('createGlobalStyle HMR', () => {
   /**
    * Simulate React Fast Refresh "hot patching": the module re-evaluates,
@@ -852,9 +1700,8 @@ describe('createGlobalStyle HMR', () => {
    * the wrapper's fiber.  Swapping the render function mimics Fast Refresh
    * replacing the closure without unmounting.
    *
-   * The fix: including `globalStyle` in the injection effect's deps so
-   * that the new object reference from the re-evaluated module triggers
-   * effect cleanup + re-run.
+   * `globalStyle` in the cleanup effect's deps makes the new object reference
+   * from the re-evaluated module run the cleanup before the next write.
    */
 
   beforeEach(() => {
@@ -875,7 +1722,7 @@ describe('createGlobalStyle HMR', () => {
     const V2 = createGlobalStyle`[data-hmr]{color:blue;}`;
 
     // Extract the inner GlobalStyleComponent from the React.memo wrapper.
-    // This is the function whose closure holds `globalStyle` and `renderStyles`.
+    // This is the function whose closure holds `globalStyle`.
     const innerV1 = (V1 as any).type;
     const innerV2 = (V2 as any).type;
 
@@ -890,8 +1737,7 @@ describe('createGlobalStyle HMR', () => {
     // "HMR patch";swap to V2's render function on the SAME fiber.
     // DynamicRenderer's fiber stays mounted; hooks are preserved.
     // The insertion effect's callback now captures V2's globalStyle.
-    // With fix: deps include globalStyle (new ref) → effect re-runs.
-    // Without fix: deps are [instance, styleSheet] (unchanged) → effect skipped.
+    // Both effects key on `globalStyle`, so a new object runs the cleanup, then the write.
     rerender(<DynamicRenderer renderFn={innerV2} />);
 
     expect(getRenderedCSS()).toMatchInlineSnapshot(`
@@ -983,14 +1829,14 @@ describe('WebGlobalStyle.renderStyles (unit)', () => {
     const gs = new WebGlobalStyle(rules, 'sc-global-eq-test');
     const ctx = { theme: { color: 'red' } } as any;
 
-    // First render;populates instanceRules
-    gs.renderStyles('1', ctx, sheet, mainCompiler);
-    expect(gs.instanceRules.has('1')).toBe(true);
+    // First render;populates the instance entry
+    renderInto(gs, '1', ctx, sheet);
+    expect(getInstance(sheet, gs.componentId, '1')).toBeDefined();
 
     const clearRulesSpy = jest.spyOn(sheet, 'clearRules');
 
     // Second render with same CSS;should hit fast-path and skip rebuildGroup
-    gs.renderStyles('1', ctx, sheet, mainCompiler);
+    renderInto(gs, '1', ctx, sheet);
     expect(clearRulesSpy).not.toHaveBeenCalled();
   });
 
@@ -1003,11 +1849,11 @@ describe('WebGlobalStyle.renderStyles (unit)', () => {
     const gs = new WebGlobalStyle(rules, 'sc-global-diff-test');
 
     // First render
-    gs.renderStyles('1', { theme: { color: 'red' } } as any, sheet, mainCompiler);
+    renderInto(gs, '1', { theme: { color: 'red' } }, sheet);
     const clearRulesSpy = jest.spyOn(sheet, 'clearRules');
 
     // Second render with different CSS;should NOT hit fast-path
-    gs.renderStyles('1', { theme: { color: 'blue' } } as any, sheet, mainCompiler);
+    renderInto(gs, '1', { theme: { color: 'blue' } }, sheet);
     expect(clearRulesSpy).toHaveBeenCalled();
 
     // Verify the new CSS is present
@@ -1031,12 +1877,12 @@ describe('WebGlobalStyle.renderStyles (unit)', () => {
     const ctx = { theme: {} } as any;
 
     // First render;one rule
-    gs.renderStyles('1', ctx, sheet, mainCompiler);
+    renderInto(gs, '1', ctx, sheet);
     const clearRulesSpy = jest.spyOn(sheet, 'clearRules');
 
     // Add extra rule content and re-render
     extraRule = 'div { background: green; }';
-    gs.renderStyles('1', ctx, sheet, mainCompiler);
+    renderInto(gs, '1', ctx, sheet);
     expect(clearRulesSpy).toHaveBeenCalled();
   });
 
@@ -1051,12 +1897,35 @@ describe('WebGlobalStyle.renderStyles (unit)', () => {
     const ctx = { theme: { color: 'red' } } as any;
 
     // First render
-    gs.renderStyles('1', ctx, serverSheet, mainCompiler);
+    renderInto(gs, '1', ctx, serverSheet);
     const clearRulesSpy = jest.spyOn(serverSheet, 'clearRules');
 
     // Same CSS;server must always rebuild (clearTag invalidates DOM)
-    gs.renderStyles('1', ctx, serverSheet, mainCompiler);
+    renderInto(gs, '1', ctx, serverSheet);
     expect(clearRulesSpy).toHaveBeenCalled();
+  });
+
+  it('replaces an instance rendered repeatedly into one server collection', () => {
+    const serverSheet = new StyleSheet({ isServer: true });
+    const gs = new WebGlobalStyle(
+      css`
+        body {
+          color: ${(p: { theme: { color: string } }) => p.theme.color};
+        }
+      `,
+      'sc-global-repeat-test'
+    );
+
+    const render = (instance: string, color: string) =>
+      renderInto(gs, instance, { theme: { color } }, serverSheet);
+
+    render('1', 'a');
+    render('2', 'b');
+    render('1', 'c');
+
+    expect(getGroup(serverSheet.getTag(), groupForId(gs.componentId))).toBe(
+      'body {color: c;}/*!sc*/\nbody {color: b;}/*!sc*/\n'
+    );
   });
 
   it('static global style skips re-render entirely when name is already registered', () => {
@@ -1069,7 +1938,7 @@ describe('WebGlobalStyle.renderStyles (unit)', () => {
     const ctx = { theme: {} } as any;
 
     // First render;inserts rules
-    gs.renderStyles('1', ctx, sheet, mainCompiler);
+    renderInto(gs, '1', ctx, sheet);
     expect(sheet.toString()).toMatchInlineSnapshot(`
       "body {background: pink;}/*!sc*/
       data-styled.g1[id="sc-global-static-test"]{content:"sc-global-static-test,"}/*!sc*/
@@ -1079,11 +1948,11 @@ describe('WebGlobalStyle.renderStyles (unit)', () => {
     const insertSpy = jest.spyOn(sheet, 'insertRules');
 
     // Second render;name already registered, should skip
-    gs.renderStyles('1', ctx, sheet, mainCompiler);
+    renderInto(gs, '1', ctx, sheet);
     expect(insertSpy).not.toHaveBeenCalled();
   });
 
-  it('static rehydrated style populates instanceRules cache for rebuild', () => {
+  it('static rehydrated style populates the instance entry for rebuild', () => {
     const rules = css`
       body {
         background: teal;
@@ -1093,22 +1962,113 @@ describe('WebGlobalStyle.renderStyles (unit)', () => {
     const ctx = { theme: {} } as any;
 
     // First render;inserts rules and populates cache
-    gs.renderStyles('1', ctx, sheet, mainCompiler);
-    expect(gs.instanceRules.has('1')).toBe(true);
-    const entry1 = gs.instanceRules.get('1')!;
+    renderInto(gs, '1', ctx, sheet);
+    const entry1 = getInstance(sheet, gs.componentId, '1');
+    expect(entry1).toBeDefined();
 
-    // Simulate rehydration: name is registered but instanceRules is cleared
-    gs.instanceRules.clear();
-    expect(gs.instanceRules.has('1')).toBe(false);
+    // Simulate rehydration: name is registered but the instance entry is gone
+    deleteInstance(sheet, gs.componentId, '1');
+    expect(getInstance(sheet, gs.componentId, '1')).toBeUndefined();
 
     // Re-render;should repopulate cache from computation (not re-insert)
     const insertSpy = jest.spyOn(sheet, 'insertRules');
-    gs.renderStyles('1', ctx, sheet, mainCompiler);
-    expect(gs.instanceRules.has('1')).toBe(true);
+    renderInto(gs, '1', ctx, sheet);
     expect(insertSpy).not.toHaveBeenCalled();
 
     // Cache should match original
-    expect(gs.instanceRules.get('1')!.rules).toEqual(entry1.rules);
+    expect(getInstance(sheet, gs.componentId, '1')?.rules).toEqual(entry1?.rules);
+  });
+
+  it('hydrating one dynamic global instance does not clear still-unhydrated SSR sibling instances', () => {
+    const browserSheet = new StyleSheet({ isServer: false });
+    const id = 'sc-global-hydrate-sibling';
+    const rule1 = 'body { color: red; }';
+    const rule2 = 'html { color: blue; }';
+    browserSheet.insertRules(id, id + '1', [rule1]);
+    browserSheet.insertRules(id, id + '2', [rule2]);
+
+    const clearSpy = jest.spyOn(browserSheet, 'clearRules');
+    writeInstance(browserSheet, id, '1', {
+      keyframes: [],
+      name: id + '1',
+      rules: [rule1],
+    });
+
+    expect(clearSpy).not.toHaveBeenCalled();
+    expect(browserSheet.hasNameForId(id, id + '2')).toBe(true);
+    expect(getInstance(browserSheet, id, '1')?.rules).toEqual([rule1]);
+  });
+
+  it('rebuilds a dynamic global instance after clearTag even when its name is still registered', () => {
+    const browserSheet = new StyleSheet({ isServer: false });
+    const id = 'sc-global-clear-tag-remount';
+    const rule = 'body { color: red; }';
+    writeInstance(browserSheet, id, '1', {
+      keyframes: [],
+      name: id + '1',
+      rules: [rule],
+    });
+    expect(browserSheet.toString()).toContain('color: red');
+
+    browserSheet.clearTag();
+    deleteInstance(browserSheet, id, '1');
+    expect(browserSheet.hasNameForId(id, id + '1')).toBe(true);
+
+    writeInstance(browserSheet, id, '1', {
+      keyframes: [],
+      name: id + '1',
+      rules: [rule],
+    });
+    expect(browserSheet.toString()).toContain('color: red');
+  });
+
+  it('rebuilds a hydrated dynamic global instance when its rules differ from SSR', () => {
+    const browserSheet = new StyleSheet({ isServer: false });
+    const id = 'sc-global-hydrate-mismatch';
+    const ssrRule = 'body { color: red; }';
+    const clientRule = 'body { color: green; }';
+    browserSheet.insertRules(id, id + '1', [ssrRule]);
+
+    writeInstance(browserSheet, id, '1', {
+      keyframes: [],
+      name: id + '1',
+      rules: [clientRule],
+    });
+
+    expect(browserSheet.toString()).toContain('color: green');
+    expect(browserSheet.toString()).not.toContain('color: red');
+  });
+
+  it('clears stale SSR rules when a hydrated dynamic global instance computes empty rules', () => {
+    const browserSheet = new StyleSheet({ isServer: false });
+    const id = 'sc-global-hydrate-empty';
+    const ssrRule = 'body { color: red; }';
+    browserSheet.insertRules(id, id + '1', [ssrRule]);
+
+    writeInstance(browserSheet, id, '1', {
+      keyframes: [],
+      name: id + '1',
+      rules: [],
+    });
+
+    expect(browserSheet.toString()).not.toContain('color: red');
+  });
+
+  it('clears stale SSR rules when a hydrated dynamic global instance computes a subset of SSR rules', () => {
+    const browserSheet = new StyleSheet({ isServer: false });
+    const id = 'sc-global-hydrate-subset';
+    const baseRule = 'body { color: black; }';
+    const extraRule = 'body { background: black; }';
+    browserSheet.insertRules(id, id + '1', [baseRule, extraRule]);
+
+    writeInstance(browserSheet, id, '1', {
+      keyframes: [],
+      name: id + '1',
+      rules: [baseRule],
+    });
+
+    expect(browserSheet.toString()).toContain('color: black');
+    expect(browserSheet.toString()).not.toContain('background: black');
   });
 
   it('removeStyles triggers rebuildGroup with surviving instances', () => {
@@ -1120,9 +2080,9 @@ describe('WebGlobalStyle.renderStyles (unit)', () => {
     const gs = new WebGlobalStyle(rules, 'sc-global-remove-test');
 
     // Mount two instances
-    gs.renderStyles('1', { theme: { color: 'red' } } as any, sheet, mainCompiler);
-    gs.renderStyles('2', { theme: { color: 'blue' } } as any, sheet, mainCompiler);
-    expect(gs.instanceRules.size).toBe(2);
+    renderInto(gs, '1', { theme: { color: 'red' } }, sheet);
+    renderInto(gs, '2', { theme: { color: 'blue' } }, sheet);
+    expect(liveInstanceCount(sheet, gs.componentId)).toBe(2);
     expect(sheet.toString()).toMatchInlineSnapshot(`
       "body {color: red;}/*!sc*/
       body {color: blue;}/*!sc*/
@@ -1132,7 +2092,7 @@ describe('WebGlobalStyle.renderStyles (unit)', () => {
 
     // Remove instance 1;instance 2 should survive
     gs.removeStyles('1', sheet);
-    expect(gs.instanceRules.size).toBe(1);
+    expect(liveInstanceCount(sheet, gs.componentId)).toBe(1);
     expect(sheet.toString()).toMatchInlineSnapshot(`
       "body {color: blue;}/*!sc*/
       data-styled.g1[id="sc-global-remove-test"]{content:"sc-global-remove-test2,"}/*!sc*/
@@ -1141,8 +2101,30 @@ describe('WebGlobalStyle.renderStyles (unit)', () => {
 
     // Remove instance 2;all gone
     gs.removeStyles('2', sheet);
-    expect(gs.instanceRules.size).toBe(0);
+    expect(liveInstanceCount(sheet, gs.componentId)).toBe(0);
     expect(sheet.toString()).toBe('');
+  });
+
+  it('deleteInstance returns surviving instance map until the last instance is removed', () => {
+    const rules = css`
+      body {
+        color: ${(p: { theme: { color: string } }) => p.theme.color};
+      }
+    `;
+    const gs = new WebGlobalStyle(rules, 'sc-global-delete-return-test');
+
+    expect(deleteInstance(sheet, gs.componentId, 'missing')).toBeUndefined();
+
+    renderInto(gs, '1', { theme: { color: 'red' } }, sheet);
+    renderInto(gs, '2', { theme: { color: 'blue' } }, sheet);
+
+    const remaining = deleteInstance(sheet, gs.componentId, '1');
+    expect(remaining).toBeInstanceOf(Map);
+    expect(remaining?.size).toBe(1);
+    expect(remaining?.has('2')).toBe(true);
+
+    expect(deleteInstance(sheet, gs.componentId, '2')).toBeUndefined();
+    expect(deleteInstance(sheet, gs.componentId, '2')).toBeUndefined();
   });
 
   it('does not accumulate style rules across render/unmount cycles (#5674)', () => {
@@ -1159,13 +2141,13 @@ describe('WebGlobalStyle.renderStyles (unit)', () => {
 
     for (let i = 1; i <= 10; i++) {
       const id = String(i);
-      gs.renderStyles(id, ctx, sheet, mainCompiler);
+      renderInto(gs, id, ctx, sheet);
       gs.removeStyles(id, sheet);
     }
 
     // After 10 render/remove cycles, all rules should be cleaned up.
     // The bug: renderStyles without removeStyles accumulated rules unboundedly.
-    expect(gs.instanceRules.size).toBe(0);
+    expect(liveInstanceCount(sheet, gs.componentId)).toBe(0);
     expect(sheet.toString()).toBe('');
   });
 });
@@ -1327,5 +2309,663 @@ describe('createGlobalStyle rebuildGroup on cleanup (#5730)', () => {
         --token: 1;
       }"
     `);
+  });
+});
+
+/**
+ * `JSON.stringify` drops functions, so two global styles can hash to one id.
+ * Global styles that share an id must keep each other's CSS when one of them
+ * mounts, updates, or unmounts.
+ */
+describe('createGlobalStyle sharing an id', () => {
+  type GlobalComponent = React.ComponentType<Record<string, never>> & {
+    styledComponentId: string;
+  };
+
+  interface Shape {
+    make: () => readonly [GlobalComponent, GlobalComponent];
+    name: string;
+    tokens: readonly [string, string];
+  }
+
+  const shapes: readonly Shape[] = [
+    {
+      name: 'static text that differs',
+      tokens: ['--a', '--b'],
+      make: () => [createGlobalStyle`html { --a: 1; }`, createGlobalStyle`html { --b: 1; }`],
+    },
+    {
+      name: 'a single function interpolation',
+      tokens: ['--a', '--b'],
+      make: () => [
+        createGlobalStyle`${() => 'html { --a: 1; }'}`,
+        createGlobalStyle`${() => 'html { --b: 1; }'}`,
+      ],
+    },
+    {
+      name: 'several functions and different static text',
+      tokens: ['--a', '--b'],
+      make: () => [
+        createGlobalStyle`html { --a: ${() => '1'}; --c: ${() => '2'}; }`,
+        createGlobalStyle`html { --b: ${() => '3'}; --d: ${() => '4'}; }`,
+      ],
+    },
+    {
+      name: 'several functions and the same static text',
+      tokens: ['red', 'black'],
+      make: () => [
+        createGlobalStyle`html { color: ${() => 'red'}; background: ${() => 'blue'}; }`,
+        createGlobalStyle`html { color: ${() => 'black'}; background: ${() => 'white'}; }`,
+      ],
+    },
+    {
+      name: 'a function inside different static text',
+      tokens: ['--a', '--b'],
+      make: () => [
+        createGlobalStyle`html { --a: ${() => 1}; }`,
+        createGlobalStyle`html { --b: ${() => 1}; }`,
+      ],
+    },
+    {
+      name: 'a function inside the same static text',
+      tokens: ['red', 'blue'],
+      make: () => [
+        createGlobalStyle`html { color: ${() => 'red'}; }`,
+        createGlobalStyle`html { color: ${() => 'blue'}; }`,
+      ],
+    },
+    {
+      name: 'a nested css helper that is only a function',
+      tokens: ['--a', '--b'],
+      make: () => [
+        createGlobalStyle`${css`${() => 'html { --a: 1; }'}`}`,
+        createGlobalStyle`${css`${() => 'html { --b: 1; }'}`}`,
+      ],
+    },
+    {
+      name: 'a nested css helper with different static text',
+      tokens: ['--a', '--b'],
+      make: () => [
+        createGlobalStyle`${css`html { --a: 1; }`}`,
+        createGlobalStyle`${css`html { --b: 1; }`}`,
+      ],
+    },
+    {
+      name: 'a nested css helper with the same static text',
+      tokens: ['red', 'blue'],
+      make: () => [
+        createGlobalStyle`${css`html { color: ${() => 'red'}; }`}`,
+        createGlobalStyle`${css`html { color: ${() => 'blue'}; }`}`,
+      ],
+    },
+    {
+      name: 'the function argument form',
+      tokens: ['--a', '--b'],
+      make: () => [
+        createGlobalStyle(() => 'html { --a: 1; }'),
+        createGlobalStyle(() => 'html { --b: 1; }'),
+      ],
+    },
+    {
+      name: 'object styles with different custom properties',
+      tokens: ['--a', '--b'],
+      make: () => [
+        createGlobalStyle({ html: { '--a': () => '1' } }),
+        createGlobalStyle({ html: { '--b': () => '1' } }),
+      ],
+    },
+    {
+      name: 'object styles with the same static text',
+      tokens: ['red', 'blue'],
+      make: () => [
+        createGlobalStyle({ html: { color: () => 'red' } }),
+        createGlobalStyle({ html: { color: () => 'blue' } }),
+      ],
+    },
+    {
+      name: 'the same function passed to two calls',
+      tokens: ['--shared', '--shared'],
+      make: () => {
+        const fn = () => 'html { --shared: 1; }';
+        return [createGlobalStyle`${fn}`, createGlobalStyle`${fn}`];
+      },
+    },
+    {
+      name: 'a factory that closes over different values',
+      tokens: ['--fact-a', '--fact-b'],
+      make: () => {
+        const make = (token: string) => createGlobalStyle`${() => `html { ${token}: 1; }`}`;
+        return [make('--fact-a'), make('--fact-b')];
+      },
+    },
+    {
+      name: 'styled component selectors',
+      tokens: ['--a', '--b'],
+      make: () => {
+        const Button = styled.button`color: red;`;
+        const Link = styled.a`color: blue;`;
+        return [createGlobalStyle`${Button} { --a: 1; }`, createGlobalStyle`${Link} { --b: 1; }`];
+      },
+    },
+    {
+      name: 'keyframes interpolations',
+      tokens: ['--a', '--b'],
+      make: () => {
+        const fade = keyframes`from { opacity: 0; }`;
+        const rise = keyframes`from { opacity: 1; }`;
+        return [
+          createGlobalStyle`html { animation-name: ${fade}; --a: 1; }`,
+          createGlobalStyle`html { animation-name: ${rise}; --b: 1; }`,
+        ];
+      },
+    },
+  ];
+
+  beforeEach(() => {
+    resetStyled();
+  });
+
+  it.each(shapes)('$name keeps both rules on the client', ({ make, tokens }) => {
+    const [First, Second] = make();
+
+    function App({ showFirst, showSecond }: { showFirst: boolean; showSecond: boolean }) {
+      return (
+        <>
+          {showFirst ? <First /> : null}
+          {showSecond ? <Second /> : null}
+        </>
+      );
+    }
+
+    const view = render(<App showFirst showSecond />);
+    expect(getRenderedCSS()).toContain(tokens[0]);
+    expect(getRenderedCSS()).toContain(tokens[1]);
+
+    view.rerender(<App showFirst showSecond={false} />);
+    expect(getRenderedCSS()).toContain(tokens[0]);
+    if (tokens[0] !== tokens[1]) {
+      expect(getRenderedCSS()).not.toContain(tokens[1]);
+    }
+
+    view.rerender(<App showFirst={false} showSecond />);
+    expect(getRenderedCSS()).toContain(tokens[1]);
+    if (tokens[0] !== tokens[1]) {
+      expect(getRenderedCSS()).not.toContain(tokens[0]);
+    }
+
+    view.unmount();
+    expect(getRenderedCSS()).not.toContain(tokens[0]);
+    expect(getRenderedCSS()).not.toContain(tokens[1]);
+  });
+
+  it.each(shapes)('$name keeps both rules in SSR', ({ make, tokens }) => {
+    const [First, Second] = make();
+    const sheet = new ServerStyleSheet();
+    renderToString(
+      sheet.collectStyles(
+        <>
+          <First />
+          <Second />
+        </>
+      )
+    );
+    const tags = sheet.getStyleTags();
+
+    expect(tags).toContain(tokens[0]);
+    expect(tags).toContain(tokens[1]);
+  });
+
+  it('dedupes two calls that have the same static text, and dedupes two mounts of one component', () => {
+    const First = createGlobalStyle`html { --a: 1; }`;
+    const Second = createGlobalStyle`html { --a: 1; }`;
+    expect(First.styledComponentId).toBe(Second.styledComponentId);
+
+    const { rerender, unmount } = render(
+      <>
+        <First />
+        <Second />
+      </>
+    );
+    expect(getRenderedCSS().match(/--a/g)).toHaveLength(1);
+
+    const One = createGlobalStyle`html { --once: 1; }`;
+    function Mounts({ count }: { count: number }) {
+      return (
+        <>
+          {count > 0 ? <One /> : null}
+          {count > 1 ? <One /> : null}
+        </>
+      );
+    }
+    rerender(<Mounts count={2} />);
+    expect(getRenderedCSS()).toContain('--once');
+    expect(getRenderedCSS().match(/--once/g)).toHaveLength(1);
+    rerender(<Mounts count={1} />);
+    expect(getRenderedCSS()).toContain('--once');
+    rerender(<Mounts count={0} />);
+    expect(getRenderedCSS()).not.toContain('--once');
+    unmount();
+  });
+
+  it('keeps each mount of one dynamic global style when the other unmounts', () => {
+    const GlobalStyle = createGlobalStyle<{ token: string }>`
+      html { ${props => props.token}: 1; }
+    `;
+
+    function App({ showFirst, showSecond }: { showFirst: boolean; showSecond: boolean }) {
+      return (
+        <>
+          {showFirst ? <GlobalStyle token="--dyn-a" /> : null}
+          {showSecond ? <GlobalStyle token="--dyn-b" /> : null}
+        </>
+      );
+    }
+
+    const view = render(<App showFirst showSecond />);
+    expect(getRenderedCSS()).toContain('--dyn-a');
+    expect(getRenderedCSS()).toContain('--dyn-b');
+    view.rerender(<App showFirst showSecond={false} />);
+    expect(getRenderedCSS()).toContain('--dyn-a');
+    expect(getRenderedCSS()).not.toContain('--dyn-b');
+    view.rerender(<App showFirst={false} showSecond />);
+    expect(getRenderedCSS()).toContain('--dyn-b');
+    expect(getRenderedCSS()).not.toContain('--dyn-a');
+    view.unmount();
+    expect(getRenderedCSS()).not.toContain('--dyn-a');
+  });
+
+  it('dedupes two calls that interpolate the same styled component', () => {
+    const Button = styled.button`color: red;`;
+    const First = createGlobalStyle`${Button} { --btn: 1; }`;
+    const Second = createGlobalStyle`${Button} { --btn: 1; }`;
+
+    expect(First.styledComponentId).toBe(Second.styledComponentId);
+
+    render(
+      <>
+        <First />
+        <Second />
+      </>
+    );
+    expect(getRenderedCSS().match(/--btn/g)).toHaveLength(1);
+  });
+
+  it('dedupes two calls that interpolate the same keyframes value', () => {
+    const fade = keyframes`from { opacity: 0; }`;
+    const First = createGlobalStyle`html { animation-name: ${fade}; --k: 1; }`;
+    const Second = createGlobalStyle`html { animation-name: ${fade}; --k: 1; }`;
+
+    expect(First.styledComponentId).toBe(Second.styledComponentId);
+
+    render(
+      <>
+        <First />
+        <Second />
+      </>
+    );
+    expect(getRenderedCSS().match(/--k/g)).toHaveLength(1);
+  });
+
+  it.each(['Infinity', 'NaN'] as const)(
+    'keeps a static %s slot when a function body stringifies the same way',
+    slotName => {
+      const slot = slotName === 'Infinity' ? Infinity : NaN;
+      const Static = createGlobalStyle`html { color: red; z-index: ${slot}; }`;
+      const Dynamic = createGlobalStyle`html { color: red; z-index: ${() => 1}; }`;
+
+      function App({ showDynamic }: { showDynamic: boolean }) {
+        return (
+          <>
+            <Static />
+            {showDynamic ? <Dynamic /> : null}
+          </>
+        );
+      }
+
+      const view = render(<App showDynamic />);
+      expect(getRenderedCSS()).toContain('red');
+
+      view.rerender(<App showDynamic={false} />);
+      expect(getRenderedCSS()).toContain('red');
+
+      view.unmount();
+      expect(getRenderedCSS()).not.toContain('red');
+    }
+  );
+
+  it('paints the later mounted global style on top', () => {
+    const Red = createGlobalStyle`${() => 'html { color: red; }'}`;
+    const Blue = createGlobalStyle`${() => 'html { color: blue; }'}`;
+    const view = render(
+      <>
+        <Red />
+        <Blue />
+      </>
+    );
+    const redThenBlue = getRenderedCSS();
+    expect(redThenBlue.indexOf('red')).toBeLessThan(redThenBlue.indexOf('blue'));
+    view.unmount();
+
+    render(
+      <>
+        <Blue />
+        <Red />
+      </>
+    );
+    const blueThenRed = getRenderedCSS();
+    expect(blueThenRed.indexOf('blue')).toBeLessThan(blueThenRed.indexOf('red'));
+  });
+
+  it('the most recently mounted same-id global wins after a remount', () => {
+    const First = createGlobalStyle<{ v: string }>(p => `body { color: ${p.v}; }`);
+    const Second = createGlobalStyle<{ v: string }>(p => `body { color: ${p.v}x; }`);
+    expect(First.styledComponentId).toBe(Second.styledComponentId);
+
+    function App({ show }: { show: boolean }) {
+      return (
+        <>
+          {show && <First v="first" />}
+          <Second v="second" />
+        </>
+      );
+    }
+
+    const view = render(<App show />);
+    const before = getRenderedCSS();
+    expect(before.indexOf('first')).toBeGreaterThanOrEqual(0);
+    expect(before.indexOf('first')).toBeLessThan(before.indexOf('second'));
+
+    view.rerender(<App show={false} />);
+    view.rerender(<App show />);
+
+    const after = getRenderedCSS();
+    expect(after.indexOf('second')).toBeGreaterThanOrEqual(0);
+    expect(after.indexOf('second')).toBeLessThan(after.indexOf('first'));
+  });
+
+  it('keeps a same-id global in place when its props change', () => {
+    const First = createGlobalStyle<{ v: string }>(p => `body { color: ${p.v}; }`);
+    const Second = createGlobalStyle<{ v: string }>(p => `body { color: ${p.v}x; }`);
+
+    function App({ v }: { v: string }) {
+      return (
+        <>
+          <First v={v} />
+          <Second v="second" />
+        </>
+      );
+    }
+
+    const view = render(<App v="first" />);
+    view.rerender(<App v="updated" />);
+
+    const css = getRenderedCSS();
+    expect(css).not.toContain('first');
+    expect(css.indexOf('updated')).toBeGreaterThanOrEqual(0);
+    expect(css.indexOf('updated')).toBeLessThan(css.indexOf('second'));
+  });
+
+  it('collects every mount of one dynamic global through a ServerStyleSheet', () => {
+    const GlobalStyle = createGlobalStyle<{ token: string }>`
+      html { ${props => props.token}: 1; }
+    `;
+    const sheet = new ServerStyleSheet();
+    renderToString(
+      sheet.collectStyles(
+        <>
+          <GlobalStyle token="--mount-a" />
+          <GlobalStyle token="--mount-b" />
+        </>
+      )
+    );
+    const tags = sheet.getStyleTags();
+    sheet.seal();
+
+    expect(tags).toContain('--mount-a');
+    expect(tags).toContain('--mount-b');
+  });
+
+  it('keeps the unchanged mount when one mount re-renders against a server sheet', () => {
+    const GlobalStyle = createGlobalStyle<{ token: string }>`
+      html { ${props => props.token}: 1; }
+    `;
+    const serverSheet = new ServerStyleSheet().instance;
+
+    function App({ first }: { first: string }) {
+      return (
+        <StyleSheetManager sheet={serverSheet}>
+          <GlobalStyle token={first} />
+          <GlobalStyle token="--second" />
+        </StyleSheetManager>
+      );
+    }
+
+    const view = render(<App first="--old" />);
+    view.rerender(<App first="--new" />);
+
+    expect(getGroup(serverSheet.getTag(), groupForId(GlobalStyle.styledComponentId))).toBe(
+      'html {--new: 1;}/*!sc*/\nhtml {--second: 1;}/*!sc*/\n'
+    );
+  });
+
+  it('keeps the shared static rule when one of two identical static calls unmounts', () => {
+    const First = createGlobalStyle`html { --keep: 1; }`;
+    const Second = createGlobalStyle`html { --keep: 1; }`;
+    expect(First.styledComponentId).toBe(Second.styledComponentId);
+
+    function App({ showFirst, showSecond }: { showFirst: boolean; showSecond: boolean }) {
+      return (
+        <>
+          {showFirst ? <First /> : null}
+          {showSecond ? <Second /> : null}
+        </>
+      );
+    }
+
+    const view = render(<App showFirst showSecond />);
+    expect(getRenderedCSS()).toContain('--keep');
+
+    view.rerender(<App showFirst={false} showSecond />);
+    expect(getRenderedCSS()).toContain('--keep');
+
+    view.rerender(<App showFirst={false} showSecond={false} />);
+    expect(getRenderedCSS()).not.toContain('--keep');
+  });
+
+  it('injects once per mounted instance of one function-bodied global', () => {
+    const GlobalStyle = createGlobalStyle`html { --dup: ${() => 1}; }`;
+
+    render(
+      <>
+        <GlobalStyle />
+        <GlobalStyle />
+      </>
+    );
+
+    expect(getRenderedCSS().match(/--dup/g)).toHaveLength(2);
+  });
+
+  it('releases the shared entries once the last instance unmounts', () => {
+    const First = createGlobalStyle`${() => 'html { --a: 1; }'}`;
+    const Second = createGlobalStyle`${() => 'html { --b: 1; }'}`;
+    expect(First.styledComponentId).toBe(Second.styledComponentId);
+
+    const view = render(
+      <>
+        <First />
+        <Second />
+      </>
+    );
+    expect(liveInstanceCount(mainSheet, First.styledComponentId)).toBe(2);
+
+    view.unmount();
+    expect(liveInstanceCount(mainSheet, First.styledComponentId)).toBe(0);
+  });
+
+  it('keeps same-id globals on different sheets out of each other', () => {
+    const one = new WebGlobalStyle(css`${() => 'html { --one: 1; }'}`, 'sc-global-two-sheets');
+    const two = new WebGlobalStyle(
+      css`${(p: { v: string }) => `html { --two: ${p.v}; }`}`,
+      'sc-global-two-sheets'
+    );
+    const sheetA = new StyleSheet({ isServer: false });
+    const sheetB = new StyleSheet({ isServer: false });
+    const group = groupForId('sc-global-two-sheets');
+    const ctx = (v: string) => ({ theme: {}, v }) as any;
+
+    // Both globals mount instance '1', each on its own sheet.
+    renderInto(one, '1', ctx('a'), sheetA);
+    renderInto(two, '1', ctx('a'), sheetB);
+    expect(getGroup(sheetA.getTag(), group)).toBe('html {--one: 1;}/*!sc*/\n');
+    expect(getGroup(sheetB.getTag(), group)).toBe('html {--two: a;}/*!sc*/\n');
+
+    // Removing A's instance '1' leaves B's instance '1' registered, so the
+    // rebuild that a second instance on B triggers restores both.
+    one.removeStyles('1', sheetA);
+    expect(getGroup(sheetA.getTag(), group)).toBe('');
+    expect(getGroup(sheetB.getTag(), group)).toBe('html {--two: a;}/*!sc*/\n');
+
+    renderInto(two, '2', ctx('b'), sheetB);
+    expect(getGroup(sheetB.getTag(), group)).toBe(
+      'html {--two: a;}/*!sc*/\nhtml {--two: b;}/*!sc*/\n'
+    );
+
+    two.removeStyles('1', sheetB);
+    two.removeStyles('2', sheetB);
+    expect(getGroup(sheetB.getTag(), group)).toBe('');
+  });
+
+  it('updates a global whose only function sits in a nested css helper when its props change', () => {
+    const GlobalStyle = createGlobalStyle<{ $c: string }>`${css`body { color: ${p => p.$c}; }`}`;
+
+    const view = render(<GlobalStyle $c="red" />);
+    expect(getRenderedCSS()).toMatchInlineSnapshot(`
+      "body {
+        color: red;
+      }"
+    `);
+
+    view.rerender(<GlobalStyle $c="blue" />);
+    expect(getRenderedCSS()).toMatchInlineSnapshot(`
+      "body {
+        color: blue;
+      }"
+    `);
+  });
+
+  it('applies two nested-helper globals that share an id and read their own props', () => {
+    const First = createGlobalStyle<{ $a: string }>`${css`body { color: ${p => p.$a}; }`}`;
+    const Second = createGlobalStyle<{ $b: string }>`${css`body { color: ${p => p.$b}; }`}`;
+    expect(First.styledComponentId).toBe(Second.styledComponentId);
+
+    const view = render(
+      <>
+        <First $a="red" />
+        <Second $b="blue" />
+      </>
+    );
+    expect(getRenderedCSS()).toContain('red');
+    expect(getRenderedCSS()).toContain('blue');
+
+    view.rerender(
+      <>
+        <First $a="green" />
+        <Second $b="blue" />
+      </>
+    );
+    expect(getRenderedCSS()).toContain('green');
+    expect(getRenderedCSS()).toContain('blue');
+    expect(getRenderedCSS()).not.toContain('red');
+  });
+
+  it('hydrates server markup without duplicating rules when globals are created in the opposite order', () => {
+    const body = (name: string) => () => `html { --${name}: 1; }`;
+
+    // Server module evaluation order: alpha, then beta.
+    const serverAlpha = createGlobalStyle`${body('alpha')}`;
+    const serverBeta = createGlobalStyle`${body('beta')}`;
+    const sheet = new ServerStyleSheet();
+    renderToString(
+      sheet.collectStyles(
+        <>
+          {React.createElement(serverAlpha)}
+          {React.createElement(serverBeta)}
+        </>
+      )
+    );
+    const serverTags = sheet.getStyleTags();
+    expect(serverTags).toContain('--alpha');
+    expect(serverTags).toContain('--beta');
+    const [serverStyle] = sheet.getStyleElement();
+    sheet.seal();
+
+    resetStyled();
+    const { dangerouslySetInnerHTML, ...serverAttributes } = serverStyle.props;
+    const serverTag = document.createElement('style');
+    Object.entries<string>(serverAttributes).forEach(([name, value]) => {
+      serverTag.setAttribute(name, value);
+    });
+    serverTag.textContent = dangerouslySetInnerHTML.__html;
+    document.head.appendChild(serverTag);
+    rehydrateTestStyles();
+
+    // Client module evaluation order is reversed.
+    const clientBeta = createGlobalStyle`${body('beta')}`;
+    const clientAlpha = createGlobalStyle`${body('alpha')}`;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+
+    let root: ReturnType<typeof hydrateRoot> | undefined;
+    act(() => {
+      root = hydrateRoot(
+        container,
+        <>
+          {React.createElement(clientAlpha)}
+          {React.createElement(clientBeta)}
+        </>
+      );
+    });
+
+    const rendered = getRenderedCSS();
+    expect(rendered.match(/--alpha/g)).toHaveLength(1);
+    expect(rendered.match(/--beta/g)).toHaveLength(1);
+    expect(rendered.indexOf('--alpha')).toBeLessThan(rendered.indexOf('--beta'));
+
+    act(() => root?.unmount());
+    container.remove();
+  });
+
+  it('supports bigint interpolations without throwing during id generation', () => {
+    const Component = createGlobalStyle`body { z-index: ${10n as unknown as number}; }`;
+    render(<Component />);
+    expect(getRenderedCSS()).toBe('body {\n  z-index: 10;\n}');
+  });
+});
+
+describe('WebGlobalStyle.isStatic', () => {
+  const Button = styled.button`color: red;`;
+  const fade = keyframes`from { opacity: 0; }`;
+
+  it.each([
+    ['plain text', css`html { color: red; }`, true],
+    ['a top-level function', css`html { color: ${() => 'red'}; }`, false],
+    ['a function in a nested css helper', css`${css`html { color: ${() => 'red'}; }`}`, false],
+    [
+      'a function in a doubly nested css helper',
+      css`${css`${css`html { color: ${() => 'red'}; }`}`}`,
+      false,
+    ],
+    ['a nested css helper with only text', css`${css`html { color: red; }`}`, true],
+    ['a styled component interpolation', css`${Button} { color: red; }`, true],
+    ['a styled component in a nested css helper', css`${css`${Button} { color: red; }`}`, true],
+    ['a keyframes interpolation', css`html { animation-name: ${fade}; }`, true],
+    ['a style object with only text', css`${{ html: { color: 'red' } }}`, true],
+    ['a function in a style object', css`${{ color: () => 'red' }}`, false],
+    ['a function deep in a style object', css`${{ html: { color: () => 'red' } }}`, false],
+    ['a top-level object with a function', css({ html: { color: () => 'red' } }), false],
+    ['a plain array with only strings', css`${['html { color: red; }']}`, true],
+    ['a plain array with a function', css`${['html { color: ', () => 'red', '; }']}`, false],
+  ])('classifies %s', (_name, rules, expected) => {
+    expect(new WebGlobalStyle(rules, 'sc-global-static-classify').isStatic).toBe(expected);
   });
 });

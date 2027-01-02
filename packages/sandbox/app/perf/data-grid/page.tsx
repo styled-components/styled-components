@@ -69,12 +69,12 @@ export default function DataGridPage() {
   const [filter, setFilter] = useState('');
   const [live, setLive] = useState(true);
   const [isPending, startTransition] = useTransition();
-  const { timings, markStart, clear } = useRenderTimer();
   const pollSample = useRef(0);
 
   /** Defer the heavy grid so filter keystrokes commit without waiting on cell work. */
   const deferredCells = useDeferredValue(cells);
   const gridPending = isPending || deferredCells !== cells;
+  const { timings, markStart, clear } = useRenderTimer(50, gridPending);
 
   const poll = useCallback(() => {
     pollSample.current += 1;

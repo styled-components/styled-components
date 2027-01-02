@@ -1,38 +1,36 @@
 import { splitTopLevelCommas } from '../../parser/parser';
 import { Dict } from '../../types';
-import { getSystemColorPlatformColor } from './polyfills/systemColors';
+import {
+  getSystemColorPlatformColor,
+  resolveLightDarkForObjectColor,
+  scanSystemColorsInValue,
+} from './polyfills/systemColors';
 import { cssColorRawToRnStyleValue, isSingleTokenColorArg } from './shorthandHelpers';
+import { tokenize } from './tokenize';
+import { TokenKind } from './tokens';
 
-/** Mirrors RN `processBoxShadow` string splitting (parenthesis-aware). */
-const WHITESPACE_SPLIT_REGEX = /\s+(?![^(]*\))/;
-
-/**
- * Parse one shadow layer using the same ordering rules as RN's
- * `parseBoxShadowString`, but classify colors with {@link isSingleTokenColorArg} so CSS
- * Color 4 system keywords count as `<color>` even though `processColor`
- * rejects them.
- */
 function parseBoxShadowLayer(
   trimmed: string
-): { layer: Dict<any>; hadSystemColor: boolean } | null {
-  const boxShadow: Dict<any> = {};
+): { layer: Dict<unknown>; hadSystemColor: boolean } | null {
+  const boxShadow: Dict<unknown> = {};
   let offsetX: string | undefined;
   let offsetY: string | undefined;
   let keywordDetectedAfterLength = false;
   let lengthCount = 0;
   let hadSystemColor = false;
 
-  const args = trimmed.split(WHITESPACE_SPLIT_REGEX).filter(Boolean);
-
-  for (const arg of args) {
+  const tokens = tokenize(trimmed);
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    const arg = tok.raw;
     if (isSingleTokenColorArg(arg)) {
       if (boxShadow.color !== undefined) return null;
       if (offsetX !== undefined) keywordDetectedAfterLength = true;
       if (getSystemColorPlatformColor(arg) !== null) hadSystemColor = true;
-      boxShadow.color = cssColorRawToRnStyleValue(arg);
+      boxShadow.color = resolveLightDarkForObjectColor(cssColorRawToRnStyleValue(arg));
       continue;
     }
-    if (arg === 'inset') {
+    if (tok.kind === TokenKind.Ident && tok.name === 'inset') {
       if (boxShadow.inset !== undefined) return null;
       if (offsetX !== undefined) keywordDetectedAfterLength = true;
       boxShadow.inset = true;
@@ -73,21 +71,20 @@ function parseBoxShadowLayer(
 /**
  * When a CSS system color keyword appears in `box-shadow`, RN's string parser
  * cannot detect the color token (`processColor` rejects the keyword). Expand
- * to the object-array form so `color` can be a `PlatformColor`. Dynamic
- * theme sentinels skip rewriting.
+ * to the object-array form so `color` can be a `PlatformColor`, or substitute
+ * string-valued system colors inline so `buildResolver` can resolve them.
  */
-export function maybeExpandBoxShadowSystemColors(rawValue: string): string | Dict<any>[] {
-  // The browser parses system keywords inside box-shadow natively; the
-  // object-array rewrite is a native-only workaround.
-  if (__NATIVE_WEB__) return rawValue;
-  if (rawValue.indexOf('\0') !== -1) return rawValue;
+export function maybeExpandBoxShadowSystemColors(rawValue: string): string | Dict<unknown>[] {
+  const scan = scanSystemColorsInValue(rawValue);
+  if (scan === null) return rawValue;
+  if (!scan.hasObject) return scan.stringSubstituted;
 
   const normalized = rawValue.replace(/\n/g, ' ');
   const layerStrings = splitTopLevelCommas(normalized, true);
   if (layerStrings.length === 0) return rawValue;
 
   let anySystem = false;
-  const layers: Dict<any>[] = [];
+  const layers: Dict<unknown>[] = [];
 
   for (let i = 0; i < layerStrings.length; i++) {
     const parsed = parseBoxShadowLayer(layerStrings[i].trim());

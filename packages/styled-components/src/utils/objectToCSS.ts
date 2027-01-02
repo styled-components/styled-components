@@ -1,8 +1,10 @@
+import { normalize, staysOneField, wholeStatements } from '../parser/scan';
 import { isCssProduct } from '../parser/source';
 import addUnitIfNeeded from './addUnitIfNeeded';
 import hyphenate from './hyphenateStyleName';
 import isFunction from './isFunction';
 import isPlainObject from './isPlainObject';
+import { CAN_HOLD_REFERENCE, isServerOpaqueReference, referenceText } from './serverReference';
 
 const hasOwn = Object.prototype.hasOwnProperty;
 
@@ -15,102 +17,122 @@ const hasOwn = Object.prototype.hasOwnProperty;
  * `strings.length === interpolations.length + 1` always holds.
  */
 export interface ObjectTemplate {
+  /** @internal */
   strings: string[];
+  /** @internal */
   interpolations: unknown[];
+}
+
+/**
+ * One walk serves both object entry points. Primitives format inline through
+ * `write`; nested plain objects become nested rules whose key is the raw
+ * selector text (so `&:hover`, `@media (...)`, etc. round-trip unchanged); a
+ * function, a `css\`...\`` fragment, or (in a server build) a client or temporary
+ * reference at value position goes to `slot`, which returns `false` to abandon
+ * the walk. A reference is never called. A primitive that would not stay one field
+ * in the text (including a `//` that reads as a comment to the end of the text,
+ * and a NUL, which reads as a slot) also goes to `slot`, so it reads as a value
+ * rather than as authored CSS.
+ * With a `fillContext`, function values keep resolving against it until the value
+ * is no longer a function. A plain object with its own `toString` is a design
+ * token, not a block.
+ */
+function walkStyleObject(
+  obj: Record<string, unknown>,
+  write: (text: string) => void,
+  slot: (value: unknown) => boolean,
+  fillContext: unknown
+): boolean {
+  for (const key in obj) {
+    if (!hasOwn.call(obj, key)) continue;
+    let val: unknown = obj[key];
+    while (
+      isFunction(val) &&
+      fillContext !== undefined &&
+      !(CAN_HOLD_REFERENCE && isServerOpaqueReference(val))
+    ) {
+      val = (val as (ctx: unknown) => unknown)(fillContext);
+    }
+    if (val == null || val === false || val === '') continue;
+    if (isPlainObject(val) && !hasOwn.call(val, 'toString')) {
+      write(key + '{');
+      if (!walkStyleObject(val as Record<string, unknown>, write, slot, fillContext)) return false;
+      write('}');
+      continue;
+    }
+    const isSlot =
+      isFunction(val) || isCssProduct(val) || (CAN_HOLD_REFERENCE && isServerOpaqueReference(val));
+    const out = isSlot ? val : addUnitIfNeeded(key, val);
+    if (!isSlot && !out) continue;
+    write(hyphenate(key) + ':');
+    if (
+      isSlot ||
+      (out as string).includes('\0') ||
+      ((out as string).includes('//') && normalize('a:' + out) !== 'a:' + out) ||
+      !staysOneField(out as string)
+    ) {
+      if (!slot(out)) return false;
+    } else {
+      write(out as string);
+    }
+    write(';');
+  }
+  return true;
 }
 
 /**
  * Walk a style object and produce a synthetic template literal. Function
  * values and `css\`...\`` fragments are extracted as interpolation slots
- * at value position; primitives format inline. Nested plain-object values
- * become nested rules whose key is the raw selector text (so `&:hover`,
- * `@media (...)`, etc. round-trip unchanged).
+ * at value position; primitives format inline.
  */
 export default function objectToTemplate(obj: Record<string, unknown>): ObjectTemplate {
   const strings: string[] = [];
   const interpolations: unknown[] = [];
   let pending = '';
 
-  function pushSlot(slot: unknown): void {
-    strings.push(pending);
-    pending = '';
-    interpolations.push(slot);
-  }
-
-  function walk(o: Record<string, unknown>): void {
-    for (const key in o) {
-      if (!hasOwn.call(o, key)) continue;
-      const val = o[key];
-      if (val === undefined || val === null || val === false || val === '') continue;
-      if (isPlainObject(val)) {
-        // Own `toString` means the author wants a stringified value at
-        // this slot, not a nested selector block.
-        if (hasOwn.call(val, 'toString')) {
-          const formatted = addUnitIfNeeded(key, val);
-          if (formatted === '') continue;
-          pending += hyphenate(key) + ':' + formatted + ';';
-        } else {
-          pending += key + '{';
-          walk(val as Record<string, unknown>);
-          pending += '}';
-        }
-      } else if (isFunction(val) || isCssProduct(val)) {
-        pending += hyphenate(key) + ':';
-        pushSlot(val);
-        pending += ';';
-      } else {
-        const formatted = addUnitIfNeeded(key, val);
-        if (formatted === '') continue;
-        pending += hyphenate(key) + ':' + formatted + ';';
-      }
-    }
-  }
-
-  walk(obj);
+  walkStyleObject(
+    obj,
+    text => {
+      pending += text;
+    },
+    value => {
+      strings.push(pending);
+      pending = '';
+      interpolations.push(value);
+      return true;
+    },
+    undefined
+  );
   strings.push(pending);
   return { strings, interpolations };
 }
 
 /**
  * Render-time stringifier for plain objects produced by function
- * interpolations (`css(p => ({color: p.fg}))`, `${p => ({...})}`). Resolves
- * nested function values against the supplied fill context (mirroring
- * legacy `flatten`'s recursive call behavior) and emits a flat CSS text
- * string. Returns `null` when an unsupported shape (e.g. an unresolved
- * `css\`...\`` fragment inside an object value, deeply nested arrays) is
- * encountered so the caller can fall through to a legacy path.
+ * interpolations (`css(p => ({color: p.fg}))`, `${p => ({...})}`). Emits a
+ * flat CSS text string. Returns `null` when a `css\`...\`` fragment sits
+ * inside an object value, which has no text form, and when a function value
+ * is met with no `fillContext` to resolve it against. A text value keeps only
+ * its whole statements, since the walk joins it with the text around it.
  */
 export function objectToCSS(obj: Record<string, unknown>, fillContext?: unknown): string | null {
   let css = '';
-  for (const key in obj) {
-    if (!hasOwn.call(obj, key)) continue;
-    let val: unknown = obj[key];
-    // Resolve function values recursively (with a shallow recursion limit
-    // implicit in the call chain) so `{ color: p => p.fg }` works the same
-    // as `{ color: 'tomato' }` once the prop reaches us.
-    while (isFunction(val) && fillContext !== undefined) {
-      val = (val as (ctx: unknown) => unknown)(fillContext);
-    }
-    if (val === undefined || val === null || val === false || val === '') continue;
-    if (isPlainObject(val)) {
-      if (hasOwn.call(val, 'toString')) {
-        const formatted = addUnitIfNeeded(key, val);
-        if (formatted === '') continue;
-        css += hyphenate(key) + ':' + formatted + ';';
-        continue;
+  const complete = walkStyleObject(
+    obj,
+    text => {
+      css += text;
+    },
+    value => {
+      if (typeof value === 'string') {
+        css += wholeStatements(value);
+        return true;
       }
-      const inner = objectToCSS(val as Record<string, unknown>, fillContext);
-      if (inner === null) return null;
-      css += key + '{' + inner + '}';
-    } else if (isCssProduct(val)) {
-      // Tagged css`` fragment inside an object value; needs Source-aware
-      // splicing the caller can do with the slot variant.
-      return null;
-    } else {
-      const formatted = addUnitIfNeeded(key, val);
-      if (formatted === '') continue;
-      css += hyphenate(key) + ':' + formatted + ';';
-    }
-  }
-  return css;
+      if (!(CAN_HOLD_REFERENCE && isServerOpaqueReference(value))) return false;
+
+      css += referenceText(value);
+      return true;
+    },
+    fillContext
+  );
+  return complete ? css : null;
 }

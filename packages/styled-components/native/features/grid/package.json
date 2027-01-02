@@ -1,0 +1,8 @@
+{
+  "name": "styled-components-native-features-grid",
+  "private": true,
+  "sideEffects": true,
+  "types": "../../../dist/native/features/grid.d.ts",
+  "main": "../../dist/features/grid",
+  "module": "../../dist/features/grid.web.esm.js"
+}

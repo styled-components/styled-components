@@ -14,7 +14,20 @@ export interface CssPropertyRegistration {
   initialValue: string | null;
 }
 
-const registry = new Map<string, CssPropertyRegistration>();
+const PROPERTY_REGISTRY_KEY = Symbol.for('styled-components.native.propertyRegistry');
+type PropertyRegistryHost = { [PROPERTY_REGISTRY_KEY]?: Map<string, CssPropertyRegistration> };
+
+function getPropertyRegistry(): Map<string, CssPropertyRegistration> {
+  const g = globalThis as PropertyRegistryHost;
+  let map = g[PROPERTY_REGISTRY_KEY];
+  if (map === undefined) {
+    map = new Map<string, CssPropertyRegistration>();
+    g[PROPERTY_REGISTRY_KEY] = map;
+  }
+  return map;
+}
+
+const registry = getPropertyRegistry();
 
 export function registerCssProperty(name: string, reg: CssPropertyRegistration): void {
   registry.set(name, reg);

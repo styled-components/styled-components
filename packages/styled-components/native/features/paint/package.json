@@ -1,0 +1,8 @@
+{
+  "name": "styled-components-native-features-paint",
+  "private": true,
+  "sideEffects": true,
+  "types": "../../../dist/native/features/paint.d.ts",
+  "main": "../../dist/features/paint",
+  "module": "../../dist/features/paint.web.esm.js"
+}

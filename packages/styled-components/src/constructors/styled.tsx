@@ -1,7 +1,7 @@
 import createStyledComponent from '../models/StyledComponent';
 import { BaseObject, TargetProps, WebTarget } from '../types';
 import type { SupportedHTMLElements } from '../utils/domElements';
-import constructWithOptions, { Styled as StyledInstance } from './constructWithOptions';
+import constructWithOptions, { type Styled as StyledInstance } from './constructWithOptions';
 
 /**
  * Create a styled component from an HTML element or React component.
@@ -34,7 +34,7 @@ function isTagShorthand(prop: string): boolean {
   return prop !== 'then' && TAG_NAME_RE.test(prop);
 }
 
-const shorthands = new Map<string, ReturnType<typeof baseStyled>>();
+const shorthands = Object.create(null) as Record<string, ReturnType<typeof baseStyled>>;
 
 /**
  * `styled.div` and friends are built on first access and cached, so an app pays
@@ -43,17 +43,15 @@ const shorthands = new Map<string, ReturnType<typeof baseStyled>>();
 const styled = new Proxy(baseStyled, {
   get(target, prop) {
     if (typeof prop === 'string') {
-      const cached = shorthands.get(prop);
-      if (cached !== undefined) return cached;
-
-      if (!(prop in target) && isTagShorthand(prop)) {
-        const shorthand = baseStyled(prop);
-        shorthands.set(prop, shorthand);
-        return shorthand;
-      }
+      return (
+        shorthands[prop] ||
+        (!(prop in target) && isTagShorthand(prop)
+          ? (shorthands[prop] = baseStyled(prop))
+          : (target as unknown as Record<PropertyKey, unknown>)[prop])
+      );
     }
 
-    return Reflect.get(target, prop);
+    return (target as unknown as Record<PropertyKey, unknown>)[prop];
   },
 
   /** Feature detection (`'div' in styled`) has to agree with what `get` answers. */
@@ -67,7 +65,7 @@ const styled = new Proxy(baseStyled, {
 };
 
 export default styled;
-export { StyledInstance };
+export type { StyledInstance };
 
 /**
  * This is the type of the `styled` HOC.

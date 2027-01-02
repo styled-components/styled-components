@@ -13,6 +13,7 @@
 import React from 'react';
 import { render } from '@testing-library/react';
 import { View } from 'react-native-web';
+import { ThemeContext, ThemeProvider as BridgeThemeProvider } from '../native/web-bridge';
 
 describe('rn-web $$css contract', () => {
   it('composes a $$css class with rn-web atomic classes on the DOM node', () => {
@@ -45,5 +46,61 @@ describe('rn-web $$css contract', () => {
     const node = container.querySelector('[data-testid="probe"]') as HTMLElement;
     const cls = node.getAttribute('class') ?? '';
     expect(cls).toContain('sc-color-red');
+  });
+});
+
+describe('rn-web BridgeThemeProvider', () => {
+  it('handles circular theme objects without overflowing the stack', () => {
+    const circular: Record<string, unknown> = { color: 'red' };
+    circular.self = circular;
+    const { container } = render(
+      <BridgeThemeProvider theme={circular}>
+        <View testID="child" />
+      </BridgeThemeProvider>
+    );
+    expect(container.querySelector('[data-testid="child"]')).not.toBeNull();
+  });
+
+  it('executes a function theme once per render', () => {
+    const themeFn = jest.fn(() => ({ color: 'green' }));
+    render(
+      <BridgeThemeProvider theme={themeFn}>
+        <View testID="child" />
+      </BridgeThemeProvider>
+    );
+    expect(themeFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('emits CSS vars for shared non-circular sub-objects', () => {
+    const shared = { sm: '4px', lg: '16px' };
+    const { container } = render(
+      <BridgeThemeProvider theme={{ padding: shared, margin: shared }}>
+        <View testID="child" />
+      </BridgeThemeProvider>
+    );
+    const wrapper = container.firstChild as HTMLElement;
+    expect(wrapper.style.getPropertyValue('--sc-padding-sm')).toBe('4px');
+    expect(wrapper.style.getPropertyValue('--sc-padding-lg')).toBe('16px');
+    expect(wrapper.style.getPropertyValue('--sc-margin-sm')).toBe('4px');
+    expect(wrapper.style.getPropertyValue('--sc-margin-lg')).toBe('16px');
+  });
+
+  it('replaces outer theme instead of merging when given a function theme', () => {
+    let seen: Record<string, unknown> | undefined;
+    const Reader = () => {
+      seen = React.useContext(ThemeContext) as Record<string, unknown>;
+      return <View testID="child" />;
+    };
+    const themeFn = jest.fn(() => ({ color: 'blue' }));
+    render(
+      <BridgeThemeProvider theme={{ color: 'red', size: 12 }}>
+        <BridgeThemeProvider theme={themeFn}>
+          <Reader />
+        </BridgeThemeProvider>
+      </BridgeThemeProvider>
+    );
+    expect(themeFn).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual({ color: 'blue' });
+    expect('size' in (seen ?? {})).toBe(false);
   });
 });

@@ -2,10 +2,20 @@ import '@testing-library/jest-dom';
 import { act, render } from '@testing-library/react';
 import React from 'react';
 import Frame, { FrameContextConsumer } from 'react-frame-component';
-import rscPlugin from '../../plugins/rsc';
+import rtlPlugin from '../../plugins/rtl';
+import { renderToString } from 'react-dom/server';
 import StyleSheet from '../../sheet';
-import { getCSS, resetStyled } from '../../test/utils';
-import { StyleSheetManager } from '../StyleSheetManager';
+import { getCSS, getRenderedCSS, resetStyled } from '../../test/utils';
+// After `test/utils`, which mocks the class name generator for modules loaded later.
+import createGlobalStyle from '../../constructors/createGlobalStyle';
+import { resetWarnOnce } from '../../utils/warnOnce';
+import ServerStyleSheet from '../ServerStyleSheet';
+import {
+  StyleSheetManager,
+  configureServerStyles,
+  mainCompiler,
+  useStyleSheetContext,
+} from '../StyleSheetManager';
 
 let styled: ReturnType<typeof resetStyled>;
 
@@ -18,6 +28,27 @@ describe('StyleSheetManager', () => {
 
     jest.spyOn(console, 'error').mockImplementation(() => {});
     jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  it('warns once that configureServerStyles does nothing in the browser build, and leaves client styling alone', () => {
+    resetWarnOnce();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    configureServerStyles({ plugins: [rtlPlugin] });
+    configureServerStyles({ plugins: [rtlPlugin] });
+
+    expect(warn.mock.calls).toEqual([
+      [
+        '[sc] configureServerStyles has no effect in the browser. Call it at the top level of a server component module, such as the root layout in Next.js, never from a client component or code bundled for the browser.',
+      ],
+    ]);
+
+    const Item = styled.li`
+      margin-left: 4px;
+    `;
+    render(<Item />);
+
+    expect(getRenderedCSS()).toBe('.b {\n  margin-left: 4px;\n}');
   });
 
   it('should render its child', () => {
@@ -306,7 +337,7 @@ describe('StyleSheetManager', () => {
     `;
 
     render(
-      <StyleSheetManager plugins={[rscPlugin]}>
+      <StyleSheetManager plugins={[rtlPlugin]}>
         <Test>Foo</Test>
       </StyleSheetManager>
     );
@@ -317,6 +348,7 @@ describe('StyleSheetManager', () => {
       >
       </style>
     `);
+    expect(getRenderedCSS()).toBe('.b {\n  padding-right: 5px;\n}');
   });
 
   it('changing plugins via StyleSheetManager works', () => {
@@ -325,7 +357,7 @@ describe('StyleSheetManager', () => {
     `;
 
     const wrapper = render(
-      <StyleSheetManager plugins={[rscPlugin]}>
+      <StyleSheetManager plugins={[rtlPlugin]}>
         <Test>Foo</Test>
       </StyleSheetManager>
     );
@@ -336,6 +368,7 @@ describe('StyleSheetManager', () => {
       >
       </style>
     `);
+    expect(getRenderedCSS()).toBe('.b {\n  padding-right: 5px;\n}');
 
     expect(wrapper.asFragment()).toMatchInlineSnapshot(`
       <DocumentFragment>
@@ -362,6 +395,7 @@ describe('StyleSheetManager', () => {
       >
       </style>
     `);
+    expect(getRenderedCSS()).toBe('.b {\n  padding-right: 5px;\n}\n.c {\n  padding-left: 5px;\n}');
 
     expect(wrapper.asFragment()).toMatchInlineSnapshot(`
       <DocumentFragment>
@@ -375,7 +409,7 @@ describe('StyleSheetManager', () => {
 
     act(() => {
       wrapper.rerender(
-        <StyleSheetManager plugins={[rscPlugin]}>
+        <StyleSheetManager plugins={[rtlPlugin]}>
           <Test>Foo</Test>
         </StyleSheetManager>
       );
@@ -388,6 +422,7 @@ describe('StyleSheetManager', () => {
       >
       </style>
     `);
+    expect(getRenderedCSS()).toBe('.b {\n  padding-right: 5px;\n}\n.c {\n  padding-left: 5px;\n}');
 
     expect(wrapper.asFragment()).toMatchInlineSnapshot(`
       <DocumentFragment>
@@ -400,6 +435,258 @@ describe('StyleSheetManager', () => {
     `);
   });
 
+  it('preserves context identity and avoids React.memo child re-renders for inline plugins arrays with equal elements', () => {
+    const otherPlugin = {
+      decl: (prop: string, value: string) => ({ prop, value }),
+      name: 'other-plugin',
+    };
+    const contexts: unknown[] = [];
+    let memoRenders = 0;
+
+    const MemoChild = React.memo(function MemoChild() {
+      memoRenders += 1;
+      contexts.push(useStyleSheetContext());
+      return <span>memo</span>;
+    });
+
+    function Wrapper({ extra }: { extra: boolean; tick: number }) {
+      return (
+        <StyleSheetManager plugins={extra ? [rtlPlugin, otherPlugin] : [rtlPlugin]}>
+          <MemoChild />
+        </StyleSheetManager>
+      );
+    }
+
+    const { rerender } = render(<Wrapper extra={false} tick={0} />);
+    expect(memoRenders).toBe(1);
+    expect(contexts).toHaveLength(1);
+
+    rerender(<Wrapper extra={false} tick={1} />);
+    expect(memoRenders).toBe(1);
+    expect(contexts).toHaveLength(1);
+
+    rerender(<Wrapper extra={true} tick={2} />);
+    expect(memoRenders).toBe(2);
+    expect(contexts[1]).not.toBe(contexts[0]);
+  });
+
+  describe('plugins that share a name', () => {
+    function BoxFactory() {
+      return styled.div`
+        color: Red;
+      `;
+    }
+
+    it('warns in development when two different plugins share a name', () => {
+      const upper = {
+        decl: (prop: string, value: string) => ({ prop, value: value.toUpperCase() }),
+        name: 'p',
+      };
+      const lower = {
+        decl: (prop: string, value: string) => ({ prop, value: value.toLowerCase() }),
+        name: 'p',
+      };
+      const Box = BoxFactory();
+
+      render(
+        <>
+          <StyleSheetManager plugins={[upper]}>
+            <Box>A</Box>
+          </StyleSheetManager>
+          <StyleSheetManager plugins={[lower]}>
+            <Box>B</Box>
+          </StyleSheetManager>
+        </>
+      );
+
+      expect(console.warn).toHaveBeenCalledTimes(1);
+      expect(console.warn).toHaveBeenCalledWith(
+        '[sc] plugin name "p" is used by two different plugins. Every subtree using that name gets the same class, and the first one to render supplies the CSS for all of them. Give each plugin a distinct name.'
+      );
+    });
+
+    it('warns when one plugins array holds two plugins with the same name', () => {
+      const upper = {
+        decl: (prop: string, value: string) => ({ prop, value: value.toUpperCase() }),
+        name: 'p',
+      };
+      const lower = {
+        decl: (prop: string, value: string) => ({ prop, value: value.toLowerCase() }),
+        name: 'p',
+      };
+      const Box = BoxFactory();
+
+      render(
+        <StyleSheetManager plugins={[upper, lower]}>
+          <Box>A</Box>
+        </StyleSheetManager>
+      );
+
+      expect(console.warn).toHaveBeenCalledTimes(1);
+      expect(console.warn).toHaveBeenCalledWith(
+        '[sc] plugin name "p" is used by two different plugins. Every subtree using that name gets the same class, and the first one to render supplies the CSS for all of them. Give each plugin a distinct name.'
+      );
+    });
+
+    it('warns once for a repeated name', () => {
+      const Box = BoxFactory();
+      const renderPair = () => {
+        const upper = {
+          decl: (prop: string, value: string) => ({ prop, value: value.toUpperCase() }),
+          name: 'p',
+        };
+        const lower = {
+          decl: (prop: string, value: string) => ({ prop, value: value.toLowerCase() }),
+          name: 'p',
+        };
+        render(
+          <>
+            <StyleSheetManager plugins={[upper]}>
+              <Box>A</Box>
+            </StyleSheetManager>
+            <StyleSheetManager plugins={[lower]}>
+              <Box>B</Box>
+            </StyleSheetManager>
+          </>
+        );
+      };
+
+      renderPair();
+      renderPair();
+
+      expect(console.warn).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not warn when the same plugin object is used in two managers', () => {
+      const upper = {
+        decl: (prop: string, value: string) => ({ prop, value: value.toUpperCase() }),
+        name: 'p',
+      };
+      const Box = BoxFactory();
+
+      render(
+        <>
+          <StyleSheetManager plugins={[upper]}>
+            <Box>A</Box>
+          </StyleSheetManager>
+          <StyleSheetManager plugins={[upper]}>
+            <Box>B</Box>
+          </StyleSheetManager>
+        </>
+      );
+
+      expect(console.warn).not.toHaveBeenCalled();
+    });
+
+    it('does not warn when plugin names differ', () => {
+      const upper = {
+        decl: (prop: string, value: string) => ({ prop, value: value.toUpperCase() }),
+        name: 'upper',
+      };
+      const lower = {
+        decl: (prop: string, value: string) => ({ prop, value: value.toLowerCase() }),
+        name: 'lower',
+      };
+      const Box = BoxFactory();
+
+      render(
+        <>
+          <StyleSheetManager plugins={[upper]}>
+            <Box>A</Box>
+          </StyleSheetManager>
+          <StyleSheetManager plugins={[lower]}>
+            <Box>B</Box>
+          </StyleSheetManager>
+        </>
+      );
+
+      expect(console.warn).not.toHaveBeenCalled();
+    });
+
+    it('does not warn when same-named plugins sit under different namespaces', () => {
+      const upper = {
+        decl: (prop: string, value: string) => ({ prop, value: value.toUpperCase() }),
+        name: 'p',
+      };
+      const lower = {
+        decl: (prop: string, value: string) => ({ prop, value: value.toLowerCase() }),
+        name: 'p',
+      };
+      const Box = BoxFactory();
+
+      render(
+        <>
+          <StyleSheetManager namespace="#a" plugins={[upper]}>
+            <Box>A</Box>
+          </StyleSheetManager>
+          <StyleSheetManager namespace="#b" plugins={[lower]}>
+            <Box>B</Box>
+          </StyleSheetManager>
+        </>
+      );
+
+      expect(console.warn).not.toHaveBeenCalled();
+      const css = getCSS(document);
+      expect(css).toMatch(/#a \.[\w-]+\{color:RED;\}/);
+      expect(css).toMatch(/#b \.[\w-]+\{color:red;\}/);
+    });
+
+    it('warns when same-named plugins share a namespace', () => {
+      const upper = {
+        decl: (prop: string, value: string) => ({ prop, value: value.toUpperCase() }),
+        name: 'p',
+      };
+      const lower = {
+        decl: (prop: string, value: string) => ({ prop, value: value.toLowerCase() }),
+        name: 'p',
+      };
+      const Box = BoxFactory();
+
+      render(
+        <>
+          <StyleSheetManager namespace="#a" plugins={[upper]}>
+            <Box>A</Box>
+          </StyleSheetManager>
+          <StyleSheetManager namespace="#a" plugins={[lower]}>
+            <Box>B</Box>
+          </StyleSheetManager>
+        </>
+      );
+
+      expect(console.warn).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not warn in production', () => {
+      (global as { __DEV__: boolean }).__DEV__ = false;
+      try {
+        const upper = {
+          decl: (prop: string, value: string) => ({ prop, value: value.toUpperCase() }),
+          name: 'p',
+        };
+        const lower = {
+          decl: (prop: string, value: string) => ({ prop, value: value.toLowerCase() }),
+          name: 'p',
+        };
+        const Box = BoxFactory();
+
+        render(
+          <>
+            <StyleSheetManager plugins={[upper]}>
+              <Box>A</Box>
+            </StyleSheetManager>
+            <StyleSheetManager plugins={[lower]}>
+              <Box>B</Box>
+            </StyleSheetManager>
+          </>
+        );
+
+        expect(console.warn).not.toHaveBeenCalled();
+      } finally {
+        (global as { __DEV__: boolean }).__DEV__ = true;
+      }
+    });
+  });
+
   it('subtrees with different StyleSheetManager configs should not conflict', () => {
     const Test = styled.div`
       padding-left: 5px;
@@ -408,7 +695,7 @@ describe('StyleSheetManager', () => {
     const wrapper = render(
       <div>
         <Test>Bar</Test>
-        <StyleSheetManager plugins={[rscPlugin]}>
+        <StyleSheetManager plugins={[rtlPlugin]}>
           <Test>Foo</Test>
         </StyleSheetManager>
       </div>
@@ -582,6 +869,170 @@ describe('StyleSheetManager', () => {
     `);
   });
 
+  describe('namespace inheritance', () => {
+    const className = (element: Element | null): string | undefined =>
+      element?.className.split(' ').pop();
+
+    it('gives a nested manager that sets only plugins its parent namespace, and the class the parent gives', () => {
+      const Test = styled.div`
+        color: red;
+      `;
+
+      const { getByTestId } = render(
+        <>
+          <StyleSheetManager namespace="#foo">
+            <Test data-testid="direct" />
+          </StyleSheetManager>
+          <StyleSheetManager namespace="#foo">
+            <StyleSheetManager plugins={[]}>
+              <Test data-testid="nested" />
+            </StyleSheetManager>
+          </StyleSheetManager>
+        </>
+      );
+
+      const directClass = className(getByTestId('direct'));
+
+      expect(className(getByTestId('nested'))).toBe(directClass);
+      expect(getCSS(document)).toBe(`#foo .${directClass}{color:red;}`);
+    });
+
+    it('lets a nested manager clear the parent namespace with an empty one', () => {
+      const Test = styled.div`
+        color: red;
+      `;
+
+      const { getByTestId } = render(
+        <StyleSheetManager namespace="#foo">
+          <StyleSheetManager namespace="">
+            <Test data-testid="subject" />
+          </StyleSheetManager>
+        </StyleSheetManager>
+      );
+
+      expect(getCSS(document)).toBe(`.${className(getByTestId('subject'))}{color:red;}`);
+    });
+
+    it('lets a nested manager replace the parent namespace with its own', () => {
+      const Test = styled.div`
+        color: red;
+      `;
+
+      const { getByTestId } = render(
+        <StyleSheetManager namespace="#foo">
+          <StyleSheetManager namespace="#bar">
+            <Test data-testid="subject" />
+          </StyleSheetManager>
+        </StyleSheetManager>
+      );
+
+      expect(getCSS(document)).toBe(`#bar .${className(getByTestId('subject'))}{color:red;}`);
+    });
+
+    it('keeps the namespace through a manager that sets only a target', () => {
+      const Test = styled.div`
+        color: red;
+      `;
+
+      const { getByTestId } = render(
+        <StyleSheetManager namespace="#foo">
+          <StyleSheetManager target={document.body}>
+            <Test data-testid="subject" />
+          </StyleSheetManager>
+        </StyleSheetManager>
+      );
+
+      expect(getCSS(document)).toBe(`#foo .${className(getByTestId('subject'))}{color:red;}`);
+    });
+
+    it.each([
+      ['an empty namespace', { namespace: '' }],
+      ['an empty namespace and no plugins', { namespace: '', plugins: [] }],
+      ['no plugins and no namespace', { plugins: [] }],
+    ])('gives a manager with %s the default compiler', (_, props) => {
+      let compiler: unknown;
+      const Reader = () => {
+        compiler = useStyleSheetContext().compiler;
+
+        return null;
+      };
+
+      render(
+        <StyleSheetManager {...props}>
+          <Reader />
+        </StyleSheetManager>
+      );
+
+      expect(compiler).toBe(mainCompiler);
+    });
+
+    it('keeps a nested manager that clears its namespace on the default compiler, under a namespaced parent', () => {
+      let compiler: unknown;
+      const Reader = () => {
+        compiler = useStyleSheetContext().compiler;
+
+        return null;
+      };
+
+      render(
+        <StyleSheetManager namespace="#foo">
+          <StyleSheetManager namespace="">
+            <Reader />
+          </StyleSheetManager>
+        </StyleSheetManager>
+      );
+
+      expect(compiler).toBe(mainCompiler);
+    });
+  });
+
+  it('reaches root-anchored selectors when the namespace sits on the root element', () => {
+    const Card = styled.li`
+      view-transition-name: card;
+      html.dark & {
+        color: white;
+      }
+    `;
+    const Global = createGlobalStyle`
+      :root {
+        --primary: red;
+      }
+      html,
+      body {
+        margin: 0;
+      }
+      ::view-transition-group(*${Card}) {
+        animation-duration: 400ms;
+      }
+    `;
+
+    const sheet = new ServerStyleSheet();
+    renderToString(
+      sheet.collectStyles(
+        <StyleSheetManager namespace="#app">
+          <Global />
+          <Card />
+        </StyleSheetManager>
+      )
+    );
+    const tags = sheet.getStyleTags();
+    sheet.seal();
+
+    expect(tags).toMatchInlineSnapshot(`
+      <style data-styled="true"
+             data-styled-version="JEST_MOCK_VERSION"
+      >
+        :root#app {--primary: red;}/*!sc*/
+      html#app,#app body {margin: 0;}/*!sc*/
+      :is(#app,#app *)::view-transition-group(*.sc-a) {animation-duration: 400ms;}/*!sc*/
+      data-styled.g2[id="sc-global-b"]{content:"sc-global-b,"}/*!sc*/
+      #app .c {view-transition-name: card; view-transition-class: sc-a;}/*!sc*/
+      html#app.dark .c {color: white;}/*!sc*/
+      data-styled.g1[id="sc-a"]{content:"c,"}/*!sc*/
+      </style>
+    `);
+  });
+
   it('should apply nonce to injected style tags', () => {
     const Comp = styled.div`
       color: red;
@@ -620,5 +1071,156 @@ describe('StyleSheetManager', () => {
 
     expect(headStyle!.getAttribute('nonce')).toBe('outer-nonce');
     expect(bodyStyle!.getAttribute('nonce')).toBe('inner-nonce');
+  });
+
+  describe('under a ServerStyleSheet', () => {
+    // One response has one nonce, and a target names a DOM node only the browser has, so a
+    // nested manager's server styles flush through the registry's tag.
+    test.each<[string, Partial<React.ComponentProps<typeof StyleSheetManager>>]>([
+      ['a nonce', { nonce: 'nested-nonce' }],
+      ['a target', { target: document.body }],
+      ['a nonce and a target', { nonce: 'nested-nonce', target: document.body }],
+    ])('keeps rules of a nested manager with %s in the registry tag', (_label, managerProps) => {
+      const Outer = styled.div`
+        color: blue;
+      `;
+      const Inner = styled.div`
+        color: green;
+      `;
+
+      const registry = new ServerStyleSheet({ nonce: 'registry-nonce' });
+      renderToString(
+        registry.collectStyles(
+          <>
+            <Outer />
+            <StyleSheetManager {...managerProps}>
+              <Inner />
+            </StyleSheetManager>
+          </>
+        )
+      );
+
+      expect(registry.getStyleTags()).toBe(
+        '<style nonce="registry-nonce" data-styled="true" data-styled-version="JEST_MOCK_VERSION">' +
+          '.c {color: blue;}/*!sc*/\n' +
+          'data-styled.g1[id="sc-a"]{content:"c,"}/*!sc*/\n' +
+          '.d {color: green;}/*!sc*/\n' +
+          'data-styled.g2[id="sc-b"]{content:"d,"}/*!sc*/\n' +
+          '</style>'
+      );
+    });
+
+    it('replaces the registry sheet when the manager takes a sheet', () => {
+      const Outer = styled.div`
+        color: blue;
+      `;
+      const Inner = styled.div`
+        color: green;
+      `;
+
+      const registry = new ServerStyleSheet();
+      const own = new ServerStyleSheet();
+      renderToString(
+        registry.collectStyles(
+          <>
+            <Outer />
+            <StyleSheetManager sheet={own.instance}>
+              <Inner />
+            </StyleSheetManager>
+          </>
+        )
+      );
+
+      expect(registry.getStyleTags()).toBe(
+        '<style data-styled="true" data-styled-version="JEST_MOCK_VERSION">' +
+          '.c {color: blue;}/*!sc*/\n' +
+          'data-styled.g1[id="sc-a"]{content:"c,"}/*!sc*/\n' +
+          '</style>'
+      );
+      expect(own.getStyleTags()).toBe(
+        '<style data-styled="true" data-styled-version="JEST_MOCK_VERSION">' +
+          '.d {color: green;}/*!sc*/\n' +
+          'data-styled.g2[id="sc-b"]{content:"d,"}/*!sc*/\n' +
+          '</style>'
+      );
+    });
+  });
+
+  describe('Constructable CSSStyleSheet target (adoptedStyleSheets)', () => {
+    it('injects rules directly into a CSSStyleSheet target without creating a <style> element', () => {
+      const targetSheet = new CSSStyleSheet();
+      const Box = styled.div`
+        color: crimson;
+      `;
+
+      render(
+        <StyleSheetManager target={targetSheet}>
+          <Box />
+        </StyleSheetManager>
+      );
+
+      expect(document.head.querySelector('style[data-styled]')).toBeNull();
+      expect(targetSheet.cssRules).toHaveLength(1);
+      expect(targetSheet.cssRules[0].cssText).toContain('color: crimson');
+    });
+
+    it('shares one StyleSheet instance across multiple managers and nested managers using the same CSSStyleSheet target', () => {
+      const sharedSheet = new CSSStyleSheet();
+      const Card = styled.div<{ $bg: string }>`
+        background: ${p => p.$bg};
+      `;
+      const insertSpy = jest.spyOn(sharedSheet, 'insertRule');
+
+      try {
+        render(
+          <>
+            <StyleSheetManager target={sharedSheet}>
+              <Card $bg="red" />
+              <StyleSheetManager nonce="ignored-for-cssstylesheet">
+                <Card $bg="red" />
+              </StyleSheetManager>
+            </StyleSheetManager>
+            <StyleSheetManager target={sharedSheet}>
+              <Card $bg="red" />
+            </StyleSheetManager>
+            <StyleSheetManager target={sharedSheet}>
+              <Card $bg="blue" />
+            </StyleSheetManager>
+          </>
+        );
+
+        // Two distinct variants ("red" and "blue"), not four: sibling and nested managers share the same StyleSheet.
+        expect(insertSpy).toHaveBeenCalledTimes(2);
+        expect(sharedSheet.cssRules).toHaveLength(2);
+        expect(document.head.querySelector('style[data-styled]')).toBeNull();
+      } finally {
+        insertSpy.mockRestore();
+      }
+    });
+
+    it('preserves pre-existing rules in the target CSSStyleSheet across inserts and Order moves', () => {
+      const targetSheet = new CSSStyleSheet();
+      targetSheet.insertRule(':host { display: block; }', 0);
+
+      const Outer = styled.div`
+        color: crimson;
+      `;
+      const Inner = styled.div`
+        color: teal;
+      `;
+      const Wrap = styled(Inner)`
+        color: navy;
+      `;
+
+      render(
+        <StyleSheetManager target={targetSheet}>
+          <Outer />
+          <Wrap />
+        </StyleSheetManager>
+      );
+
+      expect(targetSheet.cssRules[0].cssText).toContain(':host');
+      expect(targetSheet.cssRules.length).toBeGreaterThanOrEqual(3);
+    });
   });
 });

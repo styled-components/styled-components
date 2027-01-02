@@ -2,7 +2,7 @@ import styled, { createGlobalStyle, css, keyframes } from 'styled-components';
 import { TestStatus, type TestCheck } from '../components/auto-test';
 import { TestSummary } from '../components/test-summary';
 import ClientButton from '../components/client-button';
-import { DedupCountBadge } from '../components/dedup-count-badge';
+import { CountBadge } from '../components/count-badge';
 import {
   Section,
   SectionTitle,
@@ -16,13 +16,13 @@ import {
 } from '../components/test-ui';
 import theme from '../lib/theme';
 
-// Declared early so test9Checks can reference its runtime styledComponentId.
-const DedupGlobalStyle = createGlobalStyle`
-  [data-testid="dedup-marker"] {
+const REPEATED_GLOBAL_INSTANCES = 3;
+const REPEATED_GLOBAL_RULE_NEEDLE = 'per-instance-marker';
+const RepeatedGlobalStyle = createGlobalStyle`
+  [data-testid="${REPEATED_GLOBAL_RULE_NEEDLE}"] {
     border-style: dashed !important;
   }
 `;
-const dedupId = DedupGlobalStyle.styledComponentId;
 
 const test1Checks: TestCheck[] = [
   {
@@ -167,37 +167,37 @@ const test8Checks: TestCheck[] = [
     type: 'style',
     prop: 'color',
     expected: 'rgb(220, 38, 38)',
-    label: ':first-child item is red (plugin fix)',
+    label: ':first-child item is red',
   },
   {
     ref: 'nthchild-last',
     type: 'style',
     prop: 'color',
     expected: 'rgb(37, 99, 235)',
-    label: ':last-child item is blue (plugin fix)',
+    label: ':last-child item is blue',
   },
   {
     ref: 'nthchild-second',
     type: 'style',
     prop: 'color',
     expected: 'rgb(22, 163, 74)',
-    label: ':nth-child(2) item is green (plugin fix)',
+    label: ':nth-child(2) item is green',
   },
 ];
 
 const test9Checks: TestCheck[] = [
   {
-    ref: 'dedup-marker',
+    ref: 'per-instance-marker',
     type: 'style',
     prop: 'border-style',
     expected: 'dashed',
-    label: 'Dedup marker has dashed border',
+    label: 'Marker has dashed border from a repeated global style',
   },
   {
-    ref: 'style[data-styled-global="' + dedupId + '"]',
-    type: 'count',
-    expected: '1',
-    label: 'Exactly one <style data-styled-global> tag emitted',
+    ref: REPEATED_GLOBAL_RULE_NEEDLE,
+    type: 'rule-count',
+    expected: String(REPEATED_GLOBAL_INSTANCES),
+    label: 'The registry sheet holds one copy of the rule per instance',
   },
 ];
 
@@ -264,7 +264,7 @@ const rscSuites = [
   { name: '6. as prop', checks: test6Checks },
   { name: '7. CSS vars', checks: test7Checks },
   { name: '8. Child-index selectors', checks: test8Checks },
-  { name: '9. GlobalStyle dedup', checks: test9Checks },
+  { name: '9. GlobalStyle per-instance emission', checks: test9Checks },
   { name: '10. Modern CSS', checks: test10Checks },
   { name: '11. shouldForwardProp', checks: test11Checks },
 ];
@@ -514,22 +514,20 @@ export default function RSCTestPage() {
           8. Child-index selectors in RSC <TestStatus checks={test8Checks} />
         </SectionTitle>
         <SectionDesc>
-          RSC emits inline <Code>&lt;style&gt;</Code> tags as siblings of the styled element. These
-          tags are real DOM children, so <Code>:first-child</Code>, <Code>:last-child</Code>, and{' '}
-          <Code>:nth-child()</Code> would normally count them and produce wrong results. This page
-          uses <Code>rscPlugin</Code> via <Code>StyleSheetManager</Code> to rewrite these selectors
-          automatically. Both columns should match.
+          Server components render no <Code>&lt;style&gt;</Code> tags next to the styled element, so{' '}
+          <Code>:first-child</Code>, <Code>:last-child</Code>, and <Code>:nth-child()</Code> count
+          only the list items. Both columns should match.
         </SectionDesc>
         <HintText>
           If broken: the <Code>:nth-child</Code> column colors don&apos;t match the{' '}
-          <Code>:nth-of-type</Code> column. Inspect the DOM to see the{' '}
+          <Code>:nth-of-type</Code> column. Inspect the DOM for a{' '}
           <Code>&lt;style data-styled&gt;</Code> tag before the list items.
         </HintText>
         <Demo>
           <Row>
             <Column>
               <ColumnLabel>
-                <Code>:nth-child</Code> (fixed by plugin):
+                <Code>:nth-child</Code>:
               </ColumnLabel>
               <NthDemoList>
                 <NthChildItem data-testid="nthchild-first">First (should be red)</NthChildItem>
@@ -551,41 +549,50 @@ export default function RSCTestPage() {
         </Demo>
       </Section>
 
-      {/* 9. GlobalStyle dedup in RSC */}
+      {/* 9. GlobalStyle per-instance emission in RSC */}
       <Section>
         <SectionTitle>
-          9. GlobalStyle dedup in RSC <TestStatus checks={test9Checks} />
+          9. GlobalStyle repeated instances in RSC <TestStatus checks={test9Checks} />
         </SectionTitle>
         <SectionDesc>
-          Three <Code>&lt;DedupGlobalStyle /&gt;</Code> instances render below; identical CSS
-          deduplicates via <Code>React.cache</Code> so only one{' '}
-          <Code>&lt;style data-styled-global&gt;</Code> tag should land in the document. The badge
-          below shows the live count.
+          {REPEATED_GLOBAL_INSTANCES} <Code>&lt;RepeatedGlobalStyle /&gt;</Code> instances render
+          below, and each writes its own copy of the rule into the style registry&apos;s sheet. The
+          same global style often renders twice at once: in a loading fallback and again in the
+          content that replaces it, or in a layout and the page below it. React throws away the
+          fallback, or the old page on a navigation, together with its instance, and that removes
+          only the instance&apos;s own copy, so the page&apos;s global styles stay applied. The
+          badge below shows the live rule count.
         </SectionDesc>
         <HintText>
-          Visual: green badge = 1 of 1 (deduped). Red badge = duplicates leaked. The dashed border
-          on the marker confirms the global style applied at all.
+          Visual: green badge = {REPEATED_GLOBAL_INSTANCES} of {REPEATED_GLOBAL_INSTANCES} (one rule
+          per instance). Red badge = a copy went missing. The dashed border on the marker confirms
+          the global style applied at all. See <Code>app/suspense-5808</Code> for the loading
+          fallback case.
         </HintText>
-        <DedupGlobalStyle />
-        <DedupGlobalStyle />
-        <DedupGlobalStyle />
+        {Array.from({ length: REPEATED_GLOBAL_INSTANCES }, (_, index) => (
+          <RepeatedGlobalStyle key={index} />
+        ))}
         <Demo>
-          <DedupStack>
-            <DedupCountBadge
-              tagId={dedupId}
-              expected={1}
+          <PerInstanceStack>
+            <CountBadge
+              ruleNeedle={REPEATED_GLOBAL_RULE_NEEDLE}
+              expected={REPEATED_GLOBAL_INSTANCES}
               unit={
                 <>
-                  <Code>&lt;style data-styled-global&gt;</Code> tag
+                  <Code>RepeatedGlobalStyle</Code> rule
                 </>
               }
-              title={'data-styled-global="' + dedupId + '"'}
+              title={
+                'matches against ' +
+                REPEATED_GLOBAL_RULE_NEEDLE +
+                ' inside style[data-styled] sheets'
+              }
             />
-            <DedupMarker data-testid="dedup-marker">
-              Dashed border ⇒ <Code>DedupGlobalStyle</Code> applied. Badge above ⇒ exactly one tag
-              emitted.
-            </DedupMarker>
-          </DedupStack>
+            <PerInstanceMarker data-testid="per-instance-marker">
+              Dashed border ⇒ <Code>RepeatedGlobalStyle</Code> applied. Badge above ⇒ one rule per
+              instance.
+            </PerInstanceMarker>
+          </PerInstanceStack>
         </Demo>
       </Section>
 
@@ -990,15 +997,15 @@ const NthChildItem = styled(NthBaseItem)`
 `;
 
 // ---------------------------------------------------------------------------
-// 9. GlobalStyle dedup
-const DedupStack = styled.div`
+// 9. GlobalStyle per-instance emission
+const PerInstanceStack = styled.div`
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 12px;
 `;
 
-const DedupMarker = styled.div`
+const PerInstanceMarker = styled.div`
   padding: 16px;
   border: 2px solid ${theme.colors.border};
   border-radius: 8px;

@@ -1,8 +1,7 @@
 import React from 'react';
-import { Dict } from '../types';
-import { useComposedRef } from './composeRef';
-import type { ScrollTimelineEntry } from './scrollTimeline';
 import type { GestureResponderEvent, NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
+import { type ElementProps, useComposedRef } from './composeRef';
+import { type ScrollTimelineEntry, updateSnappedState } from './scrollTimeline';
 
 /**
  * Quiet window after the last scroll-ish event before the rest position
@@ -29,8 +28,8 @@ interface SettleState {
  * RN's Android snap engine leaves holes where the scroller rests between
  * snap positions (device-verified on RN 0.85: touch-down cancels an
  * in-flight snap animation and touch-up without a drag never re-snaps).
- * css-scroll-snap-1 §6.1 requires a mandatory snap container to rest on
- * a snap position whenever there is no active scroll operation, so the
+ * A mandatory snap container must rest on a snap position whenever there
+ * is no active scroll operation, so the
  * styled scroller watches its own rest position and issues an animated
  * scrollTo to the nearest snap point when the engine misses. iOS paging
  * is native and never misses; there the check is a no-op.
@@ -47,8 +46,8 @@ interface SettleState {
 export function useSnapSettle(
   active: boolean,
   entry: ScrollTimelineEntry | null,
-  elementProps: Dict<any>
-): Dict<any> {
+  elementProps: ElementProps
+): ElementProps {
   const stateRef = React.useRef<SettleState | null>(null);
   // Frozen: the teardown is unmount-only, and reads the pending timer out
   // of a ref rather than closing over it.
@@ -60,7 +59,7 @@ export function useSnapSettle(
     elementProps.ref,
     []
   );
-  if (!active || __NATIVE_WEB__ || entry === null) return elementProps;
+  if (!active || entry === null) return elementProps;
   if (stateRef.current === null) stateRef.current = { offX: 0, offY: 0, timer: null };
   const s = stateRef.current;
 
@@ -104,6 +103,9 @@ export function useSnapSettle(
       if (r !== null && typeof r.scrollTo === 'function') {
         r.scrollTo(horizontal ? { animated: true, x: target } : { animated: true, y: target });
       }
+    }
+    if (entry.snapTargets.targets.size > 0) {
+      updateSnappedState(entry, horizontal ? 'x' : 'y', target, viewport, max);
     }
   };
   const schedule = () => {

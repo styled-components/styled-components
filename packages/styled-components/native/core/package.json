@@ -1,0 +1,8 @@
+{
+  "name": "styled-components-native-core",
+  "private": true,
+  "sideEffects": false,
+  "types": "../../dist/native/core.d.ts",
+  "main": "../dist/core",
+  "module": "../dist/core.web.esm.js"
+}

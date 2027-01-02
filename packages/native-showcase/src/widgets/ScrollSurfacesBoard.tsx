@@ -3,18 +3,6 @@ import styled from 'styled-components/native';
 import { theme as t } from '@/theme/tokens';
 import { InlineMarkdown, Markdown } from '../components/Markdown';
 
-/**
- * CSS Overscroll 1 - `overscroll-behavior` + CSS Scrollbars 1 §3.1 -
- * `scrollbar-width`. Both target `<ScrollView>` / `<FlatList>` /
- * `<SectionList>` / `<VirtualizedList>`. Toggle between the spec
- * values to feel the differences:
- *   - overscroll-behavior controls bounce on iOS + glow on Android
- *     (auto = platform default; contain | none = disabled).
- *   - scrollbar-width: none hides both scroll indicators. RN has no
- *     thin-scrollbar surface so `thin` is equivalent to `auto` per
- *     the spec note that UAs may disregard `thin`.
- */
-
 const Stack = styled.View`
   gap: ${t.space.md}px;
 `;
@@ -63,10 +51,6 @@ const ScrollFrame = styled.View`
   background-color: ${t.colors.surface};
 `;
 
-// The scroll variants encode every (overscroll x scrollbar) pair
-// declaratively so the actual ScrollView prop bridge is what's being
-// exercised - swapping which styled component renders is the only JS
-// branching the demo does.
 const ScrollAA = styled.ScrollView`
   overscroll-behavior: auto;
   scrollbar-width: auto;
@@ -104,22 +88,72 @@ const ItemLabel = styled.Text`
   color: ${t.colors.ink};
 `;
 
+const OverflowCompareRow = styled.View`
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 36px;
+  padding-bottom: 18px;
+`;
+
+const OverflowBoxBase = styled.View`
+  width: 132px;
+  height: 52px;
+  border-radius: 6px;
+  border: 2px solid ${t.colors.border};
+  background-color: light-dark(#e2e8f0, #1e293b);
+  justify-content: center;
+  padding: 0 8px;
+`;
+
+const OverflowClippedBox = styled(OverflowBoxBase)`
+  overflow-x: hidden;
+  overflow-y: hidden;
+`;
+
+const OverflowVisibleBox = styled(OverflowBoxBase)`
+  overflow-x: visible;
+  overflow-y: visible;
+`;
+
+const OverflowXBar = styled.View`
+  width: 164px;
+  height: 22px;
+  border-radius: 4px;
+  background-color: light-dark(#0284c7, #38bdf8);
+  justify-content: center;
+  padding: 0 6px;
+`;
+
+const OverflowYTag = styled.View`
+  position: absolute;
+  right: 8px;
+  bottom: -14px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background-color: light-dark(#e11d48, #fb7185);
+  justify-content: center;
+`;
+
+const OverflowPillText = styled.Text`
+  font-family: ${t.fontFamily.monoStrong};
+  font-size: ${t.fontSize.monoSm}px;
+  color: #ffffff;
+`;
+
 const ROWS = Array.from({ length: 24 }, (_, i) => `Row ${i + 1}`);
 
 type OverscrollMode = 'auto' | 'contain' | 'none';
 type ScrollbarMode = 'auto' | 'none';
 
-// nestedScrollEnabled is required on Android when a same-direction
-// ScrollView lives inside another ScrollView (the catalog page is one).
-// iOS ignores the prop, so it's safe to pass everywhere.
 function ScrollVariant({
+  children,
   overscroll,
   scrollbar,
-  children,
 }: {
+  children: React.ReactNode;
   overscroll: OverscrollMode;
   scrollbar: ScrollbarMode;
-  children: React.ReactNode;
 }) {
   if (overscroll === 'auto' && scrollbar === 'auto')
     return <ScrollAA nestedScrollEnabled>{children}</ScrollAA>;
@@ -132,12 +166,12 @@ function ScrollVariant({
 }
 
 interface SegmentedProps<T extends string> {
-  values: ReadonlyArray<T>;
-  value: T;
   onChange: (next: T) => void;
+  value: T;
+  values: ReadonlyArray<T>;
 }
 
-function Segmented<T extends string>({ values, value, onChange }: SegmentedProps<T>) {
+function Segmented<T extends string>({ onChange, value, values }: SegmentedProps<T>) {
   return (
     <ToggleRow>
       {values.map(v => {
@@ -152,6 +186,7 @@ function Segmented<T extends string>({ values, value, onChange }: SegmentedProps
   );
 }
 
+/** Demonstrates `overscroll-behavior`, `scrollbar-width`, and `overflow-x` / `overflow-y` clipping. */
 export function ScrollSurfacesBoard() {
   const [overscroll, setOverscroll] = useState<OverscrollMode>('auto');
   const [scrollbar, setScrollbar] = useState<ScrollbarMode>('auto');
@@ -181,8 +216,29 @@ export function ScrollSurfacesBoard() {
           ))}
         </ScrollVariant>
       </ScrollFrame>
+      <ControlBlock>
+        <ControlLabel>overflow-x / overflow-y: hidden vs visible</ControlLabel>
+        <OverflowCompareRow>
+          <OverflowClippedBox>
+            <OverflowXBar>
+              <OverflowPillText>clipped x + y</OverflowPillText>
+            </OverflowXBar>
+            <OverflowYTag>
+              <OverflowPillText>y</OverflowPillText>
+            </OverflowYTag>
+          </OverflowClippedBox>
+          <OverflowVisibleBox>
+            <OverflowXBar>
+              <OverflowPillText>visible spill</OverflowPillText>
+            </OverflowXBar>
+            <OverflowYTag>
+              <OverflowPillText>y</OverflowPillText>
+            </OverflowYTag>
+          </OverflowVisibleBox>
+        </OverflowCompareRow>
+      </ControlBlock>
       <Markdown variant="hint">
-        {`\`scrollbar-width: thin\` is treated like \`auto\` on iOS and Android. Web builds keep all three values so the browser handles them.`}
+        {`The left box clips both the wide blue bar and the bottom pink tag via \`overflow-x: hidden; overflow-y: hidden\`; the right reference box leaves both axes \`visible\`.`}
       </Markdown>
     </Stack>
   );

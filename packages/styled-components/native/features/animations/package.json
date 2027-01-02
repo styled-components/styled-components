@@ -1,0 +1,8 @@
+{
+  "name": "styled-components-native-features-animations",
+  "private": true,
+  "sideEffects": true,
+  "types": "../../../dist/native/features/animations.d.ts",
+  "main": "../../dist/features/animations",
+  "module": "../../dist/features/animations.web.esm.js"
+}

@@ -23,17 +23,15 @@ import { TokenStream } from '../tokenStream';
  * the render path warns once so the missing autosize behavior is visible
  * in dev.
  */
-function fieldSizingHandler(tokens: Token[]): Dict<any> | null {
+function fieldSizingHandler(tokens: Token[]): Dict<unknown> | null {
   const stream = new TokenStream(tokens);
   const t = stream.consume();
   if (!t || t.kind !== TokenKind.Ident || !stream.eof()) return null;
   const value = t.name;
   if (value !== 'content' && value !== 'fixed') return null;
 
-  if (value === 'fixed') {
-    // Browser ships field-sizing; native has no surface to honor on `fixed`.
-    return __NATIVE_WEB__ ? { fieldSizing: 'fixed' } : {};
-  }
+  // Native has no surface to honor `fixed`.
+  if (value === 'fixed') return {};
 
   // Lift `multiline` so Yoga + RN's shadow-view measure callback do the
   // actual growth; a flag stays on the compile output so the render

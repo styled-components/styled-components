@@ -13,7 +13,7 @@
  */
 
 import React from 'react';
-import { ScrollView } from 'react-native';
+import { ScrollView, View } from 'react-native';
 import TestRenderer, { act } from 'react-test-renderer';
 import styled from '../';
 import { resetNativeStyleCache } from '../../models/compileNative';
@@ -219,5 +219,45 @@ describe('snap settle corrector (mandatory lift)', () => {
     fire(host, 'onTouchEnd', {});
     settle();
     expect(scrollTo).toHaveBeenCalledWith({ animated: true, y: 400 });
+  });
+
+  it('updates snapped state when programmatic scrollTo settles onto a snap target', () => {
+    const Card = styled.View`
+      width: 300px;
+      scroll-snap-align: start;
+      &:snapped {
+        opacity: 1;
+      }
+    `;
+    const tree = track(
+      TestRenderer.create(
+        <Snapper horizontal>
+          <Card id="card-0" testID="card" />
+          <Card id="card-1" testID="card" />
+        </Snapper>
+      )
+    );
+    const host = tree.root.findByType(ScrollView);
+    const scrollTo = jest.fn();
+    (host.instance as any).scrollTo = scrollTo;
+    fire(host, 'onLayout', layoutEvent(300));
+    fire(host, 'onContentSizeChange', 600, 160);
+    const cards = tree.root.findAll(n => n.type === View && n.props.testID === 'card');
+    act(() => {
+      cards[0].props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 300, height: 160 } } });
+      cards[1].props.onLayout({
+        nativeEvent: { layout: { x: 300, y: 0, width: 300, height: 160 } },
+      });
+    });
+    fire(host, 'onScroll', scrollEvent(260));
+    fire(host, 'onTouchEnd', {});
+    settle();
+    expect(scrollTo).toHaveBeenCalledWith({ animated: true, x: 300 });
+    const card1Style = cards[1].props.style;
+    const flat = Object.assign(
+      {},
+      ...(Array.isArray(card1Style) ? card1Style.flat(Infinity).filter(Boolean) : [card1Style])
+    );
+    expect(flat.opacity).toBe(1);
   });
 });

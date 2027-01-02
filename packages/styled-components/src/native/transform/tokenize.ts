@@ -1,5 +1,4 @@
 import * as $ from '../../utils/charCodes';
-import { isEscaped } from '../../utils/normalize';
 import { isSafeThemePath, sanitizeValue } from './sanitize';
 import {
   Token,
@@ -60,12 +59,6 @@ function isIdentPart(c: number): boolean {
   return isIdentStart(c) || isDigit(c);
 }
 
-function isHexDigit(c: number): boolean {
-  return (
-    isDigit(c) || (c >= $.LOWER_A && c <= $.LOWER_A + 5) || (c >= $.UPPER_A && c <= $.UPPER_A + 5)
-  );
-}
-
 /**
  * Whitespace check resistant to paste artifacts. Recognises CSS-spec
  * whitespace ($.TAB/$.LF/FF/$.CR/$.SPACE) plus a pragmatic set of Unicode
@@ -117,9 +110,9 @@ export function tokenize(value: string): Token[] {
       continue;
     }
 
-    // Sentinel token: \0<prefix>:<path>:<fallback>
-    // createTheme produces these for native. The prefix is user-configurable,
-    // so we match on the leading $.NUL plus first `:` separator.
+    // Sentinel token: \0<prefix>:<path>:<fallback>. createTheme emits these;
+    // a whole color value is the only place one reaches a handler. The prefix
+    // is user-configurable, so match on the leading $.NUL plus first `:`.
     if (c === $.NUL) {
       const end = findSentinelEnd(value, i);
       const raw = value.substring(i, end);
@@ -142,9 +135,9 @@ export function tokenize(value: string): Token[] {
     }
 
     // Slash (context-dependent; rgb(r g b / a) uses it, calc uses / as op.
-    // We emit as Slash; calc consumers remap to Op.) `/* … */` block
-    // comments are valid CSS inside function args (WPT exercises this in
-    // `rgb(/* R */ 0, /* G */ 51, /* B */ 255)`); strip and continue.
+    // We emit as Slash; calc consumers remap to Op.) A template's comments are
+    // gone by now; a direct call can still pass a `/* … */` block comment,
+    // so strip it and continue.
     if (c === $.SLASH) {
       if (i + 1 < len && value.charCodeAt(i + 1) === $.ASTERISK) {
         const close = value.indexOf('*/', i + 2);
@@ -175,7 +168,7 @@ export function tokenize(value: string): Token[] {
     // Hex color: #RGB / #RGBA / #RRGGBB / #RRGGBBAA
     if (c === $.HASH) {
       let j = i + 1;
-      while (j < len && isHexDigit(value.charCodeAt(j))) j++;
+      while (j < len && $.isHexDigit(value.charCodeAt(j))) j++;
       const hexLen = j - i - 1;
       if (hexLen === 3 || hexLen === 4 || hexLen === 6 || hexLen === 8) {
         tokens.push(hashToken(value.substring(i, j), value.substring(i + 1, j)));
@@ -191,13 +184,21 @@ export function tokenize(value: string): Token[] {
       const end = findStringEnd(value, i, c);
       if (end !== -1) {
         const raw = value.substring(i, end + 1);
-        const text = value.substring(i + 1, end);
+        const text = decodeEscapes(value.substring(i + 1, end), '');
         tokens.push(stringToken(raw, text, c));
         i = end + 1;
         continue;
       }
-      // Unterminated string; consume the rest as a single raw token
-      tokens.push(stringToken(value.substring(i), value.substring(i + 1), c));
+      // CSS Syntax 3 §4.3.4: an unescaped newline terminates a string as a
+      // bad-string token before the newline rather than spanning across lines.
+      const nl = findUnescapedNewline(value, i + 1);
+      if (nl !== -1) {
+        tokens.push(opToken(value.substring(i, nl)));
+        i = nl;
+        continue;
+      }
+      // Unterminated string at EOF; consume the rest as a single raw token.
+      tokens.push(stringToken(value.substring(i), decodeEscapes(value.substring(i + 1), ''), c));
       i = len;
       continue;
     }
@@ -222,44 +223,45 @@ export function tokenize(value: string): Token[] {
       }
     }
 
-    // Bare minus; op in calc / separator. `--` followed by an ident char
-    // starts a dashed ident (custom-property names, timeline names) per
-    // CSS Syntax §4.3.9; let the ident scanner below consume it.
-    if (
-      c === $.HYPHEN &&
-      !(i + 2 < len && value.charCodeAt(i + 1) === $.HYPHEN && isIdentPart(value.charCodeAt(i + 2)))
-    ) {
+    // Bare minus; op in calc / separator. A hyphen before a name character or
+    // an escape starts an ident (vendor keywords, custom-property names,
+    // timeline names); let the ident scanner below consume it.
+    if (c === $.HYPHEN && !hyphenStartsName(value, i)) {
       tokens.push(opToken('-'));
       i++;
       continue;
     }
 
     // Ident or function
-    if (isIdentStart(c)) {
-      const identEnd = consumeIdent(value, i);
+    if (isIdentStart(c) || startsEscape(value, i)) {
+      const plainEnd = consumeIdent(value, i);
+      const identEnd =
+        plainEnd < len && startsEscape(value, plainEnd)
+          ? consumeEscapes(value, plainEnd)
+          : plainEnd;
+      const source = value.substring(i, identEnd);
+      const decoded = identEnd === plainEnd ? source : decodeName(source);
       // Check for '(' → function
       if (identEnd < len && value.charCodeAt(identEnd) === $.OPEN_PAREN) {
         const argsEnd = findMatchingParen(value, identEnd);
         if (argsEnd !== -1) {
-          // Function names are ASCII case-insensitive; lowercase here so every
-          // downstream consumer compares against literal lowercase names. `raw`
-          // keeps the author casing for round-trip emission paths.
-          const name = toLowerIfMixed(value.substring(i, identEnd));
+          // Function names are ASCII case-insensitive; the token lowercases so
+          // every downstream consumer compares against literal lowercase names.
+          // `raw` keeps the author casing for round-trip emission paths.
           const args = value.substring(identEnd + 1, argsEnd);
-          tokens.push(functionToken(value.substring(i, argsEnd + 1), name, args));
+          tokens.push(functionToken(value.substring(i, argsEnd + 1), decoded, args));
           i = argsEnd + 1;
           continue;
         }
         // Unmatched paren; treat as ident including the '(' and rest
       }
-      tokens.push(identToken(value.substring(i, identEnd)));
+      tokens.push(identToken(source, decoded));
       i = identEnd;
       continue;
     }
 
     // Unknown character; skip to avoid infinite loops. In a well-formed
-    // CSS value this shouldn't happen; the preprocessor has already
-    // scrubbed comments and validated braces.
+    // CSS value this shouldn't happen.
     i++;
   }
 
@@ -272,14 +274,90 @@ function consumeIdent(value: string, start: number): number {
   return i;
 }
 
+/** A theme token starts with NUL, so an escape never takes one as its character. */
+function startsEscape(value: string, i: number): boolean {
+  if (value.charCodeAt(i) !== $.BACKSLASH) return false;
+
+  const next = value.charCodeAt(i + 1);
+  return next !== $.LF && next !== $.CR && next !== FF && next !== $.NUL;
+}
+
+function hyphenStartsName(value: string, i: number): boolean {
+  const next = value.charCodeAt(i + 1);
+
+  if (next === $.HYPHEN) {
+    return isIdentPart(value.charCodeAt(i + 2)) || startsEscape(value, i + 2);
+  }
+
+  return isIdentStart(next) || startsEscape(value, i + 1);
+}
+
+/** Extends a name past the escape at `escapeAt` and everything after it that the name holds. */
+function consumeEscapes(value: string, escapeAt: number): number {
+  let end = escapeAt;
+
+  while (startsEscape(value, end)) {
+    ESCAPE_RE.lastIndex = end;
+    ESCAPE_RE.exec(value);
+    end = consumeIdent(value, ESCAPE_RE.lastIndex);
+  }
+
+  return end;
+}
+
+function findUnescapedNewline(value: string, start: number): number {
+  let i = start;
+  while (i < value.length) {
+    const c = value.charCodeAt(i);
+    if (c === $.BACKSLASH) {
+      i = $.skipCssEscape(value, i, value.length);
+      continue;
+    }
+    if (c === $.LF || c === $.CR || c === FF) return i;
+    i++;
+  }
+  return -1;
+}
+
 function findStringEnd(value: string, start: number, quote: number): number {
   let i = start + 1;
   while (i < value.length) {
     const c = value.charCodeAt(i);
-    if (c === quote && !isEscaped(value, i)) return i;
+    if (c === $.BACKSLASH) {
+      i = $.skipCssEscape(value, i, value.length);
+      continue;
+    }
+    if (c === $.LF || c === $.CR || c === FF) return -1;
+    if (c === quote) return i;
     i++;
   }
   return -1;
+}
+
+const REPLACEMENT_CHARACTER = '�';
+
+/** One escape: hex digits with their ending whitespace, a line break, a character, or a final backslash. */
+const ESCAPE_RE = /\\(?:([\da-f]{1,6})(?:\r\n|[ \t\n\r\f])?|\r\n|[\n\r\f]|([^])|$)/gi;
+
+/** `atEnd` is what a final backslash spells: nothing in a string, U+FFFD in a name. */
+function decodeEscapes(text: string, atEnd: string): string {
+  if (text.indexOf('\\') === -1) return text;
+
+  // An escape can spell what the pass over the source strips, so the decoded text gets it too.
+  return sanitizeValue(
+    text.replace(ESCAPE_RE, (match, hex?: string, char?: string) => {
+      if (!hex) return char ?? (match.length === 1 ? atEnd : '');
+
+      const code = parseInt(hex, 16);
+      const isValid = code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff);
+      return isValid ? String.fromCodePoint(code) : REPLACEMENT_CHARACTER;
+    })
+  );
+}
+
+/** The value a name's source spells, for what React Native reads instead of a browser. */
+export function decodeName(source: string): string {
+  return decodeEscapes(source, REPLACEMENT_CHARACTER);
 }
 
 function findMatchingParen(value: string, openIdx: number): number {
@@ -378,7 +456,7 @@ function consumeNumber(value: string, start: number): NumberResult | null {
       i++;
       return { token: percentToken(value.substring(start, i), numeric), end: i };
     }
-    if (isIdentStart(c)) {
+    if (isIdentStart(c) && (c !== $.HYPHEN || hyphenStartsName(value, i))) {
       const unitStart = i;
       while (i < len && isIdentPart(value.charCodeAt(i))) i++;
       const unit = toLowerIfMixed(value.substring(unitStart, i));

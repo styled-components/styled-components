@@ -1,0 +1,8 @@
+{
+  "name": "styled-components-native-features-color-math",
+  "private": true,
+  "sideEffects": true,
+  "types": "../../../dist/native/features/color-math.d.ts",
+  "main": "../../dist/features/color-math",
+  "module": "../../dist/features/color-math.web.esm.js"
+}

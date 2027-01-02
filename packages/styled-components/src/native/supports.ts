@@ -1,12 +1,24 @@
 import { SPECIAL_CASE_PROPS } from '../models/compileNative';
+import { classifyRuleNow } from '../parser/nativePlan';
+import { splitTopLevelCommas } from '../parser/scan';
+import { fifoSet } from '../utils/fifoMap';
+import { ANIMATION_LONGHAND_KEYS, TRANSITION_LONGHAND_KEYS } from './animation/types';
+import {
+  evalBoolCondition,
+  findMatchingParen,
+  splitTopLevelKeyword,
+  startsWithBoolKeyword,
+  type Tri,
+} from './boolCondition';
+import { registerSupportsMatcher } from './features/registry';
 import { transformDecl } from './transform';
 import { runWithWarningsSuppressed } from './transform/dev';
+import { buildResolver, indexOfUnquotedSubstring } from './transform/polyfills/resolvers';
 
 /**
- * Runtime evaluator for `@supports` preludes (CSS Conditional 3 §6).
+ * Runtime evaluator for `@supports` preludes.
  *
- * On rn-web the browser is the authority: `CSS.supports()` receives the
- * raw prelude. On iOS / Android a declaration leaf answers "does this
+ * A declaration leaf answers "does this
  * engine produce output the platform renders": the declaration runs
  * through the transform pipeline (with dev warnings suppressed, since
  * probing for a gap is the author's intent) and counts as supported when
@@ -178,97 +190,84 @@ const RN_STYLE_ATTRIBUTES = new Set([
   'zIndex',
 ]);
 
+const SUPPORTS_CACHE_LIMIT = 200;
 const cache = new Map<string, boolean>();
 
 export function matchSupports(condition: string): boolean {
-  let hit = cache.get(condition);
+  const hit = cache.get(condition);
   if (hit !== undefined) return hit;
-  let result: boolean;
-  const cssApi = __NATIVE_WEB__
-    ? (globalThis as { CSS?: { supports?: (c: string) => boolean } }).CSS
-    : undefined;
-  if (cssApi !== undefined && typeof cssApi.supports === 'function') {
-    try {
-      result = cssApi.supports(condition);
-    } catch {
-      result = false;
-    }
-  } else {
-    result = evalCondition(condition) === true;
-  }
-  cache.set(condition, result);
+  const result = evalCondition(condition) === true;
+  fifoSet(cache, condition, result, SUPPORTS_CACHE_LIMIT);
   return result;
 }
+
+registerSupportsMatcher(matchSupports);
 
 /** Test-only: the cache survives across styled components by design. */
 export function resetSupportsCacheForTest(): void {
   cache.clear();
 }
 
-/** `null` means the prelude is grammatically invalid; per spec the whole
- *  rule is ignored, which the caller folds to "never matches". */
-type Tri = boolean | null;
-
-const NOT_THEN_SPACE_RE = /^not\s/i;
-const PROP_NAME_RE = /^-?[A-Za-z][A-Za-z0-9-]*$/;
+const PROP_NAME_RE = /^(?:--[A-Za-z0-9_-]+|-?[A-Za-z][A-Za-z0-9-]*)$/;
 const IMPORTANT_TAIL_RE = /!\s*important\s*$/i;
-const AND_OR_RE = /^(and|or)(?=\s)/i;
 
 function evalCondition(input: string): Tri {
   const s = input.trim();
   if (s.length === 0) return null;
 
-  // `not <supports-in-parens>`. The keyword needs trailing whitespace:
-  // `not(...)` tokenizes as a function token, which is <general-enclosed>.
-  if (NOT_THEN_SPACE_RE.test(s)) {
-    const inner = evalInParens(s.slice(4).trim());
+  if (startsWithBoolKeyword(s, 'not')) {
+    const inner = evalInParens(s.slice(3).trim());
     return inner === null ? null : !inner;
   }
 
-  // Split top-level `and` / `or` chains (keywords at paren depth 0 with
-  // whitespace on both sides; quoted values only occur inside parens so
-  // depth gating protects them).
-  const terms: string[] = [];
-  const ops: string[] = [];
+  return evalBoolCondition(s, evalInParens);
+}
+
+function hasTopLevelSemicolon(value: string): boolean {
   let depth = 0;
-  let start = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c === 0x28 /* ( */) depth++;
-    else if (c === 0x29 /* ) */) {
-      depth--;
-      if (depth < 0) return null;
-    } else if (depth === 0 && (c === 0x61 || c === 0x41 || c === 0x6f || c === 0x4f)) {
-      const prevCode = i > 0 ? s.charCodeAt(i - 1) : -1;
-      const boundary = prevCode === 0x20 || prevCode === 0x09 || prevCode === 0x29;
-      if (!boundary) continue;
-      const m = AND_OR_RE.exec(s.slice(i));
-      if (m !== null) {
-        terms.push(s.slice(start, i));
-        ops.push(m[1].toLowerCase());
-        i += m[1].length;
-        start = i + 1;
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i);
+    if (c === 0x22 || c === 0x27) {
+      const quote = c;
+      i++;
+      while (i < value.length) {
+        const d = value.charCodeAt(i);
+        if (d === 0x5c) {
+          i += 2;
+          continue;
+        }
+        if (d === quote) break;
+        i++;
       }
+      continue;
     }
+    if (c === 0x28 || c === 0x5b || c === 0x7b) depth++;
+    else if ((c === 0x29 || c === 0x5d || c === 0x7d) && depth > 0) depth--;
+    else if (c === 0x3b && depth === 0) return true;
   }
-  if (depth !== 0) return null;
-  terms.push(s.slice(start));
+  return false;
+}
 
-  if (ops.length === 0) return evalInParens(s);
-
-  // The grammar allows homogeneous chains only; mixing `and` with `or`
-  // requires explicit parentheses and is otherwise invalid.
-  const op = ops[0];
-  for (let i = 1; i < ops.length; i++) {
-    if (ops[i] !== op) return null;
+function hasUnquotedBang(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i);
+    if (c === 0x22 || c === 0x27) {
+      const quote = c;
+      i++;
+      while (i < value.length) {
+        const d = value.charCodeAt(i);
+        if (d === 0x5c) {
+          i += 2;
+          continue;
+        }
+        if (d === quote) break;
+        i++;
+      }
+      continue;
+    }
+    if (c === 0x21) return true;
   }
-  let acc = op === 'and';
-  for (let i = 0; i < terms.length; i++) {
-    const r = evalInParens(terms[i].trim());
-    if (r === null) return null;
-    acc = op === 'and' ? acc && r : acc || r;
-  }
-  return acc;
+  return false;
 }
 
 function evalInParens(input: string): Tri {
@@ -276,73 +275,134 @@ function evalInParens(input: string): Tri {
   if (s.length === 0) return null;
 
   if (s.charCodeAt(0) === 0x28 /* ( */) {
-    // The group must span the whole term.
-    if (findMatchingClose(s, 0) !== s.length - 1) return null;
+    if (findMatchingParen(s, 0) !== s.length - 1) return null;
     const inner = s.slice(1, -1).trim();
-    // Nested condition forms recurse; everything else is a declaration
-    // or <general-enclosed>.
-    if (NOT_THEN_SPACE_RE.test(inner) || inner.charCodeAt(0) === 0x28 || hasTopLevelAndOr(inner)) {
-      return evalCondition(inner);
-    }
+    const startsWithBool = startsWithBoolKeyword(inner, 'not') || inner.charCodeAt(0) === 0x28;
     const colon = inner.indexOf(':');
-    if (colon !== -1) {
-      const prop = inner.slice(0, colon).trim();
-      // Anything that is not a plain property name (e.g. a nested
-      // function before the colon) is <general-enclosed>: false.
-      if (!PROP_NAME_RE.test(prop)) return false;
+    const prop = !startsWithBool && colon !== -1 ? inner.slice(0, colon).trim() : '';
+    if (prop.length > 0 && PROP_NAME_RE.test(prop)) {
       let value = inner.slice(colon + 1).trim();
-      // "Declaration cannot include semicolon" (grammar-invalid).
-      if (value.indexOf(';') !== -1) return null;
+      if (hasTopLevelSemicolon(value)) return null;
       // `!important` is part of <declaration> and does not affect
       // support; any other `!` token invalidates the declaration leaf.
       value = value.replace(IMPORTANT_TAIL_RE, '').trim();
-      if (value.indexOf('!') !== -1) return false;
+      if (hasUnquotedBang(value)) return false;
       if (value.length === 0) return false;
       return declarationSupported(prop, value);
+    }
+    const innerSplit = splitTopLevelKeyword(inner);
+    if (startsWithBool || innerSplit === null || innerSplit.op !== null) {
+      const r = evalCondition(inner);
+      return r === null ? false : r;
     }
     // `( <ident> <any-value>? )` is <general-enclosed>: false.
     return false;
   }
 
-  // `ident(...)` spanning the whole term (selector(), font-tech(),
-  // future syntax) is <general-enclosed>: false.
   const open = s.indexOf('(');
   if (
     open > 0 &&
     PROP_NAME_RE.test(s.slice(0, open)) &&
-    findMatchingClose(s, open) === s.length - 1
+    findMatchingParen(s, open) === s.length - 1
   ) {
+    if (s.slice(0, open).toLowerCase() === 'selector') {
+      return selectorSupported(s.slice(open + 1, -1).trim());
+    }
     return false;
   }
   return null;
 }
 
-function hasTopLevelAndOr(s: string): boolean {
-  let depth = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c === 0x28) depth++;
-    else if (c === 0x29) depth--;
-    else if (depth === 0 && (c === 0x61 || c === 0x41 || c === 0x6f || c === 0x4f)) {
-      const prevCode = i > 0 ? s.charCodeAt(i - 1) : -1;
-      const boundary = prevCode === 0x20 || prevCode === 0x09 || prevCode === 0x29;
-      if (boundary && AND_OR_RE.test(s.slice(i))) return true;
-    }
+function selectorSupported(sel: string): boolean {
+  if (sel.length === 0) return false;
+  const parts = splitTopLevelCommas(sel, false);
+  if (parts.length === 0) return false;
+  const normalized: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i].trim();
+    if (part.length === 0) return false;
+    const c0 = part.charCodeAt(0);
+    normalized.push(c0 === 0x3a || c0 === 0x5b ? `&${part}` : part);
   }
-  return false;
+  const cls = classifyRuleNow(normalized);
+  if (cls.kind === 'list') {
+    for (let i = 0; i < cls.members.length; i++) {
+      if (cls.members[i].kind === 'unsupported') return false;
+    }
+    return cls.members.length > 0;
+  }
+  return cls.kind !== 'unsupported';
 }
 
-function findMatchingClose(s: string, openIndex: number): number {
-  let depth = 0;
-  for (let i = openIndex; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c === 0x28) depth++;
-    else if (c === 0x29) {
-      depth--;
-      if (depth === 0) return i;
-    }
-  }
-  return -1;
+const ENGINE_SUPPORTED_KEYS = new Set([
+  ...ANIMATION_LONGHAND_KEYS,
+  ...TRANSITION_LONGHAND_KEYS,
+  'accentColor',
+  'anchorName',
+  'backgroundBlendMode',
+  'backgroundImage',
+  'backgroundPosition',
+  'backgroundRepeat',
+  'backgroundSize',
+  'colorScheme',
+  'containerName',
+  'containerType',
+  'fieldSizing',
+  'positionAnchor',
+  'scrollTimelineAxis',
+  'scrollTimelineName',
+  'transition',
+  'viewTimelineAxis',
+  'viewTimelineInset',
+  'viewTimelineName',
+]);
+
+const RN_ENUM_KEYWORDS: Readonly<Record<string, ReadonlySet<string>>> = {
+  alignContent: new Set([
+    'center',
+    'flex-end',
+    'flex-start',
+    'space-around',
+    'space-between',
+    'space-evenly',
+    'stretch',
+  ]),
+  alignItems: new Set(['baseline', 'center', 'flex-end', 'flex-start', 'stretch']),
+  alignSelf: new Set(['auto', 'baseline', 'center', 'flex-end', 'flex-start', 'stretch']),
+  boxSizing: new Set(['border-box', 'content-box']),
+  display: new Set(['contents', 'flex', 'none']),
+  flexDirection: new Set(['column', 'column-reverse', 'row', 'row-reverse']),
+  flexWrap: new Set(['nowrap', 'wrap', 'wrap-reverse']),
+  justifyContent: new Set([
+    'center',
+    'flex-end',
+    'flex-start',
+    'space-around',
+    'space-between',
+    'space-evenly',
+  ]),
+  overflow: new Set(['hidden', 'scroll', 'visible']),
+  pointerEvents: new Set(['auto', 'box-none', 'box-only', 'none']),
+  position: new Set(['absolute', 'fixed', 'relative', 'static', 'sticky']),
+  userSelect: new Set(['all', 'auto', 'contain', 'none', 'text']),
+};
+
+const VALID_NOOP_VALUES: Readonly<Record<string, ReadonlySet<string>>> = {
+  caret: new Set(['auto']),
+  'caret-color': new Set(['auto']),
+  'max-height': new Set(['initial', 'unset']),
+  'max-width': new Set(['initial', 'unset']),
+  'text-wrap': new Set(['auto', 'auto wrap', 'wrap', 'wrap auto']),
+  'text-wrap-mode': new Set(['wrap']),
+  'text-wrap-style': new Set(['auto']),
+  'white-space': new Set(['normal']),
+  'z-index': new Set(['initial', 'unset']),
+};
+
+function isValidNoOpDeclaration(prop: string, value: string): boolean {
+  const allowed = VALID_NOOP_VALUES[prop.trim().toLowerCase()];
+  if (allowed === undefined) return false;
+  return allowed.has(value.trim().toLowerCase().replace(/\s+/g, ' '));
 }
 
 function declarationSupported(prop: string, value: string): boolean {
@@ -352,12 +412,25 @@ function declarationSupported(prop: string, value: string): boolean {
     emitted = true;
     if (
       !RN_STYLE_ATTRIBUTES.has(key) &&
+      !ENGINE_SUPPORTED_KEYS.has(key) &&
       SPECIAL_CASE_PROPS[key] === undefined &&
       !key.startsWith('__sc') &&
       !key.startsWith('--')
     ) {
       return false;
     }
+    const allowed = RN_ENUM_KEYWORDS[key];
+    if (allowed !== undefined) {
+      const v = partial[key];
+      if (
+        typeof v !== 'string' ||
+        (!allowed.has(v.toLowerCase()) &&
+          indexOfUnquotedSubstring(v, 'var(', 0) === -1 &&
+          buildResolver(v, key) === null)
+      ) {
+        return false;
+      }
+    }
   }
-  return emitted;
+  return emitted || isValidNoOpDeclaration(prop, value);
 }

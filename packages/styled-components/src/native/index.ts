@@ -1,194 +1,120 @@
-import React from 'react';
-import constructWithOptions, { Styled } from '../constructors/constructWithOptions';
-import createTheme from '../constructors/createTheme.native';
-import css from '../constructors/css';
-import withTheme from '../hoc/withTheme';
-import _NativeStyle, { cssToStyleObject } from '../models/NativeStyle';
-import _StyledNativeComponent from '../models/StyledNativeComponent';
-import ThemeProvider, { ThemeConsumer, ThemeContext, useTheme } from '../models/ThemeProvider';
-import { buildHashCSS, evaluateForFastPath, FastPathFragment } from '../parser/compile';
-import { getSource, synthesizeSourceForRuleSet } from '../parser/source';
-import { NativeTarget, RuleSet, TargetProps } from '../types';
-import isStyledComponent from '../utils/isStyledComponent';
+import coreDefault from './core';
+import { ensureFeatureLoaded, registerFeatureLoader } from './features/registry';
+import { registerLazy } from './transform/shorthands';
 
-// Side-effect: registers the default Animated-based animation adapter.
-// Replace by importing `styled-components/native/reanimated` from the
-// consumer's app entry.
-import './animation';
-export { setAnimationDebug } from './animation';
+registerFeatureLoader('anchor', () => {
+  require('./features/anchor');
+});
+registerFeatureLoader('animations', () => {
+  require('./features/animations');
+});
+registerFeatureLoader('color-math', () => {
+  require('./features/color-math');
+});
+registerFeatureLoader('grid', () => {
+  require('./features/grid');
+});
+registerFeatureLoader('paint', () => {
+  require('./features/paint');
+});
+registerFeatureLoader('scroll', () => {
+  require('./features/scroll');
+});
 
-const reactNative = require('react-native') as Awaited<typeof import('react-native')>;
+const loadAnchor = () => ensureFeatureLoaded('anchor');
+const loadAnimations = () => ensureFeatureLoaded('animations');
+const loadGrid = () => ensureFeatureLoaded('grid');
+const loadPaint = () => ensureFeatureLoaded('paint');
+const loadScroll = () => ensureFeatureLoaded('scroll');
 
-const NativeStyle = _NativeStyle(reactNative.StyleSheet);
-const StyledNativeComponent = _StyledNativeComponent(NativeStyle);
+const LAZY_SHORTHANDS: ReadonlyArray<readonly [string, () => void]> = [
+  ['positionArea', loadAnchor],
+  ['animation', loadAnimations],
+  ['animationComposition', loadAnimations],
+  ['animationDelay', loadAnimations],
+  ['animationDirection', loadAnimations],
+  ['animationDuration', loadAnimations],
+  ['animationFillMode', loadAnimations],
+  ['animationIterationCount', loadAnimations],
+  ['animationName', loadAnimations],
+  ['animationPlayState', loadAnimations],
+  ['animationRange', loadAnimations],
+  ['animationRangeEnd', loadAnimations],
+  ['animationRangeStart', loadAnimations],
+  ['animationTimeline', loadAnimations],
+  ['animationTimingFunction', loadAnimations],
+  ['scrollTimeline', loadAnimations],
+  ['scrollTimelineAxis', loadAnimations],
+  ['scrollTimelineName', loadAnimations],
+  ['transition', loadAnimations],
+  ['transitionBehavior', loadAnimations],
+  ['transitionDelay', loadAnimations],
+  ['transitionDuration', loadAnimations],
+  ['transitionProperty', loadAnimations],
+  ['transitionTimingFunction', loadAnimations],
+  ['gridArea', loadGrid],
+  ['gridAutoFlow', loadGrid],
+  ['gridColumn', loadGrid],
+  ['gridColumnEnd', loadGrid],
+  ['gridColumnStart', loadGrid],
+  ['gridRow', loadGrid],
+  ['gridTemplateColumns', loadGrid],
+  ['gridTemplateRows', loadGrid],
+  ['cornerShape', loadPaint],
+  ['visibility', loadPaint],
+  ['overscrollBehavior', loadScroll],
+  ['overscrollBehaviorBlock', loadScroll],
+  ['overscrollBehaviorInline', loadScroll],
+  ['overscrollBehaviorX', loadScroll],
+  ['overscrollBehaviorY', loadScroll],
+  ['scrollbarWidth', loadScroll],
+  ['scrollMargin', loadScroll],
+  ['scrollMarginBlock', loadScroll],
+  ['scrollMarginBlockEnd', loadScroll],
+  ['scrollMarginBlockStart', loadScroll],
+  ['scrollMarginBottom', loadScroll],
+  ['scrollMarginInline', loadScroll],
+  ['scrollMarginInlineEnd', loadScroll],
+  ['scrollMarginInlineStart', loadScroll],
+  ['scrollMarginLeft', loadScroll],
+  ['scrollMarginRight', loadScroll],
+  ['scrollMarginTop', loadScroll],
+  ['scrollPadding', loadScroll],
+  ['scrollPaddingBlock', loadScroll],
+  ['scrollPaddingBlockEnd', loadScroll],
+  ['scrollPaddingBlockStart', loadScroll],
+  ['scrollPaddingBottom', loadScroll],
+  ['scrollPaddingInline', loadScroll],
+  ['scrollPaddingInlineEnd', loadScroll],
+  ['scrollPaddingInlineStart', loadScroll],
+  ['scrollPaddingLeft', loadScroll],
+  ['scrollPaddingRight', loadScroll],
+  ['scrollPaddingTop', loadScroll],
+  ['scrollSnapAlign', loadScroll],
+  ['scrollSnapStop', loadScroll],
+  ['scrollSnapType', loadScroll],
+  ['viewTimeline', loadScroll],
+  ['viewTimelineAxis', loadScroll],
+  ['viewTimelineInset', loadScroll],
+  ['viewTimelineName', loadScroll],
+];
 
-/**
- * Create a styled component for React Native.
- *
- * ```tsx
- * const Card = styled.View`padding: 16px; background-color: white;`;
- * const Label = styled(Text)`font-size: 14px;`;
- * ```
- */
-const baseStyled = <Target extends NativeTarget>(tag: Target) =>
-  constructWithOptions<'native', Target>(StyledNativeComponent, tag);
-
-const aliases = [
-  'ActivityIndicator',
-  'Button',
-  'FlatList',
-  'Image',
-  'ImageBackground',
-  'InputAccessoryView',
-  'KeyboardAvoidingView',
-  'Modal',
-  'Pressable',
-  'RefreshControl',
-  'SafeAreaView',
-  'ScrollView',
-  'SectionList',
-  'StatusBar',
-  'Switch',
-  'Text',
-  'TextInput',
-  'TouchableHighlight',
-  'TouchableNativeFeedback',
-  'TouchableOpacity',
-  'TouchableWithoutFeedback',
-  'View',
-  'VirtualizedList',
-] as const;
-
-type KnownComponents = (typeof aliases)[number];
-
-/** Isolates RN-provided components since they don't expose a helper type for this. */
-type RNComponents = {
-  [K in keyof typeof reactNative]: (typeof reactNative)[K] extends React.ComponentType<any>
-    ? (typeof reactNative)[K]
-    : never;
-};
-
-const styled = baseStyled as typeof baseStyled & {
-  // `TargetProps<'native', …>` rather than `ComponentProps`: the runtime
-  // argument is what keeps the web-only `style` widening off this entry, since a
-  // native `style` takes a native style object and accepts neither web CSS nor
-  // custom properties.
-  [E in KnownComponents]: Styled<'native', RNComponents[E], TargetProps<'native', RNComponents[E]>>;
-};
-
-// Scroller baseline. RN's ScrollView-family base style ships
-// `flex-shrink: 1` (vs View's `0`); pin to `0` so explicit `width:` /
-// `height:` declarations aren't silently overridden in flex parents.
-// The companion `flexGrow: 0` pin is conditional on an authored
-// dimension and applied at render (see `scrollerFlexPin`).
-const SCROLLER_ALIASES = new Set(['FlatList', 'ScrollView', 'SectionList', 'VirtualizedList']);
-const cachedScrollerBases = new Map<string, NativeTarget>();
-function getScrollerBase(alias: string): NativeTarget {
-  let base = cachedScrollerBases.get(alias);
-  if (base === undefined) {
-    base = styled(reactNative[alias as keyof typeof reactNative] as NativeTarget)`
-      flex-shrink: 0;
-    ` as unknown as NativeTarget;
-    cachedScrollerBases.set(alias, base);
-  }
-  return base;
+for (let i = 0; i < LAZY_SHORTHANDS.length; i++) {
+  const entry = LAZY_SHORTHANDS[i];
+  registerLazy(entry[0], entry[1]);
 }
 
-aliases.forEach(alias =>
-  Object.defineProperty(styled, alias, {
-    enumerable: true,
-    configurable: false,
-    get() {
-      if (alias in reactNative && reactNative[alias]) {
-        if (SCROLLER_ALIASES.has(alias)) return styled(getScrollerBase(alias));
-        return styled(reactNative[alias] as NativeTarget);
-      }
-
-      throw new Error(
-        `${alias} is not available in the currently-installed version of react-native`
-      );
-    },
-  })
-);
-
 /**
- * Convert a `css` tagged template to a React Native StyleSheet object.
- *
- * ```tsx
- * const styles = toStyleSheet(css`background-color: red; padding: 10px;`);
- * // { backgroundColor: 'red', paddingTop: 10, ... }
- * ```
+ * Toggle verbose animation debug logging. Loads the animations feature pack
+ * on demand if it has not yet been evaluated.
  */
-const toStyleSheet = (rules: RuleSet<object>) => {
-  synthesizeSourceForRuleSet(rules);
-  const source = getSource(rules);
-  let flatCSS = '';
-  if (source !== undefined) {
-    const fragments: (FastPathFragment | null)[] = [];
-    const filled = evaluateForFastPath(source, {}, undefined, undefined, fragments);
-    if (filled !== null) {
-      let hasFragments = false;
-      for (let i = 0; i < fragments.length; i++) {
-        if (fragments[i] !== null) {
-          hasFragments = true;
-          break;
-        }
-      }
-      flatCSS = buildHashCSS(source.strings, filled, hasFragments ? fragments : null);
-    }
-  }
-  return cssToStyleObject(flatCSS, reactNative.StyleSheet);
-};
+export function setAnimationDebug(on: boolean | 'timeline'): void {
+  ensureFeatureLoaded('animations');
+  const mod = require('./features/animations') as {
+    setAnimationDebug?: (value: boolean | 'timeline') => void;
+  };
+  mod.setAnimationDebug?.(on);
+}
 
-export {
-  CompiledAst,
-  CSSKeyframes,
-  CSSObject,
-  CSSProperties,
-  CSSPseudos,
-  DefaultTheme,
-  ExecutionContext,
-  ExecutionProps,
-  IStyledComponent,
-  IStyledComponentFactory,
-  IStyledStatics,
-  NativeTarget,
-  PolymorphicComponent,
-  PolymorphicComponentProps,
-  RuleSet,
-  Runtime,
-  StyledObject,
-  StyledOptions,
-} from '../types';
-export {
-  matchMedia,
-  useBreakpoint,
-  useContainer,
-  useContainerQuery,
-  useMediaEnv,
-  useMediaQuery,
-} from './responsive';
-export type { ContainerEntry, MediaQueryEnv } from './responsive';
-export { NativeStyleContext, useNativeStyleContext } from './NativeStyleContext';
-export type {
-  ContainerContextValue,
-  NativeCascadeValues,
-  NativeStyleContextValue,
-} from './NativeStyleContext';
-export { ParentContext, useParentContext } from './ParentContext';
-export type { ParentContextValue } from './ParentContext';
-export { SafeAreaInsetsProvider } from './safeArea';
-export type { SafeAreaInsets, SafeAreaInsetsProviderProps } from './safeArea';
-export {
-  createTheme,
-  css,
-  styled as default,
-  isStyledComponent,
-  styled,
-  ThemeConsumer,
-  ThemeContext,
-  ThemeProvider,
-  toStyleSheet,
-  useTheme,
-  withTheme,
-};
+export * from './core';
+export default coreDefault;

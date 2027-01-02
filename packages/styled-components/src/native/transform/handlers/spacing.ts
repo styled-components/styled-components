@@ -50,7 +50,6 @@ export function borderRadiusShorthand(tokens: Token[]) {
   for (let i = 0; i < tokens.length; i++) {
     if (tokens[i].kind === TokenKind.Slash) {
       const raw = rawTokens(tokens);
-      if (__NATIVE_WEB__) return { borderRadius: raw };
       const circular = collapseCircularSlashRadius(tokens);
       if (circular !== null) return circular;
       if (__DEV__) {
@@ -58,7 +57,7 @@ export function borderRadiusShorthand(tokens: Token[]) {
           'native-border-radius-elliptical',
           '`border-radius: ' +
             raw +
-            '` is ignored on React Native because iOS and Android cannot draw separate horizontal and vertical corner radii.',
+            '` is ignored on React Native because iOS and Android cannot draw separate horizontal and vertical corner radii. Use one radius per corner, such as `border-radius: 10px`.',
           raw
         );
       }
@@ -72,7 +71,7 @@ export function borderRadiusShorthand(tokens: Token[]) {
  * `gap` handler. RN 0.85 has native `gap` (single value) plus separate `rowGap`
  * / `columnGap`; the two-value shorthand splits accordingly.
  */
-export function gapShorthand(tokens: Token[]): Dict<any> | null {
+export function gapShorthand(tokens: Token[]): Dict<unknown> | null {
   if (tokens.length === 1 && tokens[0].kind === TokenKind.Ident && tokens[0].name === 'normal') {
     return { gap: 'normal' };
   }
@@ -99,7 +98,7 @@ function rawTokens(tokens: Token[]): string {
   return out;
 }
 
-function collapseCircularSlashRadius(tokens: Token[]): Dict<any> | null {
+function collapseCircularSlashRadius(tokens: Token[]): Dict<unknown> | null {
   const horizontal: Token[] = [];
   const vertical: Token[] = [];
   let target = horizontal;
@@ -155,12 +154,158 @@ function isRadiusValue(t: Token): boolean {
   if (t.kind === TokenKind.Length || t.kind === TokenKind.Number || t.kind === TokenKind.Percent) {
     return true;
   }
-  if (t.kind === TokenKind.Sentinel) return true;
-  if (t.kind === TokenKind.Function) {
-    const name = t.name || '';
-    return (
-      name === 'env' || name === 'calc' || name === 'min' || name === 'max' || name === 'clamp'
-    );
+  return isLengthMathFunction(t) || (t.kind === TokenKind.Function && t.name === 'env');
+}
+
+/** True for a `calc` / `min` / `max` / `clamp` call, the math functions a length slot defers to the render-time resolver. */
+export function isLengthMathFunction(t: Token): boolean {
+  if (t.kind !== TokenKind.Function) return false;
+  const name = t.name || '';
+  return name === 'calc' || name === 'min' || name === 'max' || name === 'clamp';
+}
+
+function twoCornerRadius(
+  tokens: Token[],
+  propName: string,
+  corners: readonly [string, string]
+): Dict<unknown> | null {
+  let sawSlash = false;
+  const horizontal: Token[] = [];
+  const vertical: Token[] = [];
+  let target = horizontal;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t.kind === TokenKind.Slash) {
+      if (sawSlash || horizontal.length === 0) return null;
+      sawSlash = true;
+      target = vertical;
+      continue;
+    }
+    if (!isRadiusValue(t)) return null;
+    if (
+      (t.kind === TokenKind.Length ||
+        t.kind === TokenKind.Number ||
+        t.kind === TokenKind.Percent) &&
+      t.value < 0
+    ) {
+      return null;
+    }
+    target.push(t);
   }
-  return false;
+
+  if (horizontal.length < 1 || horizontal.length > 2) return null;
+  if (sawSlash) {
+    if (vertical.length < 1 || vertical.length > 2) return null;
+    const h0 = tokenToValue(horizontal[0]);
+    const h1 = tokenToValue(horizontal[1] ?? horizontal[0]);
+    const v0 = tokenToValue(vertical[0]);
+    const v1 = tokenToValue(vertical[1] ?? vertical[0]);
+    if (h0 === v0 && h1 === v1) {
+      return { [corners[0]]: h0, [corners[1]]: h1 };
+    }
+    if (__DEV__) {
+      const raw = rawTokens(tokens);
+      warnOnce(
+        'native-border-radius-elliptical',
+        '`' +
+          propName +
+          ': ' +
+          raw +
+          '` is ignored on React Native because iOS and Android cannot draw separate horizontal and vertical corner radii. Use one radius per corner, such as `' +
+          propName +
+          ': 10px`.',
+        propName + ':' + raw
+      );
+    }
+    return {};
+  }
+
+  const first = tokenToValue(horizontal[0]);
+  const second = tokenToValue(horizontal[1] ?? horizontal[0]);
+  return { [corners[0]]: first, [corners[1]]: second };
+}
+
+/** 2-corner `border-top-radius` shorthand. */
+export function borderTopRadiusShorthand(tokens: Token[]): Dict<unknown> | null {
+  return twoCornerRadius(tokens, 'border-top-radius', [
+    'borderTopLeftRadius',
+    'borderTopRightRadius',
+  ]);
+}
+
+/** 2-corner `border-right-radius` shorthand. */
+export function borderRightRadiusShorthand(tokens: Token[]): Dict<unknown> | null {
+  return twoCornerRadius(tokens, 'border-right-radius', [
+    'borderTopRightRadius',
+    'borderBottomRightRadius',
+  ]);
+}
+
+/** 2-corner `border-bottom-radius` shorthand. */
+export function borderBottomRadiusShorthand(tokens: Token[]): Dict<unknown> | null {
+  return twoCornerRadius(tokens, 'border-bottom-radius', [
+    'borderBottomLeftRadius',
+    'borderBottomRightRadius',
+  ]);
+}
+
+/** 2-corner `border-left-radius` shorthand. */
+export function borderLeftRadiusShorthand(tokens: Token[]): Dict<unknown> | null {
+  return twoCornerRadius(tokens, 'border-left-radius', [
+    'borderTopLeftRadius',
+    'borderBottomLeftRadius',
+  ]);
+}
+
+/** 2-corner `border-block-start-radius` shorthand. */
+export function borderBlockStartRadiusShorthand(tokens: Token[]): Dict<unknown> | null {
+  return twoCornerRadius(tokens, 'border-block-start-radius', [
+    'borderStartStartRadius',
+    'borderStartEndRadius',
+  ]);
+}
+
+/** 2-corner `border-block-end-radius` shorthand. */
+export function borderBlockEndRadiusShorthand(tokens: Token[]): Dict<unknown> | null {
+  return twoCornerRadius(tokens, 'border-block-end-radius', [
+    'borderEndStartRadius',
+    'borderEndEndRadius',
+  ]);
+}
+
+/** 2-corner `border-inline-start-radius` shorthand. */
+export function borderInlineStartRadiusShorthand(tokens: Token[]): Dict<unknown> | null {
+  return twoCornerRadius(tokens, 'border-inline-start-radius', [
+    'borderStartStartRadius',
+    'borderEndStartRadius',
+  ]);
+}
+
+/** 2-corner `border-inline-end-radius` shorthand. */
+export function borderInlineEndRadiusShorthand(tokens: Token[]): Dict<unknown> | null {
+  return twoCornerRadius(tokens, 'border-inline-end-radius', [
+    'borderStartEndRadius',
+    'borderEndEndRadius',
+  ]);
+}
+
+function singleGapAlias(tokens: Token[], key: 'columnGap' | 'rowGap'): Dict<unknown> | null {
+  if (tokens.length === 1 && tokens[0].kind === TokenKind.Ident && tokens[0].name === 'normal') {
+    return { [key]: 'normal' };
+  }
+  const stream = new TokenStream(withoutSlashes(tokens));
+  const value = consumeDimensionLike(stream);
+  if (value === null || !stream.eof()) return null;
+  return { [key]: tokenToValue(value) };
+}
+
+/** Legacy `grid-row-gap` alias for `row-gap`. */
+export function gridRowGapAlias(tokens: Token[]): Dict<unknown> | null {
+  return singleGapAlias(tokens, 'rowGap');
+}
+
+/** Legacy `grid-column-gap` alias for `column-gap`. */
+export function gridColumnGapAlias(tokens: Token[]): Dict<unknown> | null {
+  return singleGapAlias(tokens, 'columnGap');
 }

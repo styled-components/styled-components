@@ -1,5 +1,14 @@
 import { Dict } from '../../../types';
 import { warnOnce } from '../dev';
+import {
+  CSS_LINE_STYLES,
+  RN_OUTLINE_STYLES,
+  WEB_ONLY_OUTLINE_STYLES,
+  consumeWidthStyleColor,
+  matchBorderStyle,
+  warnNoPerEdgeStyle,
+  warnOutlineHidden,
+} from '../handlers/border';
 import { register } from '../shorthands';
 import {
   colorTokenToRnStyleValue,
@@ -24,19 +33,6 @@ import { TokenStream } from '../tokenStream';
  * is the only surface. Style longhands warn and drop.
  */
 
-const CSS_LINE_STYLES = new Set([
-  'none',
-  'hidden',
-  'dotted',
-  'dashed',
-  'solid',
-  'double',
-  'groove',
-  'ridge',
-  'inset',
-  'outset',
-]);
-
 interface EdgeMapping {
   width: string;
   color: string;
@@ -49,51 +45,28 @@ const EDGE_MAP: Record<'inline-start' | 'inline-end' | 'block-start' | 'block-en
   'block-end': { width: 'borderBottomWidth', color: 'borderBottomColor' },
 };
 
-function warnNoPerEdgeStyle(edge: string, value: string): void {
-  if (!__DEV__) return;
-  warnOnce(
-    'native-border-per-edge-style',
-    'Per-edge `border-' +
-      edge +
-      '-style: ' +
-      value +
-      '` is ignored on React Native because iOS and Android only support one `border-style` for the whole element. Use `border-style` for a uniform style.',
-    edge + ':' + value
-  );
-}
-
-function camelEdge(edge: string): string {
-  return edge
-    .split('-')
-    .map(p => p[0].toUpperCase() + p.slice(1))
-    .join('');
-}
-
 /* ─────────── 12 single-edge longhands ─────────── */
 
-function singleColor(tokens: Token[], rnKey: string): Dict<any> | null {
+function singleColor(tokens: Token[], rnKey: string): Dict<unknown> | null {
   const stream = new TokenStream(withoutSlashes(tokens));
   const c = consumeColor(stream);
   if (c === null || !stream.eof()) return null;
   return { [rnKey]: colorTokenToRnStyleValue(c) };
 }
 
-function singleWidth(tokens: Token[], rnKey: string): Dict<any> | null {
+function singleWidth(tokens: Token[], rnKey: string): Dict<unknown> | null {
   const stream = new TokenStream(withoutSlashes(tokens));
   const w = consumeDimensionLike(stream);
   if (w === null || !stream.eof()) return null;
   return { [rnKey]: tokenToValue(w) };
 }
 
-function singleStyle(tokens: Token[], edge: string): Dict<any> | null {
+function singleStyle(tokens: Token[], edge: string): Dict<unknown> | null {
   const stream = new TokenStream(withoutSlashes(tokens));
   const t = stream.consume();
   if (!t || t.kind !== TokenKind.Ident || !stream.eof()) return null;
   const name = t.name;
-  if (name === undefined || !CSS_LINE_STYLES.has(name)) return null;
-  if (__NATIVE_WEB__) {
-    return { ['border' + camelEdge(edge) + 'Style']: name };
-  }
+  if (!CSS_LINE_STYLES.has(name)) return null;
   // `solid` matches RN's default border style on every edge, so the
   // declaration renders identically with or without per-edge support;
   // accept it silently and only warn for styles RN would visibly miss.
@@ -103,7 +76,7 @@ function singleStyle(tokens: Token[], edge: string): Dict<any> | null {
 
 /* ─────────── 6 axis shorthands ─────────── */
 
-function axisColor(tokens: Token[], axis: 'inline' | 'block'): Dict<any> | null {
+function axisColor(tokens: Token[], axis: 'inline' | 'block'): Dict<unknown> | null {
   const stream = new TokenStream(withoutSlashes(tokens));
   const first = consumeColor(stream);
   if (first === null) return null;
@@ -122,7 +95,7 @@ function axisColor(tokens: Token[], axis: 'inline' | 'block'): Dict<any> | null 
   };
 }
 
-function axisWidth(tokens: Token[], axis: 'inline' | 'block'): Dict<any> | null {
+function axisWidth(tokens: Token[], axis: 'inline' | 'block'): Dict<unknown> | null {
   const stream = new TokenStream(withoutSlashes(tokens));
   const first = consumeDimensionLike(stream);
   if (first === null) return null;
@@ -141,7 +114,7 @@ function axisWidth(tokens: Token[], axis: 'inline' | 'block'): Dict<any> | null 
   };
 }
 
-function axisStyle(tokens: Token[], axis: 'inline' | 'block'): Dict<any> | null {
+function axisStyle(tokens: Token[], axis: 'inline' | 'block'): Dict<unknown> | null {
   const stream = new TokenStream(withoutSlashes(tokens));
   const first = stream.consume();
   if (!first || first.kind !== TokenKind.Ident) return null;
@@ -158,14 +131,6 @@ function axisStyle(tokens: Token[], axis: 'inline' | 'block'): Dict<any> | null 
   }
   if (!stream.eof()) return null;
 
-  if (__NATIVE_WEB__) {
-    const startEdge = axis === 'inline' ? 'inline-start' : 'block-start';
-    const endEdge = axis === 'inline' ? 'inline-end' : 'block-end';
-    return {
-      ['border' + camelEdge(startEdge) + 'Style']: firstName,
-      ['border' + camelEdge(endEdge) + 'Style']: secondName,
-    };
-  }
   // Uniform `solid` matches RN's default border style; see singleStyle.
   if (firstName !== 'solid' || secondName !== 'solid') {
     warnNoPerEdgeStyle(axis, firstName + (firstName !== secondName ? ' ' + secondName : ''));
@@ -184,73 +149,38 @@ function parseEdgeAttrs(
   tokens: Token[]
 ): { width: Token | null; style: string | null; color: Token | null } | null {
   const stream = new TokenStream(withoutSlashes(tokens));
-  let width: Token | null = null;
-  let style: string | null = null;
-  let color: Token | null = null;
-
-  while (!stream.eof()) {
-    const t = stream.peek();
-    if (!t) break;
-    if (t.kind === TokenKind.Ident && t.name !== undefined && CSS_LINE_STYLES.has(t.name)) {
-      if (style !== null) return null;
-      style = t.name;
-      stream.consume();
-      continue;
-    }
-    if (width === null) {
-      const w = consumeDimensionLike(stream);
-      if (w !== null) {
-        width = w;
-        continue;
-      }
-    }
-    if (color === null) {
-      const c = consumeColor(stream);
-      if (c !== null) {
-        color = c;
-        continue;
-      }
-    }
-    return null;
-  }
-
-  if (width === null && style === null && color === null) return null;
-
-  return { width, style, color };
+  const parsed = consumeWidthStyleColor(stream, matchBorderStyle);
+  if (parsed === null) return null;
+  if (parsed.width === null && parsed.style === null && parsed.color === null) return null;
+  return parsed;
 }
 
 function compositeEdge(
   tokens: Token[],
   edge: 'inline-start' | 'inline-end' | 'block-start' | 'block-end'
-): Dict<any> | null {
+): Dict<unknown> | null {
   const attrs = parseEdgeAttrs(tokens);
   if (attrs === null) return null;
   const { width, style, color } = attrs;
 
-  const out: Dict<any> = {};
+  const out: Dict<unknown> = {};
   const map = EDGE_MAP[edge];
   if (width !== null) out[map.width] = tokenToValue(width);
   if (color !== null) out[map.color] = colorTokenToRnStyleValue(color);
-  if (style !== null) {
-    if (__NATIVE_WEB__) {
-      out['border' + camelEdge(edge) + 'Style'] = style;
-    } else {
-      warnNoPerEdgeStyle(edge, style);
-    }
-  }
+  if (style !== null) warnNoPerEdgeStyle(edge, style);
   return out;
 }
 
 /* ─────────── 2 mode-spanning shorthands ─────────── */
 
-function modeSpanning(tokens: Token[], axis: 'inline' | 'block'): Dict<any> | null {
+function modeSpanning(tokens: Token[], axis: 'inline' | 'block'): Dict<unknown> | null {
   const startEdge = axis === 'inline' ? 'inline-start' : 'block-start';
   const endEdge = axis === 'inline' ? 'inline-end' : 'block-end';
   const attrs = parseEdgeAttrs(tokens);
   if (attrs === null) return null;
   const { width, style, color } = attrs;
 
-  const out: Dict<any> = {};
+  const out: Dict<unknown> = {};
   const startMap = EDGE_MAP[startEdge];
   const endMap = EDGE_MAP[endEdge];
   if (width !== null) {
@@ -263,39 +193,22 @@ function modeSpanning(tokens: Token[], axis: 'inline' | 'block'): Dict<any> | nu
     out[startMap.color] = cv;
     out[endMap.color] = cv;
   }
-  if (style !== null) {
-    if (__NATIVE_WEB__) {
-      out['border' + camelEdge(startEdge) + 'Style'] = style;
-      out['border' + camelEdge(endEdge) + 'Style'] = style;
-    } else {
-      warnNoPerEdgeStyle(axis, style);
-    }
-  }
+  if (style !== null) warnNoPerEdgeStyle(axis, style);
   return out;
 }
 
 /* ─────────── outline-style: hidden targeted warn ─────────── */
 
-const RN_OUTLINE_STYLES = new Set(['solid', 'dotted', 'dashed']);
-const WEB_ONLY_OUTLINE_STYLES = new Set(['auto', 'double', 'groove', 'ridge', 'inset', 'outset']);
-
-function outlineStyleHandler(tokens: Token[]): Dict<any> | null {
+function outlineStyleHandler(tokens: Token[]): Dict<unknown> | null {
   const stream = new TokenStream(withoutSlashes(tokens));
   const t = stream.consume();
   if (!t || t.kind !== TokenKind.Ident || !stream.eof()) return null;
   const name = t.name;
-  if (name === undefined) return null;
 
   // `outline-style: hidden` is invalid (the `hidden` keyword only
   // applies to `border-style`, not outline).
   if (name === 'hidden') {
-    if (__DEV__) {
-      warnOnce(
-        'native-outline-style-hidden-invalid',
-        '`outline-style: hidden` is not a valid outline value. Use `outline: none` to suppress the outline.',
-        name
-      );
-    }
+    if (__DEV__) warnOutlineHidden('outline-style');
     return {};
   }
 
@@ -307,7 +220,7 @@ function outlineStyleHandler(tokens: Token[]): Dict<any> | null {
         'native-outline-style',
         '`outline-style: ' +
           name +
-          "` is ignored on React Native. iOS and Android render only 'solid', 'dotted', or 'dashed'.",
+          "` is ignored on React Native. iOS and Android render only 'solid', 'dotted', or 'dashed'. Use one of those styles.",
         name
       );
     }

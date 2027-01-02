@@ -2,56 +2,20 @@ import { IS_BROWSER } from '../constants';
 import * as $ from '../utils/charCodes';
 import { warnOnce } from '../utils/warnOnce';
 import createGlobalStyle from './createGlobalStyle';
-import { walkTheme } from './createTheme.shared';
+import type { Dict } from '../types';
+import { isThemeBranch, walkTheme } from './createTheme.shared';
 import type { CSSVarTheme, ThemeContract } from './createTheme.types';
 
-function buildVarNames<T extends Record<string, any>>(obj: T, varPrefix: string): CSSVarTheme<T> {
-  const result: Record<string, any> = {};
-  walkTheme(obj, '-', result, fullPath => '--' + varPrefix + fullPath);
-  return result as CSSVarTheme<T>;
-}
-
-function buildVarRefs<T extends Record<string, any>>(obj: T, varPrefix: string): CSSVarTheme<T> {
-  const result: Record<string, any> = {};
-  walkTheme(obj, '-', result, (fullPath, val) => {
-    if (__DEV__) {
-      const str = String(val);
-      let depth = 0;
-      for (let i = 0; i < str.length; i++) {
-        if (str.charCodeAt(i) === $.OPEN_PAREN) depth++;
-        else if (str.charCodeAt(i) === $.CLOSE_PAREN) depth--;
-        if (depth < 0) break;
-      }
-      if (depth !== 0) {
-        warnOnce(
-          'theme-unbalanced',
-          `value "${str}" at "${fullPath}" contains unbalanced parentheses and may break the var() fallback`,
-          fullPath
-        );
-      }
-    }
-    return 'var(--' + varPrefix + fullPath + ', ' + val + ')';
-  });
-  return result as CSSVarTheme<T>;
-}
-
-function resolveVars<T extends Record<string, any>>(
-  obj: T,
-  varPrefix: string,
-  styles: CSSStyleDeclaration
-): T {
-  const result: Record<string, any> = {};
-  walkTheme(obj, '-', result, (fullPath, val) => {
-    const resolved = styles.getPropertyValue('--' + varPrefix + fullPath).trim();
-    return resolved || val;
-  });
-  return result as T;
+function mapTheme<R>(obj: Dict<unknown>, leafFn: (fullPath: string, val: unknown) => unknown): R {
+  const result: Dict<unknown> = {};
+  walkTheme(obj, '-', result, leafFn);
+  return result as R;
 }
 
 /** Walk `shape` (not `theme`) so only keys in the original contract emit declarations. */
 function emitVarDeclarations(
-  shape: Record<string, any>,
-  theme: Record<string, any>,
+  shape: Dict<unknown>,
+  theme: Dict<unknown>,
   varPrefix: string,
   path?: string
 ): string {
@@ -60,12 +24,12 @@ function emitVarDeclarations(
     const shapeVal = shape[key];
     const themeVal = theme[key];
     const fullPath = path ? path + '-' + key : key;
-    if (typeof shapeVal === 'object' && shapeVal !== null) {
-      if (typeof themeVal === 'object' && themeVal !== null) {
+    if (isThemeBranch(shapeVal)) {
+      if (isThemeBranch(themeVal)) {
         css += emitVarDeclarations(shapeVal, themeVal, varPrefix, fullPath);
       }
     } else if (themeVal !== undefined && typeof themeVal !== 'function') {
-      css += '--' + varPrefix + fullPath + ':' + themeVal + ';';
+      css += varPrefix + fullPath + ':' + themeVal + ';';
     }
   }
   return css;
@@ -79,7 +43,7 @@ interface CreateThemeOptions {
    *
    * @example
    * createTheme(theme, { prefix: 'ds' })
-   * // → var(--ds-colors-primary, #0070f3)
+   * // -> var(--ds-colors-primary, #0070f3)
    */
   prefix?: string;
 
@@ -90,7 +54,7 @@ interface CreateThemeOptions {
    *
    * @example
    * createTheme(theme, { selector: ':host' })
-   * // → :host { --sc-colors-primary: #0070f3; }
+   * // -> :host { --sc-colors-primary: #0070f3; }
    */
   selector?: string;
 }
@@ -103,7 +67,7 @@ interface CreateThemeOptions {
  * templates; they work in both client and RSC contexts.
  *
  * Mount the returned `GlobalStyle` component inside your `ThemeProvider` to emit
- * the CSS variables. When the theme changes (e.g. light → dark), the variables
+ * the CSS variables. When the theme changes (e.g. light -> dark), the variables
  * update automatically.
  *
  * @example
@@ -121,35 +85,55 @@ interface CreateThemeOptions {
  * // Any RSC file:
  * const Card = styled.div`
  *   color: ${theme.colors.primary};
- *   // → "var(--sc-colors-primary, #0070f3)"
+ *   // -> "var(--sc-colors-primary, #0070f3)"
  * `;
  * ```
  */
+// biome-ignore lint/suspicious/noExplicitAny: public constraint. `Record<string, unknown>` rejects every interface-typed theme: `createTheme<AppTheme>(...)` fails with "Index signature for type 'string' is missing in type 'AppTheme'"
 export default function createTheme<T extends Record<string, any>>(
   defaultTheme: T,
   options?: CreateThemeOptions
 ): ThemeContract<T> {
-  const pfx = (options?.prefix ?? 'sc') + '-';
-  const sel = options?.selector ?? ':root';
-  const varNames = buildVarNames(defaultTheme, pfx);
-  const varRefs = buildVarRefs(defaultTheme, pfx);
+  const varPrefix = '--' + (options?.prefix ?? 'sc') + '-';
+  const vars = mapTheme<CSSVarTheme<T>>(defaultTheme, fullPath => varPrefix + fullPath);
+  const varRefs = mapTheme<CSSVarTheme<T>>(defaultTheme, (fullPath, val) => {
+    if (__DEV__) {
+      const str = String(val);
+      let depth = 0;
+      for (let i = 0; i < str.length; i++) {
+        if (str.charCodeAt(i) === $.OPEN_PAREN) depth++;
+        else if (str.charCodeAt(i) === $.CLOSE_PAREN) depth--;
+        if (depth < 0) break;
+      }
+      if (depth !== 0) {
+        warnOnce(
+          'theme-unbalanced',
+          `value "${str}" at "${fullPath}" contains unbalanced parentheses and may break the var() fallback. Balance the parentheses in the value.`,
+          fullPath
+        );
+      }
+    }
+    return 'var(' + varPrefix + fullPath + ', ' + val + ')';
+  });
 
   const GlobalStyle = createGlobalStyle`
-    ${sel} {
-      ${(p: { theme: Record<string, any> }) => emitVarDeclarations(defaultTheme, p.theme, pfx)}
+    ${options?.selector ?? ':root'} {
+      ${(p: { theme: object }) =>
+        isThemeBranch(p.theme) ? emitVarDeclarations(defaultTheme, p.theme, varPrefix) : ''}
     }
   `;
 
   return Object.assign(varRefs, {
     GlobalStyle,
     raw: defaultTheme,
-    vars: varNames,
     resolve(el?: Element): T {
-      if (!IS_BROWSER) {
-        throw new Error('createTheme.resolve() is client-only');
-      }
-      const target = el ?? document.documentElement;
-      return resolveVars(defaultTheme, pfx, getComputedStyle(target));
+      if (!IS_BROWSER) throw new Error('createTheme.resolve() is client-only');
+      const styles = getComputedStyle(el ?? document.documentElement);
+      return mapTheme<T>(
+        defaultTheme,
+        (fullPath, val) => styles.getPropertyValue(varPrefix + fullPath).trim() || val
+      );
     },
+    vars,
   }) as ThemeContract<T>;
 }

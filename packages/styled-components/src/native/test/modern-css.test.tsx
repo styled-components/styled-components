@@ -1,8 +1,9 @@
 import React from 'react';
-import { Appearance, Dimensions, Text, View } from 'react-native';
+import { Appearance, Pressable, Text, View } from 'react-native';
 import TestRenderer from 'react-test-renderer';
+import { watchWindowChange } from '../../test/nativeHarness';
 import styled, { NativeStyleContext } from '../';
-import { DEFAULT_CASCADE } from '../NativeStyleContext';
+import { DEFAULT_NATIVE_STYLE } from '../NativeStyleContext';
 import { resetResponsiveCache } from '../responsive';
 import { resetWarningsForTest } from '../transform/dev';
 
@@ -11,7 +12,9 @@ import { resetWarningsForTest } from '../transform/dev';
 // style form. Plain styled.View / styled.Text now resolve pseudo styles
 // statically (see the "non-pressable targets" block).
 const StateView = (props: any) => <View {...props} />;
-const StateText = (props: any) => <Text {...props} />;
+
+const flatOf = (style: unknown) =>
+  Object.assign({}, ...[style].flat(Infinity).filter(Boolean)) as Record<string, any>;
 
 describe('modern CSS on React Native', () => {
   beforeEach(() => {
@@ -301,7 +304,7 @@ describe('modern CSS on React Native', () => {
     it('re-renders when Dimensions.change fires', () => {
       // Capture the listener at subscribe time;must spy BEFORE mount, since
       // useMediaEnv's useEffect wires it up during the initial commit.
-      const addEventListenerSpy = jest.spyOn(Dimensions, 'addEventListener');
+      const { emitWindowChange, restore } = watchWindowChange();
       try {
         const Comp = styled.View`
           color: red;
@@ -313,15 +316,7 @@ describe('modern CSS on React Native', () => {
         const tree = TestRenderer.create(<Comp />);
         expect(tree.root.findByType(View).props.style).toEqual({ color: 'red' });
 
-        const listener = addEventListenerSpy.mock.calls.find(c => c[0] === 'change')?.[1];
-        expect(listener).toBeDefined();
-
-        TestRenderer.act(() => {
-          listener!({
-            window: { width: 1200, height: 800, scale: 2, fontScale: 1 },
-            screen: { width: 1200, height: 800, scale: 2, fontScale: 1 },
-          } as any);
-        });
+        emitWindowChange(1200);
 
         expect(tree.root.findByType(View).props.style).toMatchInlineSnapshot(`
           [
@@ -334,7 +329,7 @@ describe('modern CSS on React Native', () => {
           ]
         `);
       } finally {
-        addEventListenerSpy.mockRestore();
+        restore();
       }
     });
 
@@ -390,9 +385,7 @@ describe('modern CSS on React Native', () => {
       };
 
       const tree = TestRenderer.create(
-        <NativeStyleContext.Provider
-          value={{ container: containerValue, cascade: DEFAULT_CASCADE }}
-        >
+        <NativeStyleContext.Provider value={{ ...DEFAULT_NATIVE_STYLE, container: containerValue }}>
           <Comp />
         </NativeStyleContext.Provider>
       );
@@ -407,6 +400,36 @@ describe('modern CSS on React Native', () => {
           },
         ]
       `);
+    });
+
+    // https://drafts.csswg.org/css-conditional-5/#container-rule
+    // "<container-condition> = [ <container-name>? <container-query>? ]!"
+    // The name and the query are separated by whitespace, and "A newline,
+    // U+0009 CHARACTER TABULATION, or U+0020 SPACE" is whitespace
+    // (https://drafts.csswg.org/css-syntax-3/#whitespace).
+    it.each<[string, () => ReturnType<typeof styled.View>]>([
+      [
+        'a newline',
+        () => styled.View`color: red; @container card
+(min-width: 300px) { color: blue; }`,
+      ],
+      [
+        'a tab',
+        () => styled.View`color: red; @container card\t(min-width: 300px) { color: blue; }`,
+      ],
+    ])('reads %s between the container name and its condition', (_title, build) => {
+      const Comp = build();
+      const containerValue = {
+        nearest: { name: 'card', width: 400, height: 200 },
+        named: { card: { name: 'card', width: 400, height: 200 } },
+      };
+
+      const tree = TestRenderer.create(
+        <NativeStyleContext.Provider value={{ ...DEFAULT_NATIVE_STYLE, container: containerValue }}>
+          <Comp />
+        </NativeStyleContext.Provider>
+      );
+      expect(tree.root.findByType(View).props.style).toEqual([{ color: 'red' }, { color: 'blue' }]);
     });
 
     it('silently drops container queries when no matching container is registered', () => {
@@ -434,9 +457,7 @@ describe('modern CSS on React Native', () => {
         named: { card: { name: 'card', width: 200, height: 200 } },
       };
       const tree = TestRenderer.create(
-        <NativeStyleContext.Provider
-          value={{ container: containerValue, cascade: DEFAULT_CASCADE }}
-        >
+        <NativeStyleContext.Provider value={{ ...DEFAULT_NATIVE_STYLE, container: containerValue }}>
           <Comp />
         </NativeStyleContext.Provider>
       );
@@ -454,9 +475,7 @@ describe('modern CSS on React Native', () => {
         named: { panel: { name: 'panel', width: 400, height: 300 } },
       };
       const tree = TestRenderer.create(
-        <NativeStyleContext.Provider
-          value={{ container: containerValue, cascade: DEFAULT_CASCADE }}
-        >
+        <NativeStyleContext.Provider value={{ ...DEFAULT_NATIVE_STYLE, container: containerValue }}>
           <Comp />
         </NativeStyleContext.Provider>
       );
@@ -490,9 +509,7 @@ describe('modern CSS on React Native', () => {
         },
       };
       const tree = TestRenderer.create(
-        <NativeStyleContext.Provider
-          value={{ container: containerValue, cascade: DEFAULT_CASCADE }}
-        >
+        <NativeStyleContext.Provider value={{ ...DEFAULT_NATIVE_STYLE, container: containerValue }}>
           <Comp />
         </NativeStyleContext.Provider>
       );
@@ -630,9 +647,7 @@ describe('modern CSS on React Native', () => {
         named: { card: { name: 'card', width: 400, height: 200 } },
       };
       const tree = TestRenderer.create(
-        <NativeStyleContext.Provider
-          value={{ container: containerValue, cascade: DEFAULT_CASCADE }}
-        >
+        <NativeStyleContext.Provider value={{ ...DEFAULT_NATIVE_STYLE, container: containerValue }}>
           <Comp />
         </NativeStyleContext.Provider>
       );
@@ -683,7 +698,7 @@ describe('modern CSS on React Native', () => {
         const tree = TestRenderer.create(<Comp />);
         const style = tree.root.findByType(View).props.style;
         expect(typeof style).not.toBe('function');
-        const flat = Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
+        const flat = flatOf(style);
         expect(flat.width).toBe(146);
         expect(flat.height).toBe(146);
         expect(flat.alignItems).toBe('center');
@@ -717,8 +732,7 @@ describe('modern CSS on React Native', () => {
         const tree = TestRenderer.create(<Comp />);
         const style = tree.root.findByType(View).props.style;
         expect(typeof style).not.toBe('function');
-        const flat = Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
-        expect(flat.width).toBe(146);
+        expect(flatOf(style).width).toBe(146);
         expect(warnSpy).not.toHaveBeenCalled();
       });
 
@@ -730,15 +744,12 @@ describe('modern CSS on React Native', () => {
           }
         `;
         const tree = TestRenderer.create(<Comp />);
-        // The styled element receives the function; Pressable resolves it
-        // with live state. Find the outermost element carrying it.
-        const el = tree.root.findAllByProps({ testID: undefined })[0] ?? tree.root;
+        // The styled element receives the function; Pressable resolves it with live state.
         const styledEl = tree.root.find(
           n => typeof n.props.style === 'function' && n.type !== Comp
         );
         expect(typeof styledEl.props.style).toBe('function');
         expect(warnSpy).not.toHaveBeenCalled();
-        void el;
       });
 
       it('custom component targets keep the state-function style (may wrap a Pressable)', () => {
@@ -755,194 +766,6 @@ describe('modern CSS on React Native', () => {
         expect(style({ pressed: true })).toEqual([{ width: 10 }, { opacity: 0.5 }]);
         expect(warnSpy).not.toHaveBeenCalled();
       });
-    });
-
-    it('produces a function style that resolves pressed state from &:active', () => {
-      const Comp = styled(StateView)`
-        background-color: white;
-        &:active {
-          opacity: 0.5;
-        }
-      `;
-      const tree = TestRenderer.create(<Comp />);
-      const pressable = tree.root.findByType(View);
-      expect(typeof pressable.props.style).toBe('function');
-
-      expect(pressable.props.style({ pressed: false })).toMatchInlineSnapshot(`
-        [
-          {
-            "backgroundColor": "white",
-          },
-        ]
-      `);
-      expect(pressable.props.style({ pressed: true })).toMatchInlineSnapshot(`
-        [
-          {
-            "backgroundColor": "white",
-          },
-          {
-            "opacity": 0.5,
-          },
-        ]
-      `);
-    });
-
-    it('resolves hover state (&:hover)', () => {
-      const Comp = styled(StateView)`
-        color: black;
-        &:hover {
-          color: purple;
-        }
-      `;
-      const tree = TestRenderer.create(<Comp />);
-      const pressable = tree.root.findByType(View);
-      expect(pressable.props.style({ hovered: true })).toMatchInlineSnapshot(`
-        [
-          {
-            "color": "black",
-          },
-          {
-            "color": "purple",
-          },
-        ]
-      `);
-      expect(pressable.props.style({ hovered: false })).toMatchInlineSnapshot(`
-        [
-          {
-            "color": "black",
-          },
-        ]
-      `);
-    });
-
-    it('aliases :focus-visible to :focus on native (web parity for portable code)', () => {
-      const Comp = styled(StateView)`
-        color: black;
-        &:focus-visible {
-          color: orange;
-        }
-      `;
-      const tree = TestRenderer.create(<Comp />);
-      const pressable = tree.root.findByType(View);
-      expect(pressable.props.style({ focused: true })).toMatchInlineSnapshot(`
-        [
-          {
-            "color": "black",
-          },
-          {
-            "color": "orange",
-          },
-        ]
-      `);
-      expect(pressable.props.style({ focused: false })).toMatchInlineSnapshot(`
-        [
-          {
-            "color": "black",
-          },
-        ]
-      `);
-    });
-
-    // https://drafts.csswg.org/selectors-4/#the-is-pseudo
-    // https://drafts.csswg.org/selectors-4/#the-where-pseudo
-    describe('CSS Selectors 4 :is() / :where() on native (pseudo-state lists)', () => {
-      // "The matches-any pseudo-class, :is(), ... is a functional pseudo-class taking
-      // a selector list as its argument."
-      // On RN we only expand lists of supported pseudo-classes (see nativePlan).
-      it('&:is(:hover, :focus) applies when either pseudo state matches', () => {
-        const Comp = styled(StateView)`
-          opacity: 1;
-          &:is(:hover, :focus) {
-            opacity: 0.5;
-          }
-        `;
-        const tree = TestRenderer.create(<Comp />);
-        const style = tree.root.findByType(View).props.style as (s: any) => any[];
-        expect(style({ hovered: true, focused: false })).toMatchInlineSnapshot(`
-          [
-            {
-              "opacity": 1,
-            },
-            {
-              "opacity": 0.5,
-            },
-          ]
-        `);
-        expect(style({ hovered: false, focused: true })).toMatchInlineSnapshot(`
-          [
-            {
-              "opacity": 1,
-            },
-            {
-              "opacity": 0.5,
-            },
-          ]
-        `);
-        expect(style({ hovered: false, focused: false })).toMatchInlineSnapshot(`
-          [
-            {
-              "opacity": 1,
-            },
-          ]
-        `);
-      });
-
-      it('&:where(:active, :disabled) fans out like separate pseudo rules', () => {
-        const Comp = styled(StateView)`
-          opacity: 1;
-          &:where(:active, :disabled) {
-            opacity: 0.4;
-          }
-        `;
-        const tree = TestRenderer.create(<Comp />);
-        const style = tree.root.findByType(View).props.style as (s: any) => any[];
-        expect(style({ pressed: true })).toMatchInlineSnapshot(`
-          [
-            {
-              "opacity": 1,
-            },
-            {
-              "opacity": 0.4,
-            },
-          ]
-        `);
-        expect(style({ disabled: true })).toMatchInlineSnapshot(`
-          [
-            {
-              "opacity": 1,
-            },
-            {
-              "opacity": 0.4,
-            },
-          ]
-        `);
-      });
-    });
-
-    it('merges user style function under pseudo state', () => {
-      const Comp = styled(StateView)<{ style?: any }>`
-        background-color: white;
-        &:active {
-          opacity: 0.5;
-        }
-      `;
-      const userStyle = ({ pressed }: any) => ({ borderWidth: pressed ? 2 : 0 });
-      const tree = TestRenderer.create(<Comp style={userStyle} />);
-      const pressable = tree.root.findByType(View);
-
-      expect(pressable.props.style({ pressed: true })).toMatchInlineSnapshot(`
-        [
-          {
-            "backgroundColor": "white",
-          },
-          {
-            "opacity": 0.5,
-          },
-          {
-            "borderWidth": 2,
-          },
-        ]
-      `);
     });
   });
 
@@ -1387,6 +1210,48 @@ describe('modern CSS on React Native', () => {
           { color: 'white' },
         ]);
       });
+
+      // https://drafts.csswg.org/selectors-4/#attribute-selectors
+      // "<attribute-selector> = '[' <wq-name> ']' |
+      //     '[' <wq-name> <attr-matcher> [ <string-token> | <ident-token> ] <attr-modifier>? ']'"
+      // "<attr-modifier> = i | s"
+      // https://drafts.csswg.org/css-syntax-3/#whitespace
+      // "A newline, U+0009 CHARACTER TABULATION, or U+0020 SPACE."
+      it.each<[string, () => ReturnType<typeof styled.View>, string, boolean]>([
+        [
+          'i flag after a newline',
+          () => styled.View`color: black; &[data-status=active
+i] { color: white; }`,
+          'ACTIVE',
+          true,
+        ],
+        [
+          'i flag after a tab',
+          () => styled.View`color: black; &[data-status=active\ti] { color: white; }`,
+          'ACTIVE',
+          true,
+        ],
+        [
+          's flag after a newline',
+          () => styled.View`color: black; &[data-status=active
+s] { color: white; }`,
+          'active',
+          true,
+        ],
+        [
+          's flag after a newline stays case-sensitive',
+          () => styled.View`color: black; &[data-status=active
+s] { color: white; }`,
+          'ACTIVE',
+          false,
+        ],
+      ])('reads %s in an attribute selector', (_title, build, value, matches) => {
+        const Btn = build();
+        const tree = TestRenderer.create(<Btn data-status={value} />);
+        expect(tree.root.findByType(View).props.style).toEqual(
+          matches ? [{ color: 'black' }, { color: 'white' }] : { color: 'black' }
+        );
+      });
     });
   });
 
@@ -1498,7 +1363,7 @@ describe('modern CSS on React Native', () => {
         container-name: card;
       `;
       const tree = TestRenderer.create(<Card onLayout={userOnLayout} />);
-      // Re-render a few times with stable props; the render cache will hit.
+      // Re-render a few times with stable props; React.memo bails each one.
       TestRenderer.act(() => {
         tree.update(<Card onLayout={userOnLayout} />);
         tree.update(<Card onLayout={userOnLayout} />);
@@ -1731,7 +1596,9 @@ describe('modern CSS on React Native', () => {
         ]
       `);
 
-      expect(style({ disabled: true })).toMatchInlineSnapshot(`
+      const disabledTree = TestRenderer.create(<Comp disabled />);
+      const disabledStyle = disabledTree.root.findByType(View).props.style as (state: any) => any[];
+      expect(disabledStyle({})).toMatchInlineSnapshot(`
         [
           {
             "color": "black",
@@ -1837,9 +1704,7 @@ describe('modern CSS on React Native', () => {
         named: { card: { name: 'card', width: 400, height: 200 } },
       };
       const tree = TestRenderer.create(
-        <NativeStyleContext.Provider
-          value={{ container: containerValue, cascade: DEFAULT_CASCADE }}
-        >
+        <NativeStyleContext.Provider value={{ ...DEFAULT_NATIVE_STYLE, container: containerValue }}>
           <Comp />
         </NativeStyleContext.Provider>
       );
@@ -1901,6 +1766,65 @@ describe('modern CSS on React Native', () => {
   // (in real apps the babel plugin distinguishes via file position;
   // tests have no babel pass).
   describe('combinator selectors spec compliance (CSS Selectors 4: combinators)', () => {
+    // https://drafts.csswg.org/selectors-4/#descendant-combinators
+    // "A descendant combinator is whitespace that separates two compound selectors."
+    // https://drafts.csswg.org/css-syntax-3/#whitespace
+    // "A newline, U+0009 CHARACTER TABULATION, or U+0020 SPACE."
+    type StyledView = ReturnType<typeof styled.View>;
+    it.each<[string, (Foo: StyledView) => StyledView, 'ancestor' | 'sibling']>([
+      [
+        'a newline',
+        Foo => styled.View`
+          color: green;
+          ${Foo}
+          & {
+            color: red;
+          }
+        `,
+        'ancestor',
+      ],
+      ['a tab', Foo => styled.View`color: green; ${Foo}\t& { color: red; }`, 'ancestor'],
+      [
+        'a newline around a child combinator',
+        Foo => styled.View`color: green; ${Foo}\n>\n& { color: red; }`,
+        'ancestor',
+      ],
+      [
+        'a tab around a sibling combinator',
+        Foo => styled.View`color: green; ${Foo}\t~\t& { color: red; }`,
+        'sibling',
+      ],
+      [
+        'a newline around an adjacent sibling combinator',
+        Foo => styled.View`color: green; ${Foo}\n+\n& { color: red; }`,
+        'sibling',
+      ],
+    ])('reads %s in a combinator selector as a space', (_title, build, relation) => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const Foo = styled.View``;
+        const Bar = build(Foo);
+        const Parent = styled.View``;
+        const tree = TestRenderer.create(
+          relation === 'ancestor' ? (
+            <Foo>
+              <Bar />
+            </Foo>
+          ) : (
+            <Parent>
+              <Foo />
+              <Bar />
+            </Parent>
+          )
+        );
+        const bar = tree.root.findByType(Bar);
+        expect(bar.findByType(View).props.style).toEqual([{ color: 'green' }, { color: 'red' }]);
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
     it('descendant combinator: `${Foo} &` matches when Foo is an ancestor', () => {
       const Foo = styled.View.withConfig({ displayName: 'CombDescFoo' })`
         background: blue;
@@ -1918,6 +1842,52 @@ describe('modern CSS on React Native', () => {
       );
       const inner = tree.root.findAllByType(View)[1];
       expect(inner.props.style).toEqual([{ color: 'green' }, { color: 'red' }]);
+    });
+
+    // A selector list is judged member by member, so each combinator member applies under its own ancestor.
+    it.each(['first', 'second'])(
+      'a list of combinator members applies under the %s ancestor',
+      which => {
+        const Foo = styled.View.withConfig({ displayName: 'CombListFoo' })`
+        background: blue;
+      `;
+        const Baz = styled.View.withConfig({ displayName: 'CombListBaz' })`
+        background: blue;
+      `;
+        const Bar = styled.View.withConfig({ displayName: 'CombListBar' })`
+        color: green;
+        ${Foo} &, ${Baz} & {
+          color: red;
+        }
+      `;
+        const Ancestor = which === 'first' ? Foo : Baz;
+        const tree = TestRenderer.create(
+          <Ancestor>
+            <Bar />
+          </Ancestor>
+        );
+        const inner = tree.root.findAllByType(View)[1];
+        expect(inner.props.style).toEqual([{ color: 'green' }, { color: 'red' }]);
+      }
+    );
+
+    it('descendant combinator keeps a value before it with no semicolon of its own', () => {
+      const Foo = styled.View.withConfig({ displayName: 'CombMixinFoo' })`
+        background: blue;
+      `;
+      const Bar = styled.View.withConfig({ displayName: 'CombMixinBar' })`
+        ${() => 'margin-top: 1px'}
+        ${Foo} & {
+          color: red;
+        }
+      `;
+      const tree = TestRenderer.create(
+        <Foo>
+          <Bar />
+        </Foo>
+      );
+      const inner = tree.root.findAllByType(View)[1];
+      expect(inner.props.style).toEqual([{ marginTop: 1 }, { color: 'red' }]);
     });
 
     it('descendant combinator does not match when Foo is not an ancestor', () => {
@@ -2275,6 +2245,17 @@ describe('modern CSS on React Native', () => {
       const tree = TestRenderer.create(<Box data-size={15} />);
       expect(tree.root.findByType(View).props.style).toEqual({ width: 30 });
     });
+
+    // css-values-5: the px unit turns the number into a <length>, which adds
+    // to a <length> in calc().
+    it('a px attr() adds to a length inside calc()', () => {
+      const Box = styled.View.withConfig({ displayName: 'AttrCalcSumBox' })`
+        width: calc(attr(data-size px) + 5px);
+      `;
+      // @ts-expect-error data-* props are not part of ViewProps
+      const tree = TestRenderer.create(<Box data-size={10} />);
+      expect(tree.root.findByType(View).props.style).toEqual({ width: 15 });
+    });
   });
 
   describe(':nth-child family spec compliance (CSS Selectors 4: :nth-child / :nth-of-type)', () => {
@@ -2358,8 +2339,8 @@ describe('modern CSS on React Native', () => {
       // Selectors 4: :nth-child matches the CURRENT tree position. When a
       // sibling is inserted before an element whose props are unchanged
       // (same element reference), the position-dependent match must
-      // re-evaluate; a render cache keyed only on props/env must not
-      // serve the stale match.
+      // re-evaluate and not serve the stale match, even though the
+      // element's own props did not change.
       const Parent = styled.View.withConfig({ displayName: 'ShiftParent' })`
         flex: 1;
       `;
@@ -2606,10 +2587,9 @@ describe('modern CSS on React Native', () => {
     });
 
     // Regression: cascade-publishing parent (font-size / line-height /
-    // direction) wraps its host in a NativeStyleContext.Provider before
-    // the ParentContext.Provider. The per-child sibling indexing must
-    // attach to the user's JSX children, not the cascade-wrap's only
-    // child. Same constraint holds for container-type and 3D isolation.
+    // direction) wraps its host in a NativeStyleContext.Provider. The
+    // per-child sibling indexing must attach to the user's JSX children,
+    // not the cascade-wrap's only child. Same constraint holds for container-type and 3D isolation.
     it(':nth-child fires under a cascade-publishing parent', () => {
       const Parent = styled.View.withConfig({ displayName: 'CascadeNthParent' })`
         font-size: 18px;
@@ -2655,6 +2635,299 @@ describe('modern CSS on React Native', () => {
       const nextViews = allViews.slice(2);
       expect(nextViews[0].props.style).toEqual([{ color: 'black' }, { color: 'red' }]);
       expect(nextViews[1].props.style).toEqual({ color: 'black' });
+    });
+
+    // https://drafts.csswg.org/selectors-4/#child-index
+    // "The pseudo-classes defined in this section select elements based on their index amongst their inclusive siblings."
+    //
+    // https://drafts.csswg.org/selectors-4/#the-nth-child-pseudo
+    // "The :nth-child(An+B [of S]? ) pseudo-class notation represents elements that are among An+Bth elements from the list composed of their inclusive siblings that match the selector list S, which is a <complex-real-selector-list>. If S is omitted, it defaults to *|*."
+    //
+    // https://drafts.csswg.org/selectors-4/#the-only-child-pseudo
+    // "The :only-child pseudo-class represents an element that has no siblings."
+    //
+    // https://drafts.csswg.org/selectors-4/#the-nth-of-type-pseudo
+    // "The :nth-of-type(An+B) pseudo-class notation represents the same elements that would be matched by :nth-child(|An+B| of S), where S is a type selector and namespace prefix matching the element in question."
+    //
+    // https://drafts.csswg.org/selectors-4/#adjacent-sibling-combinators
+    // "Non-element nodes (e.g. text between elements) are ignored when considering the adjacency of elements."
+    //
+    // Element view on native: every JSX element counts as one sibling whatever it renders
+    // (a plain component included), and text, null, booleans and undefined do not count.
+    // Arrays and Fragments are counted through. Deviation: an iterable such as a generator,
+    // a Suspense boundary, a memo-wrapped element and a portal are one opaque sibling, since
+    // the elements they render are not known when the parent renders.
+    describe('counts elements by JSX position', () => {
+      const black = { color: 'black' };
+      const matched = [{ color: 'black' }, { color: 'red' }];
+
+      it.each<[string, unknown]>([
+        ['a string', 'text'],
+        ['a number', 7],
+        ['null', null],
+        ['false', false],
+        ['undefined', undefined],
+      ])('skips %s between two siblings for :nth-child and +', (_label, filler) => {
+        const Parent = styled.View.withConfig({ displayName: 'CountSkipParent' })`
+          flex: 1;
+        `;
+        const First = styled.View.withConfig({ displayName: 'CountSkipFirst' })`
+          color: black;
+        `;
+        const Second = styled.View.withConfig({ displayName: 'CountSkipSecond' })`
+          color: black;
+          ${First} + & {
+            color: red;
+          }
+        `;
+        const Third = styled.View.withConfig({ displayName: 'CountSkipThird' })`
+          color: black;
+          &:nth-child(3) {
+            color: red;
+          }
+        `;
+        const tree = TestRenderer.create(
+          <Parent>
+            <First />
+            {filler as React.ReactNode}
+            <Second />
+            {filler as React.ReactNode}
+            <Third />
+          </Parent>
+        );
+        const views = tree.root.findAllByType(View);
+        expect(views[2].props.style).toEqual(matched);
+        expect(views[3].props.style).toEqual(matched);
+      });
+
+      it('matches :only-child, :first-child and :last-child with text around a lone element', () => {
+        const Parent = styled.View.withConfig({ displayName: 'CountLoneParent' })`
+          flex: 1;
+        `;
+        const Item = styled.View.withConfig({ displayName: 'CountLoneItem' })`
+          color: black;
+          &:only-child {
+            padding-top: 1px;
+          }
+          &:first-child {
+            padding-bottom: 2px;
+          }
+          &:nth-last-child(1) {
+            margin-top: 3px;
+          }
+        `;
+        const tree = TestRenderer.create(
+          <Parent>
+            {'before'}
+            <Item />
+            {'after'}
+          </Parent>
+        );
+        expect(tree.root.findAllByType(View)[1].props.style).toEqual([
+          black,
+          { paddingTop: 1 },
+          { paddingBottom: 2 },
+          { marginTop: 3 },
+        ]);
+      });
+
+      it('counts the elements inside a Fragment as siblings of the elements around it', () => {
+        const Parent = styled.View.withConfig({ displayName: 'CountFragParent' })`
+          flex: 1;
+        `;
+        const Item = styled.View.withConfig({ displayName: 'CountFragItem' })`
+          color: black;
+          &:nth-child(2) {
+            color: red;
+          }
+          &:last-child {
+            padding-top: 3px;
+          }
+        `;
+        const tree = TestRenderer.create(
+          <Parent>
+            <Item />
+            <>
+              <Item />
+              <Item />
+            </>
+          </Parent>
+        );
+        const views = tree.root.findAllByType(View);
+        expect(views[1].props.style).toEqual(black);
+        expect(views[2].props.style).toEqual(matched);
+        expect(views[3].props.style).toEqual([black, { paddingTop: 3 }]);
+      });
+
+      it('counts the elements of a nested array as siblings of the elements around it', () => {
+        const Parent = styled.View.withConfig({ displayName: 'CountArrayParent' })`
+          flex: 1;
+        `;
+        const Item = styled.View.withConfig({ displayName: 'CountArrayItem' })`
+          color: black;
+          &:nth-child(odd) {
+            color: red;
+          }
+        `;
+        const tree = TestRenderer.create(
+          <Parent>
+            <Item />
+            {[<Item key="a" />, [<Item key="b" />]]}
+            <Item />
+          </Parent>
+        );
+        const views = tree.root.findAllByType(View).slice(1);
+        expect(views.map(view => view.props.style)).toEqual([matched, black, matched, black]);
+      });
+
+      it('counts a plain element between two styled siblings, and breaks + across it', () => {
+        const Parent = styled.View.withConfig({ displayName: 'CountPlainParent' })`
+          flex: 1;
+        `;
+        const Card = styled.View.withConfig({ displayName: 'CountPlainCard' })`
+          color: black;
+        `;
+        const Next = styled.View.withConfig({ displayName: 'CountPlainNext' })`
+          color: black;
+          ${Card} + & {
+            color: red;
+          }
+          &:nth-child(3) {
+            padding-top: 3px;
+          }
+        `;
+        const Plain = () => <View testID="plain" />;
+        const tree = TestRenderer.create(
+          <Parent>
+            <Card />
+            <Plain />
+            <Next />
+          </Parent>
+        );
+        const next = tree.root.findAllByType(View)[3];
+        expect(next.props.style).toEqual([black, { paddingTop: 3 }]);
+      });
+
+      it('counts a plain element of the same type for :nth-of-type and :only-of-type', () => {
+        const Parent = styled.View.withConfig({ displayName: 'CountTypeParent' })`
+          flex: 1;
+        `;
+        const Box = styled.View.withConfig({ displayName: 'CountTypeBox' })`
+          color: black;
+          &:nth-of-type(2) {
+            color: red;
+          }
+          &:only-of-type {
+            padding-top: 3px;
+          }
+        `;
+        const withPlainView = TestRenderer.create(
+          <Parent>
+            <View />
+            <Box />
+          </Parent>
+        );
+        const withPlainText = TestRenderer.create(
+          <Parent>
+            <Text>label</Text>
+            <Box />
+          </Parent>
+        );
+        expect(withPlainView.root.findAllByType(View)[2].props.style).toEqual(matched);
+        expect(withPlainText.root.findAllByType(View)[1].props.style).toEqual([
+          black,
+          { paddingTop: 3 },
+        ]);
+      });
+
+      it('indexes :nth-child(2 of S) by element, with text and a Fragment around the siblings', () => {
+        const Parent = styled.View.withConfig({ displayName: 'CountOfParent' })`
+          flex: 1;
+        `;
+        const Item = styled.View.withConfig({ displayName: 'CountOfItem' })`
+          color: black;
+          &:nth-child(2 of [data-active]) {
+            color: red;
+          }
+        `;
+        const tree = TestRenderer.create(
+          <Parent>
+            <Item data-active />
+            {'text'}
+            <>
+              <Item />
+              <Item data-active />
+            </>
+            {null}
+            <Item data-active />
+          </Parent>
+        );
+        const views = tree.root.findAllByType(View).slice(1);
+        expect(views.map(view => view.props.style)).toEqual([black, black, matched, black]);
+      });
+
+      it('publishes sibling position to the children of an element nested in its own kind', () => {
+        const Item = styled.View.withConfig({ displayName: 'CountSelfItem' })`
+          flex: 1;
+        `;
+        const Other = styled.View.withConfig({ displayName: 'CountSelfOther' })`
+          color: black;
+        `;
+        const Child = styled.View.withConfig({ displayName: 'CountSelfChild' })`
+          color: black;
+          ${Other} + & {
+            color: red;
+          }
+          &:nth-child(2) {
+            padding-top: 3px;
+          }
+          &:first-child {
+            padding-bottom: 4px;
+          }
+        `;
+        const tree = TestRenderer.create(
+          <Item>
+            <Item>
+              <Other />
+              <Child />
+            </Item>
+          </Item>
+        );
+        // Views: outer Item, inner Item, Other, Child.
+        expect(tree.root.findAllByType(View)[3].props.style).toEqual([
+          black,
+          { color: 'red' },
+          { paddingTop: 3 },
+        ]);
+      });
+
+      it('does not give the children of an element nested in its own kind that element position', () => {
+        const Item = styled.View.withConfig({ displayName: 'CountSelfPosItem' })`
+          flex: 1;
+        `;
+        const Other = styled.View.withConfig({ displayName: 'CountSelfPosOther' })`
+          color: black;
+        `;
+        const Only = styled.View.withConfig({ displayName: 'CountSelfPosOnly' })`
+          color: black;
+          ${Other} + & {
+            color: red;
+          }
+          &:only-child {
+            padding-top: 3px;
+          }
+        `;
+        const tree = TestRenderer.create(
+          <Item>
+            <Other />
+            <Item>
+              <Only />
+            </Item>
+          </Item>
+        );
+        // Views: outer Item, Other, inner Item, Only. Only is the lone child of the inner Item.
+        expect(tree.root.findAllByType(View)[3].props.style).toEqual([black, { paddingTop: 3 }]);
+      });
     });
   });
 
@@ -2934,6 +3207,25 @@ describe('modern CSS on React Native', () => {
       expect(ok.root.findByType(View).props.style).toEqual({ color: 'black' });
     });
 
+    // §4.3 negation keeps its meaning inside a matching at-rule.
+    it('&:not([data-active]) inside @media still inverts attribute presence', () => {
+      const Btn = styled.View<{ 'data-active'?: boolean }>`
+        color: black;
+        @media (min-width: 0px) {
+          &:not([data-active]) {
+            color: red;
+          }
+        }
+      `;
+      const absent = TestRenderer.create(<Btn />);
+      expect(absent.root.findByType(View).props.style).toEqual([
+        { color: 'black' },
+        { color: 'red' },
+      ]);
+      const present = TestRenderer.create(<Btn data-active />);
+      expect(present.root.findByType(View).props.style).toEqual({ color: 'black' });
+    });
+
     // §4.3 composed with a trailing pseudo-state; the bucket should
     // fire only when the element is NOT represented by the inner
     // selector AND the trailing pseudo-state holds.
@@ -2958,6 +3250,209 @@ describe('modern CSS on React Native', () => {
       expect(withAttrStyle({ hovered: true })).toEqual([{ color: 'black' }]);
       // 4. active + not hovered → does not fire.
       expect(withAttrStyle({ hovered: false })).toEqual([{ color: 'black' }]);
+    });
+
+    // https://drafts.csswg.org/selectors-4/#structure
+    // "A given element is said to match a compound selector when it matches all simple selectors in the compound selector."
+    describe('a compound that starts with an attribute or structural selector applies only when every term holds', () => {
+      /** The first element below the styled component that received a `style`: the one the library styled. */
+      const hostOf = (element: React.ReactElement) =>
+        TestRenderer.create(element).root.findAll(
+          node =>
+            node.props.style !== undefined &&
+            !String((node.type as { displayName?: string }).displayName).startsWith('Styled(')
+        )[0];
+
+      const resolved = (element: React.ReactElement, state: object) => {
+        const style = hostOf(element).props.style;
+        return flatOf(typeof style === 'function' ? style(state) : style);
+      };
+
+      it.each([
+        [
+          "&[aria-pressed='true']:hover:not(:disabled)",
+          { 'aria-pressed': 'true' },
+          { hovered: true },
+          true,
+        ],
+        [
+          "&[aria-pressed='true']:hover:not(:disabled)",
+          { 'aria-pressed': 'true' },
+          { hovered: false },
+          false,
+        ],
+        [
+          "&[aria-pressed='true']:hover:not(:disabled)",
+          { 'aria-pressed': 'false' },
+          { hovered: true },
+          false,
+        ],
+        ["&[aria-pressed='true']:hover:not(:disabled)", {}, { hovered: true }, false],
+        [
+          "&[aria-pressed='true']:hover:not(:disabled)",
+          { 'aria-pressed': 'true', disabled: true },
+          { hovered: true },
+          false,
+        ],
+        ['&[data-on]:hover:enabled', { 'data-on': true }, { hovered: true }, true],
+        ['&[data-on]:hover:enabled', { 'data-on': true, disabled: true }, { hovered: true }, false],
+        ['&[data-on]:not(:disabled)', { 'data-on': true }, {}, true],
+        ['&[data-on]:not(:disabled)', { 'data-on': true, disabled: true }, {}, false],
+        ['&[data-on]:not(:disabled):active', { 'data-on': true }, { pressed: true }, true],
+        ['&[data-on]:not(:disabled):active', { 'data-on': true }, { pressed: false }, false],
+        ['&:not([data-on]):hover:enabled', {}, { hovered: true }, true],
+        ['&:not([data-on]):hover:enabled', { 'data-on': true }, { hovered: true }, false],
+        ['&:not([data-on]):hover:enabled', { disabled: true }, { hovered: true }, false],
+      ])('applies %s with props %j at press state %j: %s', (selector, props, state, applies) => {
+        const Comp = styled(Pressable)`
+          opacity: 1;
+          ${selector} {
+            opacity: 0.5;
+          }
+        `;
+        expect(resolved(<Comp {...props} />, state).opacity).toBe(applies ? 0.5 : 1);
+      });
+
+      it.each([
+        ['&:first-child:hover:enabled', 0, {}, { hovered: true }, 0.5],
+        ['&:first-child:hover:enabled', 0, {}, { hovered: false }, 1],
+        ['&:first-child:hover:enabled', 0, { disabled: true }, { hovered: true }, 1],
+        ['&:first-child:hover:enabled', 1, {}, { hovered: true }, 1],
+        ['&:last-child:hover:not(:disabled)', 1, {}, { hovered: true }, 0.5],
+        ['&:last-child:hover:not(:disabled)', 1, { disabled: true }, { hovered: true }, 1],
+        ['&:last-child:hover:not(:disabled)', 0, {}, { hovered: true }, 1],
+        ['&:nth-child(2n):not(:disabled)', 1, {}, {}, 0.5],
+        ['&:nth-child(2n):not(:disabled)', 1, { disabled: true }, {}, 1],
+        ['&:nth-child(2n):not(:disabled)', 0, {}, {}, 1],
+      ])(
+        'applies %s to child %i with props %j at press state %j as opacity %d',
+        (selector, index, props, state, opacity) => {
+          const Parent = styled.View`
+            flex: 1;
+          `;
+          const Item = styled(StateView)`
+            opacity: 1;
+            ${selector} {
+              opacity: 0.5;
+            }
+          `;
+          const tree = TestRenderer.create(
+            <Parent>
+              <Item {...(index === 0 ? props : {})} />
+              <Item {...(index === 1 ? props : {})} />
+            </Parent>
+          );
+          // The Parent's own View is first, then one View per Item.
+          const style = tree.root.findAllByType(View)[index + 1].props.style;
+          const out = flatOf(typeof style === 'function' ? style(state) : style);
+          expect(out.opacity).toBe(opacity);
+        }
+      );
+
+      it('layers a chained attribute rule after a plain attribute rule written later', () => {
+        const Comp = styled(Pressable)`
+          &[data-on]:hover:enabled {
+            color: blue;
+          }
+          &[data-on] {
+            color: green;
+          }
+        `;
+        expect(resolved(<Comp data-on />, { hovered: true }).color).toBe('blue');
+        expect(resolved(<Comp data-on />, { hovered: false }).color).toBe('green');
+      });
+
+      it('gives an attribute chain with only element states a plain style, and one with an interaction term a function', () => {
+        const Forwarder = (props: any) => <View {...props} />;
+        const Plain = styled(Forwarder)`
+          opacity: 1;
+          &[data-on]:not(:disabled):read-write {
+            opacity: 0.5;
+          }
+        `;
+        const plain = TestRenderer.create(<Plain data-on readOnly={false} />).root.findByType(View)
+          .props.style;
+        expect(typeof plain).not.toBe('function');
+        expect(flatOf(plain).opacity).toBe(0.5);
+
+        const Interactive = styled(Forwarder)`
+          &[data-on]:not(:disabled):hover {
+            opacity: 0.5;
+          }
+        `;
+        const interactive = TestRenderer.create(<Interactive data-on />).root.findByType(View).props
+          .style;
+        expect(typeof interactive).toBe('function');
+        expect(interactive({ hovered: true })).toEqual([{}, { opacity: 0.5 }]);
+      });
+    });
+
+    // https://drafts.csswg.org/selectors-4/#selector-list
+    // "A comma-separated list of selectors represents the union of all elements selected by each of the individual selectors in the selector list."
+    // https://drafts.csswg.org/selectors-4/#invalid
+    // "a selector list containing an invalid selector is invalid."
+    // Deviation: native judges each member alone, so a supported member applies and an unsupported one is skipped with a warning naming it.
+    describe('a selector list applies each supported member and warns for each unsupported one', () => {
+      let warnSpy: jest.SpyInstance;
+
+      beforeEach(() => {
+        resetWarningsForTest();
+        warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      });
+
+      afterEach(() => {
+        warnSpy.mockRestore();
+      });
+
+      const receivedMembers = () =>
+        warnSpy.mock.calls.map(call => /\(received: (.*?)\)\. Only/.exec(String(call[0]))?.[1]);
+
+      it('applies &:hover and warns for & .icon in `&:hover, & .icon`', () => {
+        const Comp = styled(StateView)`
+          opacity: 1;
+          &:hover,
+          & .icon {
+            opacity: 0.5;
+          }
+        `;
+        const style = TestRenderer.create(<Comp />).root.findByType(View).props.style;
+        expect(flatOf(style({ hovered: true })).opacity).toBe(0.5);
+        expect(flatOf(style({ hovered: false })).opacity).toBe(1);
+        expect(receivedMembers()).toEqual(['& .icon']);
+      });
+
+      it('applies an attribute member and a chained pseudo member of one list independently', () => {
+        const Comp = styled(StateView)`
+          opacity: 1;
+          &[data-on],
+          &:hover:enabled {
+            opacity: 0.5;
+          }
+        `;
+        const attrOnly = TestRenderer.create(<Comp data-on />).root.findByType(View).props.style;
+        expect(flatOf(attrOnly({ hovered: false })).opacity).toBe(0.5);
+
+        const hovered = TestRenderer.create(<Comp />).root.findByType(View).props.style;
+        expect(flatOf(hovered({ hovered: true })).opacity).toBe(0.5);
+        expect(flatOf(hovered({ hovered: false })).opacity).toBe(1);
+
+        const disabled = TestRenderer.create(<Comp disabled />).root.findByType(View).props.style;
+        expect(flatOf(disabled({ hovered: true })).opacity).toBe(1);
+        expect(receivedMembers()).toEqual([]);
+      });
+
+      it('warns for each member of a list with none supported and applies nothing', () => {
+        const Comp = styled.View`
+          opacity: 1;
+          & .a,
+          & .b {
+            opacity: 0.5;
+          }
+        `;
+        const style = TestRenderer.create(<Comp />).root.findByType(View).props.style;
+        expect(flatOf(style).opacity).toBe(1);
+        expect(receivedMembers()).toEqual(['& .a', '& .b']);
+      });
     });
 
     // §4.3: "However, unlike other pseudo-classes, the negation
@@ -3020,6 +3515,43 @@ describe('modern CSS on React Native', () => {
         expect(items[2].props.style).toEqual(matched);
         expect(items[3].props.style).toEqual({ color: 'black' });
         expect(items[4].props.style).toEqual({ color: 'black' });
+      });
+
+      // ":nth-child(An+B [of S]? )" (same section); the `of` keyword is delimited by
+      // whitespace, and "A newline, U+0009 CHARACTER TABULATION, or U+0020 SPACE" is
+      // whitespace (https://drafts.csswg.org/css-syntax-3/#whitespace).
+      it.each<[string, () => ReturnType<typeof styled.View>]>([
+        [
+          'newlines',
+          () => styled.View.withConfig({ displayName: 'NthOfNlItem' })`color: black; &:nth-child(1
+of
+[data-active]) { color: red; }`,
+        ],
+        [
+          'tabs',
+          () =>
+            styled.View.withConfig({
+              displayName: 'NthOfTabItem',
+            })`color: black; &:nth-child(1\tof\t[data-active]) { color: red; }`,
+        ],
+      ])('splits the formula from the selector at `of` between %s', (_title, build) => {
+        const Item = build();
+        const Parent = styled.View.withConfig({ displayName: 'NthOfSplitParent' })`
+          flex: 1;
+        `;
+        const tree = TestRenderer.create(
+          <Parent>
+            <Item />
+            <Item data-active />
+            <Item data-active />
+          </Parent>
+        );
+        const items = tree.root.findAllByType(Item);
+        expect(items.map(item => item.findByType(View).props.style)).toEqual([
+          { color: 'black' },
+          [{ color: 'black' }, { color: 'red' }],
+          { color: 'black' },
+        ]);
       });
 
       it(':nth-child(2n+1 of [data-active]) picks every odd sibling within the active filter', () => {

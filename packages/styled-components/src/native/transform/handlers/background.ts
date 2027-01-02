@@ -3,11 +3,13 @@ import { splitTopLevelCommas } from '../../../parser/parser';
 import { maybeExpandBackgroundImageSystemColors } from '../backgroundGradientNative';
 import { warnOnce } from '../dev';
 import {
-  collapseIdenticalCommas,
-  isMultiTokenPosition,
   isValidLayeredBackgroundValue,
   normalizeBackgroundPositionValue,
+  POSITION_KEYWORDS,
+  SINGLE_REPEAT_KEYWORDS,
+  SIZE_KEYWORDS,
   substituteBackgroundSizeKeywordsForNative,
+  TWO_VALUE_REPEAT_KEYWORDS,
 } from '../passthrough';
 import { consumeColor, cssColorRawToRnStyleValue } from '../shorthandHelpers';
 import { tokenize } from '../tokenize';
@@ -18,15 +20,9 @@ import { TokenStream } from '../tokenStream';
  * `background` shorthand. Sets all eight background longhands; comma-separated
  * layers, only the final layer may carry `background-color`; position and size
  * split by `/`. RN 0.85 has no surface for `background-attachment / origin / clip`
- * so non-surface declarations on native warn; rn-web passes everything through.
+ * so non-surface declarations warn.
  */
 
-const POSITION_KEYWORDS = new Set(['top', 'right', 'bottom', 'left', 'center']);
-const SIZE_KEYWORDS = new Set(['cover', 'contain', 'auto']);
-// `<repeat-style>`: `repeat-x | repeat-y | [repeat | space | round | no-repeat]{1,2}`.
-// `repeat-x` / `repeat-y` only appear standalone; the other four can appear in pairs.
-const SINGLE_REPEAT_KEYWORDS = new Set(['repeat-x', 'repeat-y']);
-const TWO_VALUE_REPEAT_KEYWORDS = new Set(['repeat', 'no-repeat', 'space', 'round']);
 const ATTACHMENT_KEYWORDS = new Set(['scroll', 'fixed', 'local']);
 const BOX_KEYWORDS = new Set(['content-box', 'padding-box', 'border-box']);
 const NONE_IDENT = 'none';
@@ -34,14 +30,12 @@ const NONE_IDENT = 'none';
 /**
  * Warn once when a conic (or repeating-conic) gradient layer is present on
  * native. RN's gradient support covers linear and radial only; conic layers
- * silently render nothing on iOS and Android. The layer still renders on
- * the web (rn-web) and on the server, so emission is left untouched; the
- * warning makes the native gap visible in dev. dedupeSuffix is the raw
+ * silently render nothing on iOS and Android. Emission is left untouched;
+ * the warning makes the gap visible in dev. dedupeSuffix is the raw
  * value so distinct gradients each warn once.
  */
 export function warnIfConicGradientNative(value: string): void {
   if (!__DEV__) return;
-  if (__NATIVE_WEB__) return;
   if (value.indexOf('conic-gradient(') === -1) return;
   warnOnce(
     'native-conic-gradient-unsupported',
@@ -82,14 +76,13 @@ function isLengthLike(t: Token): boolean {
 
 function isPositionToken(t: Token): boolean {
   if (isLengthLike(t)) return true;
-  if (t.kind === TokenKind.Ident && t.name !== undefined && POSITION_KEYWORDS.has(t.name))
-    return true;
+  if (t.kind === TokenKind.Ident && POSITION_KEYWORDS.has(t.name)) return true;
   return false;
 }
 
 function isSizeToken(t: Token): boolean {
   if (isLengthLike(t)) return true;
-  if (t.kind === TokenKind.Ident && t.name !== undefined && SIZE_KEYWORDS.has(t.name)) return true;
+  if (t.kind === TokenKind.Ident && SIZE_KEYWORDS.has(t.name)) return true;
   return false;
 }
 
@@ -106,9 +99,7 @@ function parseLayer(layerSrc: string, isFinal: boolean): ParsedLayer | null {
   let sawSlash = false;
   let boxSlot = 0;
 
-  while (!stream.eof()) {
-    const t = stream.peek()!;
-
+  for (let t = stream.peek(); t !== undefined; t = stream.peek()) {
     // Slash separator: enters a 1-2 size-token sub-state.
     if (t.kind === TokenKind.Slash) {
       if (positionTokens.length === 0 || sawSlash) return null;
@@ -161,7 +152,6 @@ function parseLayer(layerSrc: string, isFinal: boolean): ParsedLayer | null {
     // explicitly excludes the single-form keywords from the two-token slot.
     if (
       t.kind === TokenKind.Ident &&
-      t.name !== undefined &&
       SINGLE_REPEAT_KEYWORDS.has(t.name) &&
       repeatTokens.length === 0
     ) {
@@ -171,7 +161,6 @@ function parseLayer(layerSrc: string, isFinal: boolean): ParsedLayer | null {
     }
     if (
       t.kind === TokenKind.Ident &&
-      t.name !== undefined &&
       TWO_VALUE_REPEAT_KEYWORDS.has(t.name) &&
       repeatTokens.length < 2 &&
       // Mixed forms are invalid: once a two-value keyword is consumed
@@ -187,7 +176,6 @@ function parseLayer(layerSrc: string, isFinal: boolean): ParsedLayer | null {
     // Attachment.
     if (
       t.kind === TokenKind.Ident &&
-      t.name !== undefined &&
       ATTACHMENT_KEYWORDS.has(t.name) &&
       layer.attachment === null
     ) {
@@ -197,12 +185,7 @@ function parseLayer(layerSrc: string, isFinal: boolean): ParsedLayer | null {
     }
 
     // Box keywords: first → origin, second → clip (or both = same value).
-    if (
-      t.kind === TokenKind.Ident &&
-      t.name !== undefined &&
-      BOX_KEYWORDS.has(t.name) &&
-      boxSlot < 2
-    ) {
+    if (t.kind === TokenKind.Ident && BOX_KEYWORDS.has(t.name) && boxSlot < 2) {
       if (boxSlot === 0) {
         layer.origin = t.raw;
         layer.clip = t.raw;
@@ -241,7 +224,7 @@ function parseLayer(layerSrc: string, isFinal: boolean): ParsedLayer | null {
   return layer;
 }
 
-export function backgroundShorthand(tokens: Token[]): Dict<any> | null {
+export function backgroundShorthand(tokens: Token[]): Dict<unknown> | null {
   // The tokenizer already operates over the whole declaration; to reach
   // layers we round-trip through the original source string the parser
   // tracks on each token. Reconstruct per-layer source via splitTopLevelCommas
@@ -266,39 +249,34 @@ export function backgroundShorthand(tokens: Token[]): Dict<any> | null {
   const finalLayer = layers[layers.length - 1];
   for (let i = 0; i < layers.length; i++) {
     const layer = layers[i];
-    if (
-      __DEV__ &&
-      !__NATIVE_WEB__ &&
-      layer.image !== null &&
-      layer.image.indexOf('conic-gradient(') !== -1
-    ) {
+    if (__DEV__ && layer.image !== null && layer.image.indexOf('conic-gradient(') !== -1) {
       warnIfConicGradientNative(layer.image);
     }
-    if (__DEV__ && !__NATIVE_WEB__ && layer.attachment !== null && layer.attachment !== 'scroll') {
+    if (__DEV__ && layer.attachment !== null && layer.attachment !== 'scroll') {
       if (layer.attachment === 'fixed') {
         warnOnce(
           'native-background-attachment-fixed',
-          '`background-attachment: fixed` is ignored on React Native because iOS and Android do not expose scroll-anchored backgrounds.',
+          '`background-attachment: fixed` is ignored on React Native because iOS and Android do not expose scroll-anchored backgrounds. Remove the declaration.',
           'fixed'
         );
       } else {
         warnOnce(
           'native-background-attachment-local',
-          '`background-attachment: local` is ignored on React Native because iOS and Android do not expose content-anchored backgrounds. rn-web keeps it.',
+          '`background-attachment: local` is ignored on React Native because iOS and Android do not expose content-anchored backgrounds. rn-web keeps it. Remove the declaration.',
           'local'
         );
       }
     }
-    if (__DEV__ && !__NATIVE_WEB__ && layer.origin !== null && layer.origin !== 'padding-box') {
+    if (__DEV__ && layer.origin !== null && layer.origin !== 'padding-box') {
       warnOnce(
         'native-background-origin-unsupported',
         '`background-origin: ' +
           layer.origin +
-          '` is ignored on React Native. Native backgrounds paint from the default box on iOS and Android.',
+          '` is ignored on React Native. Native backgrounds paint from the default box on iOS and Android. Remove the declaration.',
         layer.origin
       );
     }
-    if (__DEV__ && !__NATIVE_WEB__ && layer.clip !== null && layer.clip !== 'border-box') {
+    if (__DEV__ && layer.clip !== null && layer.clip !== 'border-box') {
       warnOnce(
         'native-background-clip-unsupported',
         '`background-clip: ' +
@@ -318,43 +296,30 @@ export function backgroundShorthand(tokens: Token[]): Dict<any> | null {
 
   // The shorthand resets every longhand it controls, so `background: url(...)`
   // (image-only) clears any preceding `background-color`.
-  const out: Dict<any> = {};
+  const out: Dict<unknown> = {};
   out.backgroundColor =
     finalLayer.color !== null ? cssColorRawToRnStyleValue(finalLayer.color) : 'transparent';
 
   if (imageLayers.length > 0) {
     const images = imageLayers.map(l => l.image ?? 'none').join(', ');
     const positions = normalizeBackgroundPositionValue(
-      collapseIdenticalCommas(imageLayers.map(l => l.position ?? '0% 0%').join(', '))
+      imageLayers.map(l => l.position ?? '0% 0%').join(', ')
     );
-    const sizes = collapseIdenticalCommas(imageLayers.map(l => l.size ?? 'auto').join(', '));
-    const repeats = collapseIdenticalCommas(imageLayers.map(l => l.repeat ?? 'repeat').join(', '));
-    const attachments = imageLayers.map(l => l.attachment ?? 'scroll').join(', ');
-    const origins = imageLayers.map(l => l.origin ?? 'padding-box').join(', ');
-    const clips = imageLayers.map(l => l.clip ?? 'border-box').join(', ');
+    const sizes = imageLayers.map(l => l.size ?? 'auto').join(', ');
+    const repeats = imageLayers.map(l => l.repeat ?? 'repeat').join(', ');
 
     // Pre-fold gradient stops carrying system colors so RN's array form
-    // ships a PlatformColor object. rn-web keeps the raw string.
-    out.experimental_backgroundImage = __NATIVE_WEB__
-      ? images
-      : maybeExpandBackgroundImageSystemColors(images);
+    // ships a PlatformColor object.
+    out.experimental_backgroundImage = maybeExpandBackgroundImageSystemColors(images);
     out.backgroundImage = images;
     out.experimental_backgroundPosition = positions;
-    // `backgroundPosition` (rn-web key) is skipped for multi-token forms;
-    // see `isMultiTokenPosition` in passthrough.ts. rn-web's validator
-    // would have dropped the value with a console.error otherwise.
-    if (!isMultiTokenPosition(positions)) out.backgroundPosition = positions;
+    out.backgroundPosition = positions;
     // `experimental_backgroundSize` folds `cover` / `contain` to `auto`
     // (see `substituteBackgroundSizeKeywordsForNative` in passthrough.ts).
     out.experimental_backgroundSize = substituteBackgroundSizeKeywordsForNative(sizes);
     out.backgroundSize = sizes;
     out.experimental_backgroundRepeat = repeats;
     out.backgroundRepeat = repeats;
-    if (__NATIVE_WEB__) {
-      out.backgroundAttachment = attachments;
-      out.backgroundOrigin = origins;
-      out.backgroundClip = clips;
-    }
   }
 
   return out;
@@ -381,7 +346,7 @@ function everyIdentInSet(tokens: Token[], values: ReadonlySet<string>): boolean 
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
     if (expectIdent) {
-      if (t.kind !== TokenKind.Ident || t.name === undefined || !values.has(t.name)) return false;
+      if (t.kind !== TokenKind.Ident || !values.has(t.name)) return false;
       sawIdent = true;
       expectIdent = false;
       continue;
@@ -403,44 +368,41 @@ function everyIdentIs(tokens: Token[], value: string): boolean {
   return sawIdent;
 }
 
-export function backgroundAttachmentLonghand(tokens: Token[]): Dict<any> | null {
+export function backgroundAttachmentLonghand(tokens: Token[]): Dict<unknown> | null {
   const raw = rawBackgroundLonghand(tokens);
   if (raw === null) return null;
-  if (__NATIVE_WEB__) return { backgroundAttachment: raw };
   if (!everyIdentInSet(tokens, ATTACHMENT_KEYWORDS)) return null;
   if (__DEV__ && !everyIdentIs(tokens, 'scroll')) {
     warnOnce(
       'native-background-attachment-unsupported',
       '`background-attachment: ' +
         raw +
-        '` is ignored on React Native because iOS and Android do not expose scroll-anchored or content-anchored backgrounds. rn-web keeps the authored value.',
+        '` is ignored on React Native because iOS and Android do not expose scroll-anchored or content-anchored backgrounds. rn-web keeps the authored value. Remove the declaration.',
       raw
     );
   }
   return {};
 }
 
-export function backgroundOriginLonghand(tokens: Token[]): Dict<any> | null {
+export function backgroundOriginLonghand(tokens: Token[]): Dict<unknown> | null {
   const raw = rawBackgroundLonghand(tokens);
   if (raw === null) return null;
-  if (__NATIVE_WEB__) return { backgroundOrigin: raw };
   if (!everyIdentInSet(tokens, BOX_KEYWORDS)) return null;
   if (__DEV__ && !everyIdentIs(tokens, 'padding-box')) {
     warnOnce(
       'native-background-origin-unsupported',
       '`background-origin: ' +
         raw +
-        '` is ignored on React Native. Native backgrounds paint from the default box on iOS and Android.',
+        '` is ignored on React Native. Native backgrounds paint from the default box on iOS and Android. Remove the declaration.',
       raw
     );
   }
   return {};
 }
 
-export function backgroundClipLonghand(tokens: Token[]): Dict<any> | null {
+export function backgroundClipLonghand(tokens: Token[]): Dict<unknown> | null {
   const raw = rawBackgroundLonghand(tokens);
   if (raw === null) return null;
-  if (__NATIVE_WEB__) return { backgroundClip: raw };
   if (!everyIdentInSet(tokens, BOX_KEYWORDS)) return null;
   if (__DEV__ && !everyIdentIs(tokens, 'border-box')) {
     warnOnce(
@@ -452,4 +414,142 @@ export function backgroundClipLonghand(tokens: Token[]): Dict<any> | null {
     );
   }
   return {};
+}
+
+/** Sentinel key for `background-position-x` / `-inline` folded in compileNative. */
+export const BG_POS_X_SENTINEL = '__sc_bgPosX';
+/** Sentinel key for `background-position-y` / `-block` folded in compileNative. */
+export const BG_POS_Y_SENTINEL = '__sc_bgPosY';
+/** Sentinel key for `background-repeat-x` / `-inline` folded in compileNative. */
+export const BG_REPEAT_X_SENTINEL = '__sc_bgRepeatX';
+/** Sentinel key for `background-repeat-y` / `-block` folded in compileNative. */
+export const BG_REPEAT_Y_SENTINEL = '__sc_bgRepeatY';
+
+const POS_X_KEYWORDS: Record<string, string> = {
+  left: 'left',
+  right: 'right',
+  'x-end': 'right',
+  'x-start': 'left',
+};
+
+const POS_Y_KEYWORDS: Record<string, string> = {
+  bottom: 'bottom',
+  top: 'top',
+  'y-end': 'bottom',
+  'y-start': 'top',
+};
+
+const POS_INLINE_KEYWORDS: Record<string, string> = {
+  end: 'right',
+  start: 'left',
+};
+
+const POS_BLOCK_KEYWORDS: Record<string, string> = {
+  end: 'bottom',
+  start: 'top',
+};
+
+function isBgPosLengthOrPercent(t: Token): boolean {
+  if (t.kind === TokenKind.Length || t.kind === TokenKind.Percent) return true;
+  if (t.kind === TokenKind.Number && t.value === 0) return true;
+  if (t.kind === TokenKind.Function) {
+    return t.name === 'calc' || t.name === 'min' || t.name === 'max' || t.name === 'clamp';
+  }
+  return false;
+}
+
+function parseBgPosAxis(
+  tokens: Token[],
+  edgeMap: Record<string, string>,
+  sentinelKey: string
+): Dict<unknown> | null {
+  const raw = rawBackgroundLonghand(tokens);
+  if (raw === null) return null;
+  const parts = splitTopLevelCommas(raw, true);
+  if (parts.length === 0) return null;
+  const layers: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const layerTokens = tokenize(parts[i]);
+    if (layerTokens.length === 1) {
+      const t = layerTokens[0];
+      if (t.kind === TokenKind.Ident && t.name === 'center') {
+        layers.push('center');
+        continue;
+      }
+      if (t.kind === TokenKind.Ident && edgeMap[t.name] !== undefined) {
+        layers.push(edgeMap[t.name]);
+        continue;
+      }
+      if (isBgPosLengthOrPercent(t)) {
+        layers.push(t.raw);
+        continue;
+      }
+      return null;
+    }
+    if (layerTokens.length === 2) {
+      const first = layerTokens[0];
+      const second = layerTokens[1];
+      if (
+        first.kind === TokenKind.Ident &&
+        edgeMap[first.name] !== undefined &&
+        isBgPosLengthOrPercent(second)
+      ) {
+        layers.push(edgeMap[first.name] + ' ' + second.raw);
+        continue;
+      }
+      return null;
+    }
+    return null;
+  }
+  return { [sentinelKey]: layers };
+}
+
+/** Longhand `background-position-x` handler emitting a sentinel folded in compileNative. */
+export function backgroundPositionXLonghand(tokens: Token[]): Dict<unknown> | null {
+  return parseBgPosAxis(tokens, POS_X_KEYWORDS, BG_POS_X_SENTINEL);
+}
+
+/** Longhand `background-position-y` handler emitting a sentinel folded in compileNative. */
+export function backgroundPositionYLonghand(tokens: Token[]): Dict<unknown> | null {
+  return parseBgPosAxis(tokens, POS_Y_KEYWORDS, BG_POS_Y_SENTINEL);
+}
+
+/** Longhand `background-position-inline` handler emitting a sentinel folded in compileNative. */
+export function backgroundPositionInlineLonghand(tokens: Token[]): Dict<unknown> | null {
+  return parseBgPosAxis(tokens, POS_INLINE_KEYWORDS, BG_POS_X_SENTINEL);
+}
+
+/** Longhand `background-position-block` handler emitting a sentinel folded in compileNative. */
+export function backgroundPositionBlockLonghand(tokens: Token[]): Dict<unknown> | null {
+  return parseBgPosAxis(tokens, POS_BLOCK_KEYWORDS, BG_POS_Y_SENTINEL);
+}
+
+function parseBgRepeatAxis(tokens: Token[], sentinelKey: string): Dict<unknown> | null {
+  if (!everyIdentInSet(tokens, TWO_VALUE_REPEAT_KEYWORDS)) return null;
+  const layers: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t.kind === TokenKind.Ident) layers.push(t.name);
+  }
+  return layers.length > 0 ? { [sentinelKey]: layers } : null;
+}
+
+/** Longhand `background-repeat-x` handler emitting a sentinel folded in compileNative. */
+export function backgroundRepeatXLonghand(tokens: Token[]): Dict<unknown> | null {
+  return parseBgRepeatAxis(tokens, BG_REPEAT_X_SENTINEL);
+}
+
+/** Longhand `background-repeat-y` handler emitting a sentinel folded in compileNative. */
+export function backgroundRepeatYLonghand(tokens: Token[]): Dict<unknown> | null {
+  return parseBgRepeatAxis(tokens, BG_REPEAT_Y_SENTINEL);
+}
+
+/** Longhand `background-repeat-inline` handler emitting a sentinel folded in compileNative. */
+export function backgroundRepeatInlineLonghand(tokens: Token[]): Dict<unknown> | null {
+  return parseBgRepeatAxis(tokens, BG_REPEAT_X_SENTINEL);
+}
+
+/** Longhand `background-repeat-block` handler emitting a sentinel folded in compileNative. */
+export function backgroundRepeatBlockLonghand(tokens: Token[]): Dict<unknown> | null {
+  return parseBgRepeatAxis(tokens, BG_REPEAT_Y_SENTINEL);
 }

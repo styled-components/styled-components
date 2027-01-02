@@ -1,4 +1,4 @@
-import { tokenize, tokenizeFunctionArgs } from '../tokenize';
+import { decodeName, tokenize, tokenizeFunctionArgs } from '../tokenize';
 import { TokenKind } from '../tokens';
 import { isSafeThemePath, sanitizeValue } from '../sanitize';
 import { resetWarningsForTest } from '../dev';
@@ -114,7 +114,159 @@ describe('native transform tokenizer', () => {
       kind: TokenKind.String,
       quote: 34, // "
     });
-    expect(tokens[0].text).toBe('hello \\"world\\"');
+    expect(tokens[0].text).toBe('hello "world"');
+    expect(tokens[0].raw).toBe('"hello \\"world\\""');
+  });
+
+  // CSS Syntax, "Consume a string token", U+005C: "If the next input code point is EOF,
+  // do nothing. Otherwise, if the next input code point is a newline, consume it.
+  // Otherwise, (the stream starts with a valid escape) consume an escaped code point and
+  // append the returned code point to the <string-token>'s value."
+  //
+  // "Consume an escaped code point", hex digit: "Consume as many hex digits as possible,
+  // but no more than 5. Note that this means 1-6 hex digits have been consumed in total.
+  // If the next input code point is whitespace, consume it as well. Interpret the hex
+  // digits as a hexadecimal number. If this number is zero, or is for a surrogate, or is
+  // greater than the maximum allowed code point, return U+FFFD REPLACEMENT CHARACTER (\uFFFD).
+  // Otherwise, return the code point with that value." Anything else: "Return the current
+  // input code point."
+  //
+  // "Preprocessing the input stream": "Replace any U+000D CARRIAGE RETURN (CR) code points,
+  // U+000C FORM FEED (FF) code points, or pairs of U+000D CARRIAGE RETURN (CR) followed by
+  // U+000A LINE FEED (LF) in input by a single U+000A LINE FEED (LF) code point." So each
+  // of those spellings is a newline to the clauses above.
+  it.each([
+    ['a line continuation with LF', '"a\\\nb"', 'ab'],
+    ['a line continuation with CR LF', '"a\\\r\nb"', 'ab'],
+    ['a line continuation with CR', '"a\\\rb"', 'ab'],
+    ['a line continuation with a form feed', '"a\\\fb"', 'ab'],
+    ['an escaped quote', '"a\\"b"', 'a"b'],
+    ['an escaped backslash', '"a\\\\b"', 'a\\b'],
+    ['an escaped letter past hex', '"\\gh"', 'gh'],
+    ['a hex escape ended by a space', '"\\41 b"', 'Ab'],
+    ['a hex escape ended by CR LF', '"\\41\r\nb"', 'Ab'],
+    ['a hex escape ended by a non-hex letter', '"\\41g"', 'Ag'],
+    ['a six digit hex escape with a digit after it', '"\\0000411"', 'A1'],
+    ['a code point past the 16 bit range', '"\\1f600"', '\u{1f600}'],
+    ['a zero code point', '"\\0"', '\uFFFD'],
+    ['a surrogate code point', '"\\d800"', '\uFFFD'],
+    ['a code point past the maximum', '"\\110000"', '\uFFFD'],
+    ['an unterminated string ending in a backslash', '"a\\', 'a'],
+  ])('decodes %s in string text and keeps the source in raw', (_label, source, text) => {
+    const [token] = tokenize(source);
+
+    expect(token).toMatchObject({ kind: TokenKind.String, raw: source, text });
+  });
+
+  it.each([
+    ['a control character', '"\\7 abc"'],
+    ['a bidi override', '"\\202e abc"'],
+    ['a bidi isolate', '"\\2066 abc"'],
+    ['an annotation character', '"\\fff9 abc"'],
+    ['a delete character', '"\\7f abc"'],
+  ])('strips %s spelled by an escape, the same as one written literally', (_label, source) => {
+    const [token] = tokenize(source);
+
+    expect(token).toMatchObject({ kind: TokenKind.String, text: 'abc' });
+  });
+
+  // CSS Syntax, "Consume an ident sequence": "ident code point: Append the code point to
+  // result. the stream starts with a valid escape: Consume an escaped code point. Append the
+  // returned code point to result."
+  //
+  // "Check if three code points would start an ident sequence": "U+002D HYPHEN-MINUS: If the
+  // second code point is an ident-start code point or a U+002D HYPHEN-MINUS, or the second and
+  // third code points are a valid escape, return true. Otherwise, return false." "U+005C
+  // REVERSE SOLIDUS (\): If the first and second code points are a valid escape, return true."
+  //
+  // "Check if two code points are a valid escape": "If the first code point is not U+005C
+  // REVERSE SOLIDUS (\), return false. Otherwise, if the second code point is a newline,
+  // return false. Otherwise, return true."
+  //
+  // "Consume an escaped code point", "EOF: This is a parse error. Return U+FFFD REPLACEMENT
+  // CHARACTER (�)."
+  describe('escapes in an identifier', () => {
+    it.each([
+      ['a hex escape inside a name', 'A\\42 B', 'ABB'],
+      ['a hex escape starting a name', '\\73 erif', 'serif'],
+      ['an escaped space', 'Foo\\ Bar', 'Foo Bar'],
+      ['an escaped leading digit', '\\31 23', '123'],
+      ['an escaped slash', 'Red\\/Black', 'Red/Black'],
+      ['an escaped comma', 'a\\,b', 'a,b'],
+      ['an escaped open paren, which does not start a function', 'a\\(b', 'a(b'],
+      ['an escaped backslash', 'a\\\\b', 'a\\b'],
+      ['a hex escape ended by CR LF', 'A\\42\r\nB', 'ABB'],
+      ['a hex escape ended by a non-hex letter', 'A\\42g', 'ABg'],
+      ['a six digit hex escape with a digit after it', 'a\\0000411', 'aA1'],
+      ['a code point past the 16 bit range', 'a\\1f600', 'a\u{1f600}'],
+      ['a zero code point', 'a\\0 b', 'a�b'],
+      ['a surrogate code point', 'a\\d800 b', 'a�b'],
+      ['a code point past the maximum', 'a\\110000 b', 'a�b'],
+      ['a final backslash', 'a\\', 'a�'],
+      ['a dashed name', '--\\41 b', '--Ab'],
+      ['a name after one hyphen', '-\\41 b', '-Ab'],
+      ['a control character', 'a\\7 bc', 'abc'],
+      ['a bidi override', 'a\\202e bc', 'abc'],
+    ])('reads %s as one name and keeps the source in raw', (_label, source, decoded) => {
+      expect(tokenize(source)).toEqual([
+        expect.objectContaining({
+          kind: TokenKind.Ident,
+          name: decoded.toLowerCase(),
+          raw: source,
+        }),
+      ]);
+      expect(decodeName(source)).toBe(decoded);
+    });
+
+    it.each([
+      ['a vendor keyword', '-apple-system', '-apple-system'],
+      ['a name after one hyphen', '-a', '-a'],
+      ['a name after two hyphens', '--a', '--a'],
+    ])('reads %s as one name', (_label, source, name) => {
+      expect(tokenize(source)).toEqual([
+        expect.objectContaining({ kind: TokenKind.Ident, name, raw: source }),
+      ]);
+    });
+
+    it.each([
+      ['a space follows', 'a - b'],
+      ['nothing follows', 'a -'],
+    ])('keeps a hyphen as an operator when %s', (_label, source) => {
+      expect(tokenize(source).map(token => token.kind)).toContain(TokenKind.Op);
+    });
+
+    it.each([
+      ['LF', 'a\\\nb'],
+      ['CR LF', 'a\\\r\nb'],
+      ['CR', 'a\\\rb'],
+      ['a form feed', 'a\\\fb'],
+    ])('ends the name at a backslash before %s, which is not an escape', (_label, source) => {
+      expect(tokenize(source).map(token => token.raw)).toEqual(['a', 'b']);
+    });
+
+    it('keeps a theme token after a backslash whole', () => {
+      expect(tokenize('a\\\0sc:colors.bg')).toEqual([
+        expect.objectContaining({ kind: TokenKind.Ident, raw: 'a' }),
+        expect.objectContaining({ kind: TokenKind.Sentinel, path: 'colors.bg' }),
+      ]);
+    });
+
+    it('decodes a function name and keeps the source in raw', () => {
+      expect(tokenize('RG\\42(0, 0, 0)')).toEqual([
+        expect.objectContaining({
+          args: '0, 0, 0',
+          kind: TokenKind.Function,
+          name: 'rgb',
+          raw: 'RG\\42(0, 0, 0)',
+        }),
+      ]);
+    });
+
+    it('leaves a name with no escape as written', () => {
+      expect(tokenize('Helvetica')).toEqual([
+        expect.objectContaining({ kind: TokenKind.Ident, name: 'helvetica', raw: 'Helvetica' }),
+      ]);
+    });
   });
 
   it('handles single-quoted strings', () => {
@@ -285,5 +437,10 @@ describe('sanitization', () => {
   it('treats zero-width joiner / non-joiner / BOM as whitespace (paste artifacts, not malicious)', () => {
     const tokens = tokenize('10px​20px‌30px‍40px﻿50px');
     expect(tokens.map(t => t.value)).toEqual([10, 20, 30, 40, 50]);
+  });
+
+  it('preserves \\x01 escape bytes inside createTheme sentinels', () => {
+    const sentinel = '\0sc:colors.overlay:rgba(0\x01c\x01s0\x01c\x01s0\x01c\x01s0.4)';
+    expect(sanitizeValue(sentinel)).toBe(sentinel);
   });
 });

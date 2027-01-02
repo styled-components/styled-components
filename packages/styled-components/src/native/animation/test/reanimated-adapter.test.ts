@@ -4,8 +4,13 @@
  * then restores the default Animated adapter for other suites.
  */
 import type { CompiledKeyframes } from '../../../models/compileNative';
-import type { AnimationDescriptor, TransitionDescriptor } from '../types';
+import {
+  mapDescriptorsToCSSLayer,
+  type ReanimatedCSSLayerHost,
+  type ReanimatedMapContext,
+} from '../../reanimated/mapDescriptorsToCSSLayer';
 import type { ResolveEnv } from '../../transform/polyfills/resolvers';
+import type { AnimationDescriptor, TransitionDescriptor } from '../types';
 
 const mockCubicBezier = jest.fn((a: number, b: number, c: number, d: number) => ({
   kind: 'mock-cubicBezier',
@@ -15,7 +20,14 @@ const mockCubicBezier = jest.fn((a: number, b: number, c: number, d: number) => 
   d,
 }));
 const mockSteps = jest.fn((n: number, j: string) => ({ kind: 'mock-steps', n, j }));
+const mockLinear = jest.fn((...stops: unknown[]) => ({ kind: 'mock-linear', stops }));
 const mockCreateAnimatedComponent = jest.fn((c: unknown) => c);
+
+const mockHost: ReanimatedCSSLayerHost = {
+  cubicBezier: mockCubicBezier,
+  linear: mockLinear,
+  steps: mockSteps,
+};
 
 const testResolveEnv: ResolveEnv = {
   media: {
@@ -69,14 +81,15 @@ function transDefaults(partial: Partial<TransitionDescriptor>): TransitionDescri
   };
 }
 
-let mapDescriptors: (
+function mapDescriptors(
   animations: AnimationDescriptor[] | undefined,
   transitions: TransitionDescriptor[] | undefined,
-  ctx?: { keyframes?: CompiledKeyframes[]; env?: ResolveEnv }
-) => Record<string, unknown>;
+  ctx?: ReanimatedMapContext
+): Record<string, unknown> {
+  return mapDescriptorsToCSSLayer(mockHost, animations, transitions, ctx);
+}
 
 beforeAll(() => {
-  jest.resetModules();
   jest.doMock(
     'react-native-reanimated',
     () => ({
@@ -86,13 +99,10 @@ beforeAll(() => {
       },
       cubicBezier: mockCubicBezier,
       steps: mockSteps,
-      linear: jest.fn((...stops: unknown[]) => ({ kind: 'mock-linear', stops })),
+      linear: mockLinear,
     }),
     { virtual: true }
   );
-  ({
-    __mapDescriptorsToCSSLayerForTests: mapDescriptors,
-  } = require('../../reanimated/mapDescriptorsToCSSLayerForTests'));
 });
 
 afterAll(() => {
@@ -257,5 +267,239 @@ describe('reanimated adapter mapDescriptorsToCSSLayer', () => {
       }),
     ]);
     expect(mockSteps).toHaveBeenCalledWith(4, 'jump-end');
+  });
+});
+
+describe('reanimated adapter rendered style layers', () => {
+  type StyledFactory = typeof import('../../').default;
+
+  let React: typeof import('react');
+  let TestRenderer: typeof import('react-test-renderer');
+  let View: typeof import('react-native').View;
+  let styled: StyledFactory;
+
+  beforeAll(() => {
+    React = require('react');
+    TestRenderer = require('react-test-renderer');
+    View = require('react-native').View;
+    styled = require('../../').default;
+    require('../../reanimated');
+  });
+
+  function renderedStyle(
+    Component: React.ComponentType<{ style?: unknown }>,
+    callerStyle: unknown
+  ): Record<string, unknown> {
+    const element = React.createElement(Component, { style: callerStyle });
+    let tree: import('react-test-renderer').ReactTestRenderer | undefined;
+    TestRenderer.act(() => {
+      tree = TestRenderer.create(element);
+    });
+    const rendered = tree?.root.findByType(View).props.style;
+    const declared: Record<string, unknown> = {};
+    for (const key of Object.keys(rendered)) {
+      if (!key.startsWith('animation') && !key.startsWith('transition')) {
+        declared[key] = rendered[key];
+      }
+    }
+    return declared;
+  }
+
+  it('keeps the caller style and the attrs style next to the declarations', () => {
+    const Box = styled.View.attrs({ style: { backgroundColor: 'red' } })`
+      padding-top: 10px;
+      width: 10vw;
+      animation: spin 1s linear infinite;
+      @keyframes spin {
+        to {
+          opacity: 0.2;
+        }
+      }
+    `;
+
+    expect(renderedStyle(Box, { opacity: 0.5 })).toEqual({
+      backgroundColor: 'red',
+      opacity: 0.5,
+      paddingTop: 10,
+      width: 75,
+    });
+  });
+
+  it('keeps both style sources next to a matching conditional bucket', () => {
+    const Box = styled.View.attrs({ style: { backgroundColor: 'red' } })`
+      padding-top: 10px;
+      animation: spin 1s linear infinite;
+      @media (min-width: 100px) {
+        margin-top: 3px;
+      }
+      @keyframes spin {
+        to {
+          opacity: 0.2;
+        }
+      }
+    `;
+
+    expect(renderedStyle(Box, { opacity: 0.5 })).toEqual({
+      backgroundColor: 'red',
+      marginTop: 3,
+      opacity: 0.5,
+      paddingTop: 10,
+    });
+  });
+
+  it('keeps both style sources under a base !important', () => {
+    const Box = styled.View.attrs({ style: { backgroundColor: 'red' } })`
+      padding-top: 10px !important;
+      animation: spin 1s linear infinite;
+      @keyframes spin {
+        to {
+          opacity: 0.2;
+        }
+      }
+    `;
+
+    expect(renderedStyle(Box, { opacity: 0.5 })).toEqual({
+      backgroundColor: 'red',
+      opacity: 0.5,
+      paddingTop: 10,
+    });
+  });
+
+  it('keeps both style sources under a base !important and a matching conditional bucket', () => {
+    const Box = styled.View.attrs({ style: { backgroundColor: 'red' } })`
+      padding-top: 10px !important;
+      animation: spin 1s linear infinite;
+      @media (min-width: 100px) {
+        margin-top: 3px;
+      }
+      @keyframes spin {
+        to {
+          opacity: 0.2;
+        }
+      }
+    `;
+
+    expect(renderedStyle(Box, { opacity: 0.5 })).toEqual({
+      backgroundColor: 'red',
+      marginTop: 3,
+      opacity: 0.5,
+      paddingTop: 10,
+    });
+  });
+
+  // The cascade is read before the adapter, so an animated font size publishes the
+  // CSS value under either adapter.
+  it('publishes the CSS font-size of a transition to a descendant', () => {
+    const { useNativeStyleContext } = require('../../') as typeof import('../../');
+    let published: number | undefined;
+    function Probe() {
+      published = useNativeStyleContext().cascade.fontSize;
+      return null;
+    }
+    const Box = styled.View`
+      font-size: 20px;
+      transition: font-size 1s;
+    `;
+
+    TestRenderer.act(() => {
+      TestRenderer.create(React.createElement(Box, null, React.createElement(Probe)));
+    });
+
+    expect(published).toBe(20);
+  });
+
+  it.each([
+    ['plain', ''],
+    ['conditional bucket', '@media (min-width: 100px) { margin-top: 3px; }'],
+    ['base important', 'margin-left: 4px !important;'],
+    ['pseudo state', '&:active { margin-top: 3px; }'],
+  ])('merges a caller style nested at any depth (%s)', (_name, extra) => {
+    const Box = styled.View`
+      padding-top: 10px;
+      animation: spin 1s linear infinite;
+      ${extra}
+      @keyframes spin {
+        to {
+          opacity: 0.2;
+        }
+      }
+    `;
+    const style = [{ opacity: 0.5 }, [{ zIndex: 1 }, [{ zIndex: 2 }, false, null, { flex: 1 }]]];
+    const declared = renderedStyle(Box, style);
+
+    expect(declared).toMatchObject({ flex: 1, opacity: 0.5, paddingTop: 10, zIndex: 2 });
+    expect(Object.keys(declared).filter(key => /^\d+$/.test(key))).toEqual([]);
+  });
+
+  it('preserves Pressable function style with :active and transition', () => {
+    const { getAnimationAdapter } = require('../types') as typeof import('../types');
+    const adapter = getAnimationAdapter()!;
+    let result!: ReturnType<typeof adapter.useAnimatedStyle>;
+    function Harness() {
+      result = adapter.useAnimatedStyle({
+        compiled: {
+          base: { backgroundColor: 'blue' },
+          keyframes: [],
+          transitions: [
+            transDefaults({
+              durationMs: 200,
+              property: 'opacity',
+              timingFunction: { kind: 'linear' },
+            }),
+          ],
+        } as any,
+        env: testResolveEnv,
+        resolved: ({ pressed }: { pressed: boolean }) => ({
+          backgroundColor: 'blue',
+          opacity: pressed ? 0.5 : 1,
+        }),
+        target: View,
+      });
+      return null;
+    }
+    TestRenderer.act(() => {
+      TestRenderer.create(React.createElement(Harness));
+    });
+    expect(typeof result.style).toBe('function');
+    const fn = result.style as (state: { pressed: boolean }) => Record<string, unknown>;
+    expect(fn({ pressed: false })).toMatchObject({
+      backgroundColor: 'blue',
+      opacity: 1,
+      transitionDuration: 200,
+      transitionProperty: 'opacity',
+    });
+    expect(fn({ pressed: true })).toMatchObject({
+      backgroundColor: 'blue',
+      opacity: 0.5,
+      transitionDuration: 200,
+      transitionProperty: 'opacity',
+    });
+  });
+
+  it('registers animation and transition shorthands when loaded with native/core only', () => {
+    let transitions: unknown;
+    let animations: unknown;
+    jest.isolateModules(() => {
+      jest.doMock(
+        'react-native-reanimated',
+        () => ({
+          __esModule: true,
+          default: { createAnimatedComponent: mockCreateAnimatedComponent },
+          cubicBezier: mockCubicBezier,
+          steps: mockSteps,
+          linear: jest.fn((...stops: unknown[]) => ({ kind: 'mock-linear', stops })),
+        }),
+        { virtual: true }
+      );
+      require('../../core');
+      require('../../reanimated');
+      const { resetNativeStyleCache, toNativeStyles } = require('../../../models/compileNative');
+      resetNativeStyleCache();
+      const stub = { create: <T extends object>(s: T) => s };
+      transitions = toNativeStyles('transition: opacity 200ms linear;', stub).transitions;
+      animations = toNativeStyles('animation: fade 300ms linear;', stub).animations;
+    });
+    expect(transitions).toHaveLength(1);
+    expect(animations).toHaveLength(1);
   });
 });

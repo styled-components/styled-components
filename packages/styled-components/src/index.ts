@@ -1,6 +1,10 @@
-import styled, { LibraryStyled, Styled, StyledInstance } from './constructors/styled';
+import styled from './constructors/styled';
+import type { LibraryStyled, Styled, StyledInstance } from './constructors/styled';
 
 export * from './base';
+
+/** @internal */
+export { ScGlobalStyle, ScStyle } from './models/ScStyle';
 export {
   CompiledAst,
   CSSKeyframes,
@@ -22,10 +26,12 @@ export {
   PolymorphicComponentProps,
   RuleSet,
   Runtime,
+  StyledComponent,
   StyledObject,
   StyledOptions,
   StyleFunction,
   SupportedHTMLElements,
   WebTarget,
 } from './types';
-export { styled as default, LibraryStyled, Styled, styled, StyledInstance };
+export { styled as default, styled };
+export type { LibraryStyled, Styled, StyledInstance };

@@ -3,13 +3,6 @@ import styled from 'styled-components/native';
 import { theme as t } from '@/theme/tokens';
 import { InlineMarkdown } from '../components/Markdown';
 
-/**
- * CSS Writing Modes 4 §2.1 (direction) + Display 4 §2.5 (display:contents)
- * + Position 3 §2 (position:static) + Text 3 §6.1 (text-align: start | end).
- * Every row proves the polyfill via rendered behavior (movement, layout,
- * alignment) - not via paint color labels.
- */
-
 const Stack = styled.View`
   gap: ${t.space.md}px;
 
@@ -68,12 +61,11 @@ const ToggleLabel = styled.Text`
   }
 `;
 
-/* direction row - the box visibly jumps to the opposite edge under rtl. */
-
 const DirectionalFrame = styled.View`
   border: ${t.borderWidth.hairline}px solid ${t.colors.border};
   padding: ${t.space.sm}px;
   background-color: ${t.colors.surface};
+  gap: ${t.space.xs}px;
 
   &[data-dir='ltr'] {
     direction: ltr;
@@ -96,11 +88,43 @@ const InlineStartLabel = styled.Text`
   color: ${t.colors.bg};
 `;
 
-/* display:contents row - the wrapper has loud padding + border declared.
-   Under working `display: contents`, the wrapper generates no box, so
-   the padding/border/background do not render and the children pack
-   flush in the parent's flex flow. Under a broken polyfill, the bright
-   wrapper chrome appears around the children. */
+const DirPair = styled.View`
+  flex-direction: row;
+  gap: ${t.space.xs}px;
+`;
+
+const DirProbe = styled.View`
+  flex: 1;
+  padding: ${t.space.xs}px ${t.space.sm}px;
+  border: ${t.borderWidth.hairline}px solid ${t.colors.border};
+  background-color: ${t.colors.surfaceMuted};
+
+  &:dir(ltr) {
+    background-color: light-dark(#dbeafe, #1e3a8a);
+    border-left-width: 6px;
+    border-left-color: light-dark(#1d4ed8, #60a5fa);
+  }
+
+  &:dir(rtl) {
+    background-color: light-dark(#fef3c7, #78350f);
+    border-right-width: 6px;
+    border-right-color: light-dark(#d97706, #fbbf24);
+  }
+`;
+
+const DirExplicitLtr = styled(DirProbe)`
+  direction: ltr;
+`;
+
+const DirExplicitRtl = styled(DirProbe)`
+  direction: rtl;
+`;
+
+const DirProbeLabel = styled.Text`
+  font-family: ${t.fontFamily.monoStrong};
+  font-size: ${t.fontSize.monoSm}px;
+  color: light-dark(#0f172a, #f8fafc);
+`;
 
 const ContentsFrame = styled.View`
   border: ${t.borderWidth.hairline}px solid ${t.colors.border};
@@ -127,12 +151,6 @@ const ContentsChildLabel = styled.Text`
   font-size: ${t.fontSize.mono}px;
   color: ${t.colors.bg};
 `;
-
-/* position:static row - the static parent does NOT establish a containing
-   block, so the inner `position: absolute` resolves against the next
-   non-static ancestor (the outer Anchor). Under a working passthrough,
-   the dot pins to the outer frame's top-right. Under a broken behavior,
-   the dot would pin to the static box's top-right (visibly inset). */
 
 const Anchor = styled.View`
   position: relative;
@@ -165,8 +183,6 @@ const PinnedDot = styled.View`
   background-color: ${t.colors.ink};
 `;
 
-/* text-align row - glyph alignment within neutral surface containers. */
-
 const AlignFrame = styled.View`
   border: ${t.borderWidth.hairline}px solid ${t.colors.border};
   padding: ${t.space.xs}px;
@@ -198,12 +214,13 @@ const AlignRight = styled(AlignText)`
   text-align: right;
 `;
 
+/** Demonstrates `direction`, `:dir(ltr | rtl)`, `display: contents`, `position: static`, and `text-align: start | end`. */
 export function DirectionBoard() {
   const [dir, setDir] = useState<'ltr' | 'rtl'>('ltr');
   return (
     <Stack>
       <Row>
-        <Tag>direction · §2.1</Tag>
+        <Tag>direction + :dir(ltr | rtl)</Tag>
         <ToggleRow>
           {(['ltr', 'rtl'] as const).map(value => {
             const pressed = dir === value;
@@ -218,14 +235,25 @@ export function DirectionBoard() {
           <InlineStartBox>
             <InlineStartLabel>margin-inline-start: lg</InlineStartLabel>
           </InlineStartBox>
+          <DirProbe>
+            <DirProbeLabel>{`inherited :dir(${dir})`}</DirProbeLabel>
+          </DirProbe>
         </DirectionalFrame>
+        <DirPair>
+          <DirExplicitLtr>
+            <DirProbeLabel>:dir(ltr)</DirProbeLabel>
+          </DirExplicitLtr>
+          <DirExplicitRtl>
+            <DirProbeLabel>:dir(rtl)</DirProbeLabel>
+          </DirExplicitRtl>
+        </DirPair>
         <InlineMarkdown variant="brief">
-          {`The dark box sits on the left under \`ltr\`, jumps to the right edge under \`rtl\`. Yoga maps the logical edge from the cascade direction.`}
+          {`The dark box flips edges under \`direction: rtl\`, while \`:dir(ltr)\` (blue, left bar) and \`:dir(rtl)\` (amber, right bar) match both inherited and explicit directionality.`}
         </InlineMarkdown>
       </Row>
 
       <Row>
-        <Tag>display: contents · §2.5</Tag>
+        <Tag>display: contents</Tag>
         <ContentsFrame>
           <ContentsWrapper>
             <ContentsChild>
@@ -242,7 +270,7 @@ export function DirectionBoard() {
       </Row>
 
       <Row>
-        <Tag>position: static · §2</Tag>
+        <Tag>position: static</Tag>
         <Anchor>
           <StaticInner>
             <StaticLabel>static parent (no containing block)</StaticLabel>
@@ -255,7 +283,7 @@ export function DirectionBoard() {
       </Row>
 
       <Row>
-        <Tag>text-align: start | end · §6.1</Tag>
+        <Tag>text-align: start | end</Tag>
         <AlignFrame>
           <AlignStart>start</AlignStart>
           <AlignEnd>end</AlignEnd>
@@ -263,7 +291,7 @@ export function DirectionBoard() {
           <AlignRight>right (reference)</AlignRight>
         </AlignFrame>
         <InlineMarkdown variant="brief">
-          {`\`start\` and \`end\` resolve against the inherited writing direction on every platform, so they match \`left\` / \`right\` under LTR and swap under \`direction: rtl\`. On rn-web the browser handles the same surface natively.`}
+          {`\`start\` and \`end\` resolve against the inherited writing direction on every platform, so they match \`left\` / \`right\` under LTR and swap under \`direction: rtl\`.`}
         </InlineMarkdown>
       </Row>
     </Stack>

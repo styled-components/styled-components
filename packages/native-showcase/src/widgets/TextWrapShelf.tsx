@@ -3,14 +3,6 @@ import styled from 'styled-components/native';
 import { Markdown } from '@/components/Markdown';
 import { theme as t } from '@/theme/tokens';
 
-/**
- * `text-wrap` shorthand (CSS Text 4 §5.5). Polyfilled on RN by lifting
- * to `numberOfLines` (for `nowrap`) and `textBreakStrategy` (Android
- * API 23+) for `balance` / `pretty`. iOS has no platform line-breaking
- * control, so `balance` / `pretty` / `stable` are silently no-ops there.
- * rn-web maps directly to the CSS engine.
- */
-
 const SAMPLE =
   'styled-components ships a CSS-in-JS engine that handles modern color spaces, container queries, viewport units, and animations on every platform.';
 
@@ -53,6 +45,10 @@ const WrapNowrap = styled(Body)`
   text-wrap: nowrap;
 `;
 
+const WhiteSpaceNowrap = styled(Body)`
+  white-space: nowrap;
+`;
+
 const WrapBalance = styled(Body)`
   text-wrap: balance;
 `;
@@ -73,19 +69,15 @@ const WrapStyleBalance = styled(Body)`
   text-wrap-style: balance;
 `;
 
-// Constrained ribbon - `text-wrap: nowrap` overflow becomes visible
-// here. Layered hairline borders mark the box even when the text
-// extends past them.
 const Ribbon = styled(Frame)`
   overflow: hidden;
 `;
 
-// Narrow column to make balance / pretty differences visible without
-// requiring a tablet viewport.
 const NarrowFrame = styled(Frame)`
   max-width: 240px;
 `;
 
+/** Demonstrates `text-wrap`, `text-wrap-mode`, `text-wrap-style`, and `white-space: nowrap`. */
 export function TextWrapShelf() {
   return (
     <Stack>
@@ -103,6 +95,15 @@ export function TextWrapShelf() {
         </Markdown>
         <Ribbon>
           <WrapNowrap>{SAMPLE}</WrapNowrap>
+        </Ribbon>
+      </Row>
+      <Row>
+        <RowLabel>white-space: nowrap</RowLabel>
+        <Markdown variant="hint">
+          Single-line clip via `white-space: nowrap` (`numberOfLines: 1` + `ellipsizeMode: clip`).
+        </Markdown>
+        <Ribbon>
+          <WhiteSpaceNowrap>{SAMPLE}</WhiteSpaceNowrap>
         </Ribbon>
       </Row>
       <Row>

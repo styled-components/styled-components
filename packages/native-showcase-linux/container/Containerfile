@@ -1,0 +1,40 @@
+FROM registry.fedoraproject.org/fedora:45
+
+RUN dnf -y install --setopt=install_weak_deps=False \
+    adwaita-mono-fonts \
+    adwaita-sans-fonts \
+    at-spi2-core \
+    clang \
+    cmake \
+    dbus-daemon \
+    dejavu-sans-fonts \
+    dejavu-sans-mono-fonts \
+    dejavu-serif-fonts \
+    fontconfig \
+    glib2-devel \
+    glycin-gtk4-devel \
+    google-noto-emoji-color-fonts \
+    gstreamer1-devel \
+    gstreamer1-plugins-base \
+    gtk4-devel \
+    libadwaita-devel \
+    libsoup3-devel \
+    libxkbcommon-devel \
+    mesa-dri-drivers \
+    mesa-vulkan-drivers \
+    ninja-build \
+    nodejs \
+    nodejs-npm \
+    pkgconf-pkg-config \
+    util-linux \
+    which \
+  && dnf clean all \
+  && npm install -g pnpm@10 \
+  && fc-cache -f \
+  && mkdir -p /tmp/xdg-runtime /opt/linux-deps \
+  && chmod 700 /tmp/xdg-runtime
+
+ENV LIBGL_ALWAYS_SOFTWARE=1 \
+    XDG_RUNTIME_DIR=/tmp/xdg-runtime
+
+WORKDIR /workspace/packages/native-showcase-linux

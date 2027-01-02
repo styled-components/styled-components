@@ -24,7 +24,7 @@
     "@react-native/typescript-config": "0.85.2",
     "@types/react": "^19.2.0",
     "typescript": "^5.8.3",
-    "xcode": "3.0.1"
+    "xcode": "4.0.0"
   },
   "engines": {
     "node": ">= 22.11.0"

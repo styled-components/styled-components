@@ -1,70 +1,141 @@
 const { getDefaultConfig } = require('expo/metro-config');
+const fs = require('fs');
 const path = require('path');
+const { pinSingletonsToApp, storeWatchFolders } = require('../../scripts/metro-workspace.cjs');
 
 const projectRoot = __dirname;
 const workspaceRoot = path.resolve(projectRoot, '../..');
-// Skip the rollup `dist/` build for native dev. The babel plugin in
-// `babel.config.js` substitutes the same `__SERVER__` / `__NATIVE__` /
-// `__NATIVE_WEB__` constants rollup-plugin-replace handles for production
-// bundles, so Metro can compile the TS source verbatim. `__NATIVE_WEB__`
-// flips to `true` on the web platform only.
+
+function normalizePathDrive(p) {
+  const cwd = process.cwd();
+  if (
+    process.platform === 'win32' &&
+    p.length >= 2 &&
+    p[1] === ':' &&
+    cwd.length >= 2 &&
+    cwd[1] === ':' &&
+    p[0].toLowerCase() === cwd[0].toLowerCase()
+  ) {
+    return cwd[0] + p.slice(1);
+  }
+  return p;
+}
+
+const rnwPath = normalizePathDrive(
+  fs.realpathSync(path.resolve(require.resolve('react-native-windows/package.json'), '..'))
+);
+const rnMacosPath = normalizePathDrive(
+  fs.realpathSync(path.resolve(require.resolve('react-native-macos/package.json'), '..'))
+);
+
+const assetsRegistryByPlatform = {
+  macos: normalizePathDrive(
+    fs.realpathSync(
+      require.resolve('@react-native/assets-registry/registry', {
+        paths: [rnMacosPath, projectRoot],
+      })
+    )
+  ),
+  windows: normalizePathDrive(
+    fs.realpathSync(
+      require.resolve('@react-native/assets-registry/registry', { paths: [rnwPath, projectRoot] })
+    )
+  ),
+};
+
 const styledNativeSource = path.resolve(
   workspaceRoot,
   'packages/styled-components/src/native/index.ts'
 );
-// On web, route `styled-components/native` imports through the bridge
-// entry instead of the native engine. The bridge re-exports the same
-// surface as the native entry but maps to rn-web primitives via the
-// web pipeline + styleq `$$css` escape hatch.
 const styledWebBridgeSource = path.resolve(
   workspaceRoot,
   'packages/styled-components/src/native/web-bridge/index.tsx'
 );
 
-// pretty-format v30 ships an ESM shim whose last line is
-// `export default cjsModule.default.default`, which assumes the importer
-// wrapped the CJS module in a `{ default: … }` envelope. Metro's interop
-// returns the module untouched when it already carries `__esModule`, so
-// `cjsModule.default` is the pretty-format function and `.default` on it
-// is undefined. That leaves the module's own `default` export undefined,
-// and React Native's HMR client dereferences it at startup, so the app
-// dies with "Cannot read property 'default' of undefined" before it
-// renders. Resolving the CJS build directly skips the broken shim.
-//
-// The workspace has v30 hoisted (Jest 30 pulls it in) while React Native
-// asks for v29. `disableHierarchicalLookup` below stops Metro walking up
-// into `react-native/node_modules`, so v30 is what it finds.
-// Resolved via `package.json`, the only subpath the package's `exports`
-// map exposes besides the root; asking for `build/index.js` directly is
-// blocked by exports resolution.
-const prettyFormatCjs = path.join(
-  path.dirname(require.resolve('pretty-format/package.json', { paths: [workspaceRoot] })),
-  'build/index.js'
-);
+const desktopShims = {
+  '@expo/vector-icons/Feather': path.resolve(projectRoot, 'src/desktop/shims/vector-icons.tsx'),
+  '@expo/vector-icons/MaterialIcons': path.resolve(
+    projectRoot,
+    'src/desktop/shims/vector-icons.tsx'
+  ),
+  '@react-native-async-storage/async-storage': path.resolve(
+    projectRoot,
+    'src/desktop/shims/async-storage.ts'
+  ),
+  'expo-asset': path.resolve(projectRoot, 'src/desktop/shims/expo-asset.ts'),
+  'react-native-safe-area-context': path.resolve(
+    projectRoot,
+    'src/desktop/shims/safe-area-context.tsx'
+  ),
+};
 
 const config = getDefaultConfig(projectRoot);
 
-config.watchFolders = [workspaceRoot];
+config.watchFolders = [workspaceRoot, rnMacosPath, rnwPath, ...storeWatchFolders(projectRoot)];
 
-config.resolver.nodeModulesPaths = [
-  path.resolve(projectRoot, 'node_modules'),
-  path.resolve(workspaceRoot, 'node_modules'),
+const existingPlatforms = config.resolver.platforms || ['ios', 'android', 'web'];
+if (!existingPlatforms.includes('windows')) {
+  config.resolver.platforms = [...existingPlatforms, 'windows'];
+}
+
+const escapeForRegex = segment => segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const toDirBlockPattern = dirPath =>
+  new RegExp(`${dirPath.split(/[/\\]/).map(escapeForRegex).join('[\\\\/]')}[\\\\/].*`);
+
+const rnwBlockPatterns = [
+  toDirBlockPattern(path.resolve(projectRoot, 'windows')),
+  toDirBlockPattern(path.resolve(projectRoot, 'macos', 'Pods')),
+  toDirBlockPattern(path.resolve(projectRoot, 'macos', 'build')),
+  toDirBlockPattern(path.join(rnwPath, 'build')),
+  toDirBlockPattern(path.join(rnwPath, 'target')),
+  /.*\.ProjectImports\.zip/,
 ];
-config.resolver.disableHierarchicalLookup = true;
-config.resolver.unstable_enableSymlinks = true;
+const existingBlockList = config.resolver.blockList;
+config.resolver.blockList = Array.isArray(existingBlockList)
+  ? [...existingBlockList, ...rnwBlockPatterns]
+  : existingBlockList
+    ? [existingBlockList, ...rnwBlockPatterns]
+    : rnwBlockPatterns;
 
-const baseResolveRequest = config.resolver.resolveRequest;
+const defaultResolveRequest = config.resolver.resolveRequest;
+const baseResolveRequest = pinSingletonsToApp({
+  libraryRoot: path.resolve(workspaceRoot, 'packages/styled-components'),
+  projectRoot,
+  resolveRequest: (context, moduleName, platform) =>
+    defaultResolveRequest
+      ? defaultResolveRequest(context, moduleName, platform)
+      : context.resolveRequest(context, moduleName, platform),
+});
 config.resolver.resolveRequest = (context, moduleName, platform) => {
+  if (
+    moduleName === '@react-native/assets-registry/registry' &&
+    (platform === 'windows' || platform === 'macos')
+  ) {
+    return {
+      type: 'sourceFile',
+      filePath: assetsRegistryByPlatform[platform],
+    };
+  }
+  if (moduleName.startsWith('@/')) {
+    const aliased = path.resolve(projectRoot, 'src', moduleName.slice(2));
+    return baseResolveRequest(context, aliased, platform);
+  }
   if (moduleName === 'styled-components' || moduleName === 'styled-components/native') {
     const filePath = platform === 'web' ? styledWebBridgeSource : styledNativeSource;
     return { type: 'sourceFile', filePath };
   }
-  if (moduleName === 'pretty-format') {
-    return { type: 'sourceFile', filePath: prettyFormatCjs };
+  if (platform === 'windows' || platform === 'macos') {
+    const shimPath = desktopShims[moduleName];
+    if (shimPath) {
+      return { type: 'sourceFile', filePath: shimPath };
+    }
+    if (moduleName === 'react-native' || moduleName.startsWith('react-native/')) {
+      const target = platform === 'macos' ? 'react-native-macos' : 'react-native-windows';
+      const redirected = moduleName.replace(/^react-native/, target);
+      return baseResolveRequest(context, redirected, platform);
+    }
   }
-  return baseResolveRequest
-    ? baseResolveRequest(context, moduleName, platform)
-    : context.resolveRequest(context, moduleName, platform);
+  return baseResolveRequest(context, moduleName, platform);
 };
 
 module.exports = config;

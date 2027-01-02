@@ -4,11 +4,13 @@
  * stub so the assertions don't depend on RN's runtime evaluation.
  */
 import {
+  __buildSegmentedInterpolationForTests as buildSegmentedInterpolation,
   __interpolateTransformForTests as interpolateTransform,
   __parseTransformStringForTests as parseTransformString,
   __transformIdentityForTests as transformIdentity,
 } from '../';
 import type { EasingDescriptor } from '../types';
+import { expectLinearGrowth } from '../../../test/growth';
 
 interface FakeInterp {
   inputRange: number[];
@@ -117,23 +119,22 @@ describe('parseTransformString', () => {
     `);
   });
 
-  it('decomposes translate3d(x, y, z) into all three axes', () => {
-    expect(parseTransformString('translate3d(4px, 8px, 12px)')).toMatchInlineSnapshot(`
-      [
-        {
-          "kind": "translateX",
-          "value": 4,
-        },
-        {
-          "kind": "translateY",
-          "value": 8,
-        },
-        {
-          "kind": "translateZ",
-          "value": 12,
-        },
-      ]
-    `);
+  it('decomposes translate3d(x, y, z) into translateX and translateY, omitting unsupported translateZ', () => {
+    expect(parseTransformString('translate3d(4px, 8px, 12px)')).toEqual([
+      { kind: 'translateX', value: 4 },
+      { kind: 'translateY', value: 8 },
+    ]);
+  });
+
+  it('preserves percentage strings on translateX, translateY, and translate', () => {
+    expect(parseTransformString('translateX(50%) translateY(-25%)')).toEqual([
+      { kind: 'translateX', value: '50%' },
+      { kind: 'translateY', value: '-25%' },
+    ]);
+    expect(parseTransformString('translate(50%, 25%)')).toEqual([
+      { kind: 'translateX', value: '50%' },
+      { kind: 'translateY', value: '25%' },
+    ]);
   });
 
   it('decomposes 2-arg scale(x, y) into scaleX + scaleY', () => {
@@ -183,16 +184,13 @@ describe('parseTransformString', () => {
     `);
   });
 
-  // Regression guard: the previous /([A-Za-z]+)\s*\(\s*([^)]+?)\s*\)/g
-  // shape exhibited polynomial backtracking. A user-authored value with
-  // a long whitespace run and no closing paren — reachable from any
-  // styled `transform:` animation tick — spun the CPU for ~16 s. The
-  // budget catches any reintroduction of the lazy-quantifier shape.
-  it('rejects whitespace-padded malformed transform within a wall-clock budget', () => {
-    const attack = 'translate(' + ' '.repeat(2000) + 'X';
-    const t0 = Date.now();
-    parseTransformString(attack);
-    expect(Date.now() - t0).toBeLessThan(50);
+  // A transform string reaches this parser on every animation tick, so a long
+  // whitespace run with no closing paren must not backtrack.
+  it('rejects whitespace-padded malformed transform in linear time', () => {
+    const attack = (spaces: number) => 'translate(' + ' '.repeat(spaces) + 'X';
+
+    expect(parseTransformString(attack(2000))).toEqual([]);
+    expectLinearGrowth(2000, attack, parseTransformString);
   });
 });
 
@@ -310,6 +308,24 @@ describe('interpolateTransform', () => {
     expect((out![0].translateX as FakeInterp).outputRange).toEqual([0, 50]);
   });
 
+  // A transform entry whose value is neither a number nor a string (RN's
+  // `{ matrix: [..] }`) cannot be interpolated here. RN rejects an outputRange
+  // holding anything but numbers or strings, so the entry reads as absent and
+  // takes the kind's identity instead of reaching the range.
+  it('never puts a non-scalar array-form entry value into an outputRange', () => {
+    const out = interpolateTransform(
+      fakeProgress as any,
+      [{ matrix: [1, 0, 0, 1, 0, 0] }, { translateX: 10 }],
+      [{ matrix: [1, 0, 0, 1, 20, 0] }, { translateX: 30 }],
+      ['matrix', 'translateX'],
+      LINEAR,
+      300
+    );
+    const matrixRange = (out![0].matrix as FakeInterp).outputRange;
+    expect(matrixRange.every(v => typeof v === 'number' || typeof v === 'string')).toBe(true);
+    expect((out![1].translateX as FakeInterp).outputRange).toEqual([10, 30]);
+  });
+
   it('returns null when neither prev nor next is parseable', () => {
     expect(
       interpolateTransform(fakeProgress as any, 42, 99, ['translateX'], LINEAR, 300)
@@ -393,5 +409,116 @@ describe('interpolateTransform', () => {
     expect(longLen).toBeGreaterThan(shortLen);
     // 2000ms at 60fps = 120 frames; expect at least that many stops.
     expect(longLen).toBeGreaterThanOrEqual(120);
+  });
+
+  it('interpolates percentage translateX against translateX(0) and none without NaN or unit mismatch', () => {
+    const fwd = interpolateTransform(
+      fakeProgress as any,
+      'translateX(100%)',
+      'translateX(0)',
+      ['translateX'],
+      LINEAR,
+      300
+    );
+    expect((fwd![0].translateX as FakeInterp).outputRange).toEqual(['100%', '0%']);
+
+    const rev = interpolateTransform(
+      fakeProgress as any,
+      'translateX(0)',
+      'translateX(100%)',
+      ['translateX'],
+      LINEAR,
+      300
+    );
+    expect((rev![0].translateX as FakeInterp).outputRange).toEqual(['0%', '100%']);
+
+    const fromNone = interpolateTransform(
+      fakeProgress as any,
+      'none',
+      'translateX(100%)',
+      ['translateX'],
+      LINEAR,
+      300
+    );
+    expect((fromNone![0].translateX as FakeInterp).outputRange).toEqual(['0%', '100%']);
+
+    const toNone = interpolateTransform(
+      fakeProgress as any,
+      'translateX(100%)',
+      'none',
+      ['translateX'],
+      LINEAR,
+      300
+    );
+    expect((toNone![0].translateX as FakeInterp).outputRange).toEqual(['100%', '0%']);
+  });
+});
+
+describe('buildSegmentedInterpolation', () => {
+  function build(values: Array<{ offset: number; value: unknown }>): FakeInterp {
+    return buildSegmentedInterpolation(
+      fakeProgress as any,
+      values,
+      values.slice(1).map(() => undefined),
+      LINEAR,
+      300
+    ) as FakeInterp;
+  }
+
+  it('interpolates numbers over a numeric range', () => {
+    const out = build([
+      { offset: 0, value: 0 },
+      { offset: 1, value: 10 },
+    ]);
+    expect(out.inputRange).toEqual([0, 1]);
+    expect(out.outputRange).toEqual([0, 10]);
+    expect(out.extrapolate).toBe('clamp');
+  });
+
+  it('interpolates matching-unit strings numerically and keeps the unit', () => {
+    const out = build([
+      { offset: 0, value: '0deg' },
+      { offset: 1, value: '180deg' },
+    ]);
+    expect(out.outputRange).toEqual(['0deg', '180deg']);
+  });
+
+  it('extends the range to cover 0 and 1, holding the nearest output', () => {
+    const out = build([
+      { offset: 0.2, value: 4 },
+      { offset: 0.8, value: 8 },
+    ]);
+    expect(out.inputRange).toEqual([0, 0.2, 0.8, 1]);
+    expect(out.outputRange).toEqual([4, 4, 8, 8]);
+  });
+
+  it('keeps the output range all strings and coerces numeric 0 to the shared unit', () => {
+    const out = build([
+      { offset: 0, value: '50%' },
+      { offset: 1, value: 0 },
+    ]);
+    expect(out.outputRange.every(v => typeof v === 'string')).toBe(true);
+    expect(out.outputRange).toEqual(['50%', '0%']);
+  });
+
+  it('coerces numeric 0 to the shared unit in both directions without emitting NaN', () => {
+    expect(
+      build([
+        { offset: 0, value: 0 },
+        { offset: 1, value: '100%' },
+      ]).outputRange
+    ).toEqual(['0%', '100%']);
+    expect(
+      build([
+        { offset: 0, value: 0 },
+        { offset: 1, value: '180deg' },
+      ]).outputRange
+    ).toEqual(['0deg', '180deg']);
+    expect(
+      build([
+        { offset: 0, value: '1.5rad' },
+        { offset: 1, value: 0 },
+      ]).outputRange
+    ).toEqual(['1.5rad', '0rad']);
   });
 });

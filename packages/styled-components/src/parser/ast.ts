@@ -2,8 +2,33 @@ export const enum NodeKind {
   Decl = 1,
   Rule = 2,
   AtRule = 3,
-  Keyframes = 4,
-  Interpolation = 5,
+  Interpolation = 4,
+}
+
+/**
+ * Pre-classified slot shape so the fast path skips typeof checks. Order
+ * matches hot-path likelihood (`StatelessFn` first). A `Source` packs the kind
+ * in the bits of `Mask` and flags a block-position slot with `Standalone`.
+ *
+ * - `StatelessFn`: `(p) => …`; call and coerce.
+ * - `Static`: primitive baked at construction (`${10}px`); also styled-
+ *   component refs (pre-stringified to `.${styledComponentId}`) and, in a
+ *   server build, client and temporary references (their marker text).
+ * - `General`: arrays, plain objects, and `${kf}` refs; full walk, bail on
+ *   shapes the fast emitter doesn't cover. A keyframes ref resolves here at
+ *   fill time since its hashed name varies per StyleSheetManager.
+ * - `Fragment`: `${mixin}` ref; resolved recursively into FastPathFragment.
+ * - `Standalone`: set by the parser on a slot that is a whole statement (lifted to an
+ *   `InterpolationNode` and spliced as siblings at fill time); other slots are embedded in
+ *   a value, selector, or prelude.
+ */
+export const enum InterpolationKind {
+  StatelessFn = 1,
+  Static = 2,
+  General = 3,
+  Fragment = 4,
+  Mask = 7,
+  Standalone = 8,
 }
 
 /**
@@ -17,38 +42,38 @@ export const enum NodeKind {
  * when it actually contains slot references.
  */
 export interface TemplateValue {
+  /** @internal */
   chunks: string[];
+  /** @internal */
   slots: number[];
 }
 
-/**
- * Parse-time eager flag set by `markDynamic` in `source.ts`: `true` when
- * the node, or any descendant, depends on a runtime interpolation slot.
- * Falsy means the subtree is structurally fixed across renders, so
- * consumers can return it by reference and skip the per-render fill walk.
- *
- * Symbol-keyed and set via `Object.defineProperty(..., { enumerable: false })`
- * so the flag is invisible to `Jest.toEqual` (which walks both
- * `Object.keys` and `Object.getOwnPropertySymbols`), `JSON.stringify`,
- * `Object.keys`, and `for..in`. V8 still inline-caches the hidden-class
- * slot for the read.
- */
-export const DYN: unique symbol = Symbol('dyn');
+export type PseudoState =
+  | 'hover'
+  | 'focus'
+  | 'focusWithin'
+  | 'pressed'
+  | 'disabled'
+  | 'enabled'
+  | 'readOnly'
+  | 'readWrite'
+  | 'empty'
+  | 'dirLtr'
+  | 'dirRtl'
+  | 'checked'
+  | 'unchecked'
+  | 'indeterminate'
+  | 'placeholderShown'
+  | 'root'
+  | 'snapped'
+  | 'snappedX'
+  | 'snappedY';
 
-/**
- * Parse-time native-plan classification slots, stamped by
- * `attachNativeClassifications` (`parser/nativePlan.ts`). Same Symbol-keyed
- * non-enumerable pattern as `DYN`: invisible to test fixtures, JSON
- * serialization, and `for..in`, but inline-cached by V8.
- *
- * Defined here (rather than in `nativePlan.ts`) so `RuleNode` /
- * `AtRuleNode` can reference them as field keys without nativePlan.ts
- * importing back from ast.ts.
- */
-export const NATIVE_RULE_CLASS: unique symbol = Symbol('nativeRuleClass');
-export const NATIVE_AT_CLASS: unique symbol = Symbol('nativeAtClass');
-
-export type PseudoState = 'hover' | 'focus' | 'pressed' | 'disabled';
+/** One further pseudo-class of a compound such as `&:hover:not(:disabled)`; all terms must hold. */
+export interface PseudoTerm {
+  negate: boolean;
+  pseudo: PseudoState;
+}
 
 export type AttrOperator = '=' | '~=' | '|=' | '^=' | '$=' | '*=';
 
@@ -67,11 +92,17 @@ export interface ConditionalAttr {
    * Only meaningful when `value` is set.
    */
   caseFlag?: 'i';
+  /** The attribute sits in `:not()` (`&:hover:not([x])`): it holds when the selector does not match. */
+  negate?: true;
 }
 
 export interface AttrSelector {
+  /** The pseudo-class terms after `pseudo` in `&[x]:hover:not(:disabled)`; each must also hold. */
+  and?: PseudoTerm[];
   attrs: ConditionalAttr[];
   pseudo?: PseudoState;
+  /** `pseudo` is wrapped in `:not()`. */
+  pseudoNegate?: boolean;
 }
 
 /**
@@ -101,10 +132,51 @@ export type NthOfBranch =
   | { kind: 'component'; id: string }
   | { kind: 'attr'; attr: ConditionalAttr };
 
+/** One step in a compound or combinator `:has(...)` inner selector chain. */
+export interface HasStep {
+  attrs?: ConditionalAttr[];
+  combinator?: 'child' | 'descendant';
+  id?: string;
+  /** @internal */
+  pseudos?: PseudoTerm[];
+}
+
+export type HasInner =
+  | { kind: 'component'; id: string }
+  | { kind: 'attr'; attr: ConditionalAttr }
+  | { kind: 'chain'; steps: HasStep[] };
+
+/** One hop in a multi-hop ancestor combinator chain (`${A} ${B} &`, `${A} > ${B} > &`). */
+export interface AncestorHop {
+  combinator: 'descendant' | 'child';
+  id: string;
+}
+
+/**
+ * A selector list judged member by member: `members[i]` classifies the i-th selector of the rule, so
+ * an `unsupported` member is skipped without dropping the others.
+ */
 export type NativeRuleClass =
-  | { kind: 'pseudo'; pseudo: PseudoState; negate?: boolean }
-  | { kind: 'pseudoFanOut'; pseudos: PseudoState[] }
-  | { kind: 'attr'; selectors: AttrSelector[]; negate?: boolean }
+  | NativeSelectorClass
+  | {
+      kind: 'list';
+      /** @internal */
+      members: NativeSelectorClass[];
+    };
+
+/** The classification of one selector (a list member, or a rule's only selector). */
+export type NativeSelectorClass =
+  | { and?: PseudoTerm[]; kind: 'pseudo'; negate?: boolean; pseudo: PseudoState }
+  | {
+      kind: 'pseudoFanOut';
+      /** @internal */
+      pseudos: PseudoState[];
+    }
+  | {
+      kind: 'attr';
+      /** @internal */
+      selectors: AttrSelector[];
+    }
   | {
       /**
        * Combinator selector against a referenced styled component.
@@ -119,7 +191,10 @@ export type NativeRuleClass =
        */
       kind: 'combinator';
       combinator: 'descendant' | 'child' | 'adjacent-sibling' | 'general-sibling';
+      /** @internal */
       ancestorId: string;
+      /** Ordered hops for multi-hop ancestor chains (`${A} ${B} &`, `${A} > ${B} > &`). */
+      chain?: AncestorHop[];
       /** Optional `:hover` / `:focus` / etc. carried on `&`. */
       pseudo?: PseudoState;
       negate?: boolean;
@@ -132,28 +207,33 @@ export type NativeRuleClass =
        * siblingIndexOfType per `spec`.
        */
       kind: 'nthChild';
+      /** @internal */
       spec: NthSpec;
+      /** The pseudo-class terms after `pseudo` (`&:first-child:hover:not(:disabled)`). */
+      and?: PseudoTerm[];
+      /** Optional attribute gates (e.g. negated attrs in `&:first-child:hover:not([data-x])`). */
+      attrs?: ConditionalAttr[];
       /** Optional pseudo-state appended after the nth pseudo
        *  (`&:first-child:hover`). */
       pseudo?: PseudoState;
       negate?: boolean;
+      /** `pseudo` is wrapped in `:not()`. */
+      pseudoNegate?: boolean;
     }
   | {
       /**
-       * `&:has(<simple>)`. The match fires when the styled component
+       * `&:has(<selector>)`. The match fires when the styled component
        * has a descendant in its own `children` subtree that satisfies
-       * the inner simple selector. Two inner forms are supported on
-       * native:
-       *  - `&:has(${Component})`: any descendant whose `type` is the
-       *    referenced styled component.
-       *  - `&:has([attr])` / `&:has([attr='value'])`: any descendant
-       *    whose props expose the named prop (with optional
-       *    string-equality value match).
+       * the inner selector.
        */
       kind: 'has';
-      inner: { kind: 'component'; id: string } | { kind: 'attr'; attr: ConditionalAttr };
+      inner: HasInner;
       pseudo?: PseudoState;
       negate?: boolean;
+    }
+  | {
+      kind: 'pseudoElement';
+      pseudoElement: 'before' | 'after' | 'placeholder' | 'selection';
     }
   | { kind: 'unsupported' };
 
@@ -161,11 +241,14 @@ export type NativeAtClass =
   | {
       kind: 'media' | 'container' | 'supports';
       containerName: string | undefined;
-      condition: string | null;
+      condition: string;
     }
+  | { kind: 'custom-media'; name: string; query: string }
+  | { kind: 'else'; condition: string | null }
   | { kind: 'starting-style' }
   | { kind: 'keyframes' }
   | { kind: 'property' }
+  | { kind: 'when'; condition: string }
   | { kind: 'unsupported'; warn: 'web-only' | 'unknown' };
 
 /**
@@ -179,56 +262,41 @@ export type NativeAtClass =
  *   from non-templated `parse(rawCss)` calls. Every string field is a
  *   plain string. emit-web and compileNative consume this.
  *
- * `fillAst` is the bridge: input `Root`, output `StaticRoot | null`.
+ * `fillAst` is the bridge: input `Root`, output `StaticRoot`.
  */
 export interface DeclNode<F = string | TemplateValue> {
+  /**
+   * `true` when the node or a descendant depends on a runtime interpolation slot; omitted on a
+   * static subtree, which consumers return by reference and skip filling.
+   * @internal
+   */
+  dyn?: true;
   kind: NodeKind.Decl;
   prop: F;
   value: F;
-  [DYN]?: boolean;
 }
 
 export interface RuleNode<F = string | TemplateValue> {
-  kind: NodeKind.Rule;
-  selectors: F[];
   children: Node<F>[];
-  [DYN]?: boolean;
-  /**
-   * Parse-time native-plan classification. Stamped by `stampRuleClass`
-   * (parser/nativePlan.ts) on native builds at construction time.
-   * Symbol-keyed and non-enumerable so test fixtures and JSON
-   * serialization see the original AST shape. Absent when any selector
-   * is a TemplateValue at construction time; the render path then
-   * re-classifies on the filled selectors.
-   */
-  [NATIVE_RULE_CLASS]?: NativeRuleClass;
+  /** @internal */
+  dyn?: true;
+  kind: NodeKind.Rule;
+  /** @internal */
+  selectors: F[];
 }
 
+/**
+ * `@keyframes` is an at-rule like any other: its `children` are the frames, each a
+ * {@link RuleNode} whose `selectors` are the stops and whose `children` are the declarations.
+ */
 export interface AtRuleNode<F = string | TemplateValue> {
+  children: Node<F>[] | null;
+  /** @internal */
+  dyn?: true;
   kind: NodeKind.AtRule;
   name: F;
+  /** @internal */
   prelude: F;
-  children: Node<F>[] | null;
-  [DYN]?: boolean;
-  /**
-   * Parse-time native-plan classification. Stamped by `stampAtClass`
-   * on native builds at construction time. `condition` inside the
-   * value is `null` when the prelude is a TemplateValue.
-   */
-  [NATIVE_AT_CLASS]?: NativeAtClass;
-}
-
-export interface KeyframeFrame<F = string | TemplateValue> {
-  stops: F[];
-  children: DeclNode<F>[];
-}
-
-export interface KeyframesNode<F = string | TemplateValue> {
-  kind: NodeKind.Keyframes;
-  name: F;
-  prelude: F;
-  frames: KeyframeFrame<F>[];
-  [DYN]?: boolean;
 }
 
 /**
@@ -239,24 +307,28 @@ export interface KeyframesNode<F = string | TemplateValue> {
  * inside decls become {@link TemplateValue} on the parent's `value` field.
  */
 export interface InterpolationNode {
-  kind: NodeKind.Interpolation;
+  /**
+   * Always set: a slot reads `filled` at render time.
+   * @internal
+   */
+  dyn: true;
+  /** A `;` follows the slot in the template, so it cannot start the rule after it. */
+  ended?: true;
   index: number;
+  kind: NodeKind.Interpolation;
 }
 
 export type Node<F = string | TemplateValue> =
   | DeclNode<F>
   | RuleNode<F>
   | AtRuleNode<F>
-  | KeyframesNode<F>
-  | InterpolationNode;
+  | ([F] extends [string] ? never : InterpolationNode);
 
 export type Root<F = string | TemplateValue> = Node<F>[];
 
-/** Post-fillAst AST: every string field is a plain string. */
+/** Post-fillAst AST: every string field is a plain string, with no interpolation nodes. */
 export type StaticRoot = Root<string>;
-export type StaticNode = Node<string>;
+export type StaticNode = DeclNode<string> | RuleNode<string> | AtRuleNode<string>;
 export type StaticDeclNode = DeclNode<string>;
 export type StaticRuleNode = RuleNode<string>;
 export type StaticAtRuleNode = AtRuleNode<string>;
-export type StaticKeyframesNode = KeyframesNode<string>;
-export type StaticKeyframeFrame = KeyframeFrame<string>;

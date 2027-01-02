@@ -1,11 +1,13 @@
 import { Dict } from '../../../types';
 import { warnOnce } from '../dev';
 import { isGenericFamily, resolveGenericFamily } from '../polyfills/genericFamily';
+import { clampToRange, mathRangeOf, resolveStaticMathFunction } from '../polyfills/mathFns';
 import { buildResolver } from '../polyfills/resolvers';
 import { tokenToValue, withoutSlashes } from '../shorthandHelpers';
-import { Token, TokenKind } from '../tokens';
+import { decodeName } from '../tokenize';
+import { AngleToken, LengthToken, lengthToken, sentinelToken, Token, TokenKind } from '../tokens';
 import { TokenStream } from '../tokenStream';
-import { ABSOLUTE_LENGTH_PX_PER_UNIT } from '../units';
+import { ABSOLUTE_LENGTH_PX_PER_UNIT, angleToDeg } from '../units';
 
 const FONT_STYLES = new Set(['italic', 'oblique']);
 const FONT_WEIGHTS = new Set([
@@ -58,24 +60,14 @@ const SYSTEM_FONT_KEYWORDS = new Set([
   'status-bar',
 ]);
 
-function warnFontUnsupported(reason: 'width' | 'relative' | 'system', value: string): void {
+function warnFontUnsupported(reason: 'width' | 'system', value: string): void {
   if (!__DEV__) return;
   if (reason === 'width') {
     warnOnce(
       'native-font-width-unsupported',
       '`font: ' +
         value +
-        '` uses a font-width / font-stretch keyword. React Native does not control glyph width; the declaration is ignored. rn-web keeps the authored value.',
-      value
-    );
-    return;
-  }
-  if (reason === 'relative') {
-    warnOnce(
-      'native-font-relative-size-unsupported',
-      '`font: ' +
-        value +
-        '` uses a relative-size keyword (smaller / larger). The cascade does not track which keyword produced the inherited size, so the browser ramp navigation cannot be matched. Use a specific length such as `14px`.',
+        '` uses a font-width / font-stretch keyword. React Native does not control glyph width; the declaration is ignored. rn-web keeps the authored value. Remove the keyword and pick a font family that has the width you want.',
       value
     );
     return;
@@ -104,9 +96,9 @@ function rawTokens(tokens: Token[]): string {
 }
 
 /** `font: [<style>] [<weight>] [<variant>] <size>[/<line-height>] <family>`. */
-export function fontShorthand(tokens: Token[]): Dict<any> | null {
+export function fontShorthand(tokens: Token[]): Dict<unknown> | null {
   if (tokens.length === 1 && tokens[0].kind === TokenKind.Ident) {
-    const name = tokens[0].name!;
+    const name = tokens[0].name;
     if (SYSTEM_FONT_KEYWORDS.has(name)) {
       warnFontUnsupported('system', name);
       return {};
@@ -117,31 +109,26 @@ export function fontShorthand(tokens: Token[]): Dict<any> | null {
   // to the CSS reference pixel value; relative-size keywords emit a
   // sentinel string the cascade resolver turns into the next ramp
   // entry (or a 1.2 / 1/1.2 factor) at render time.
-  const normalized: Token[] = new Array(tokens.length);
+  const normalized: Token[] = [];
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
-    if (t.kind === TokenKind.Ident && t.name !== undefined) {
+    if (t.kind === TokenKind.Ident) {
       if (FONT_WIDTH_KEYWORDS.has(t.name)) {
         warnFontUnsupported('width', rawTokens(tokens));
         return {};
       }
       const sentinel = RELATIVE_SIZE_SENTINELS[t.name];
       if (sentinel !== undefined) {
-        normalized[i] = { kind: TokenKind.Sentinel, raw: sentinel } as Token;
+        normalized.push(sentinelToken(sentinel, '', ''));
         continue;
       }
       const px = ABSOLUTE_SIZE_PX[t.name];
       if (px !== undefined) {
-        normalized[i] = {
-          kind: TokenKind.Length,
-          raw: px + 'px',
-          value: px,
-          unit: 'px',
-        } as Token;
+        normalized.push(lengthToken(px + 'px', px, 'px'));
         continue;
       }
     }
-    normalized[i] = t;
+    normalized.push(t);
   }
   const stream = new TokenStream(normalized);
 
@@ -150,28 +137,29 @@ export function fontShorthand(tokens: Token[]): Dict<any> | null {
   let fontVariant: string[] | undefined;
 
   // Up to 3 leading keywords (style/weight/variant), any order
-  for (let i = 0; i < 3 && !stream.eof(); i++) {
-    const t = stream.peek()!;
+  for (let i = 0; i < 3; i++) {
+    const t = stream.peek();
+    if (t === undefined) break;
     if (t.kind === TokenKind.Ident && t.name === 'normal') {
       stream.consume();
       continue;
     }
-    if (fontStyle === undefined && t.kind === TokenKind.Ident && FONT_STYLES.has(t.name!)) {
-      fontStyle = t.name!;
+    if (fontStyle === undefined && t.kind === TokenKind.Ident && FONT_STYLES.has(t.name)) {
+      fontStyle = t.name;
       stream.consume();
       continue;
     }
     if (
       fontWeight === undefined &&
-      ((t.kind === TokenKind.Ident && FONT_WEIGHTS.has(t.name!)) ||
+      ((t.kind === TokenKind.Ident && FONT_WEIGHTS.has(t.name)) ||
         (t.kind === TokenKind.Number && FONT_WEIGHTS.has(String(t.value))))
     ) {
-      fontWeight = t.kind === TokenKind.Number ? t.value! : t.name!;
+      fontWeight = t.kind === TokenKind.Number ? t.value : t.name;
       stream.consume();
       continue;
     }
-    if (fontVariant === undefined && t.kind === TokenKind.Ident && FONT_VARIANTS.has(t.name!)) {
-      fontVariant = [t.name!];
+    if (fontVariant === undefined && t.kind === TokenKind.Ident && FONT_VARIANTS.has(t.name)) {
+      fontVariant = [t.name];
       stream.consume();
       continue;
     }
@@ -184,49 +172,57 @@ export function fontShorthand(tokens: Token[]): Dict<any> | null {
     !sizeTok ||
     (sizeTok.kind !== TokenKind.Length &&
       sizeTok.kind !== TokenKind.Percent &&
+      sizeTok.kind !== TokenKind.Function &&
       sizeTok.kind !== TokenKind.Sentinel)
   ) {
     return null;
   }
-  const fontSize: number | string =
-    sizeTok.kind === TokenKind.Sentinel ? sizeTok.raw : (tokenToValue(sizeTok) as number | string);
+  const fontSize =
+    sizeTok.kind === TokenKind.Sentinel
+      ? sizeTok.raw
+      : sizeTok.kind === TokenKind.Function
+        ? foldMathToken(sizeTok, 'fontSize')
+        : tokenToValue(sizeTok);
+  if (fontSize === null) return null;
 
   let lineHeight: number | string | undefined;
-  if (!stream.eof() && stream.peek()!.kind === TokenKind.Slash) {
+  if (stream.peek()?.kind === TokenKind.Slash) {
     stream.consume();
     const lhTok = stream.consume();
     if (!lhTok) return null;
-    if (lhTok.kind === TokenKind.Number) lineHeight = lhTok.value!;
+    if (lhTok.kind === TokenKind.Number) lineHeight = lhTok.value;
     else if (lhTok.kind === TokenKind.Length || lhTok.kind === TokenKind.Percent) {
-      if (!__NATIVE_WEB__ && lhTok.kind === TokenKind.Percent && typeof fontSize === 'number') {
-        lineHeight = (fontSize * lhTok.value!) / 100;
+      if (lhTok.kind === TokenKind.Percent && typeof fontSize === 'number') {
+        lineHeight = (fontSize * lhTok.value) / 100;
       } else {
         lineHeight = tokenToValue(lhTok);
       }
+    } else if (lhTok.kind === TokenKind.Function) {
+      const math = foldMathToken(lhTok, 'lineHeight');
+      if (math === null) return null;
+      lineHeight = math;
     } else return null;
   }
 
   // Required: font-family (one or more idents/strings)
-  const familyStart = stream.pos;
   const fontFamily = readFontFamily(stream);
   if (fontFamily === null) return null;
 
   const hasFamilyFallbacks = !stream.eof();
-  if (__DEV__ && hasFamilyFallbacks && !__NATIVE_WEB__) {
+  if (__DEV__ && hasFamilyFallbacks) {
     warnOnce(
       'native-font-family-fallbacks-dropped',
-      '`font-family` accepts one family on React Native. Extra comma-separated fallbacks are ignored on iOS and Android.',
+      '`font-family` accepts one family on React Native. Extra comma-separated fallbacks are ignored on iOS and Android. List only the family you want.',
       fontFamily.name
     );
   }
 
-  const resolvedFamily = __NATIVE_WEB__
-    ? rawTokens(stream.tokens.slice(familyStart))
-    : !fontFamily.quoted && isGenericFamily(fontFamily.name)
+  const resolvedFamily =
+    !fontFamily.quoted && isGenericFamily(fontFamily.name)
       ? resolveGenericFamily(fontFamily.name)
       : fontFamily.name;
 
-  const out: Dict<any> = {
+  const out: Dict<unknown> = {
     fontStyle: fontStyle !== undefined ? fontStyle : 'normal',
     fontWeight: fontWeight !== undefined ? fontWeight : 'normal',
     fontVariant: fontVariant !== undefined ? fontVariant : [],
@@ -241,11 +237,9 @@ export function fontShorthand(tokens: Token[]): Dict<any> | null {
  * `font-family: <family-name>+, …`. RN's `fontFamily` is a single string, so
  * comma-separated fallback lists collapse to the first family with a one-time
  * warn. Generic keywords (`serif`, `system-ui`, etc.) resolve to a platform
- * face on native; rn-web passes the full list through.
+ * face.
  */
-export function fontFamilyShorthand(tokens: Token[]): Dict<any> | null {
-  if (__NATIVE_WEB__) return tokens.length === 0 ? null : { fontFamily: rawTokens(tokens) };
-
+export function fontFamilyShorthand(tokens: Token[]): Dict<unknown> | null {
   const stream = new TokenStream(tokens);
   const family = readFontFamily(stream);
   if (family === null) return null;
@@ -254,14 +248,14 @@ export function fontFamilyShorthand(tokens: Token[]): Dict<any> | null {
   if (__DEV__ && hasFallbacks) {
     warnOnce(
       'native-font-family-fallbacks-dropped',
-      '`font-family` accepts one family on React Native. Extra comma-separated fallbacks are ignored on iOS and Android.',
+      '`font-family` accepts one family on React Native. Extra comma-separated fallbacks are ignored on iOS and Android. List only the family you want.',
       family.name
     );
   }
 
-  // Generic keyword resolution: native-only, bare idents only (quoted strings
-  // are author-supplied face names).
-  if (!__NATIVE_WEB__ && !family.quoted && isGenericFamily(family.name)) {
+  // Generic keyword resolution: bare idents only (quoted strings are
+  // author-supplied face names).
+  if (!family.quoted && isGenericFamily(family.name)) {
     return { fontFamily: resolveGenericFamily(family.name) };
   }
   return { fontFamily: family.name };
@@ -271,17 +265,15 @@ export function fontFamilyShorthand(tokens: Token[]): Dict<any> | null {
  * `font-style: normal | italic | oblique [ <angle [-90deg,90deg]> | left | right ]?`.
  * RN's fontStyle only accepts `normal | italic`, so `oblique` (and its angle /
  * direction arguments) collapses to `italic` on native with a dev warn naming
- * the dropped argument. rn-web passes the declaration through. Out-of-range
- * angles are rejected on both branches.
+ * the dropped argument. Out-of-range angles are rejected.
  */
 const OBLIQUE_DIRECTION = new Set(['left', 'right']);
 
-export function fontStyleHandler(tokens: Token[]): Dict<any> | null {
+export function fontStyleHandler(tokens: Token[]): Dict<unknown> | null {
   const stream = new TokenStream(tokens);
   const first = stream.consume();
   if (!first || first.kind !== TokenKind.Ident) return null;
   const name = first.name;
-  if (name === undefined) return null;
 
   if (name === 'normal' || name === 'italic') {
     if (!stream.eof()) return null;
@@ -289,17 +281,15 @@ export function fontStyleHandler(tokens: Token[]): Dict<any> | null {
   }
 
   if (name === 'oblique') {
-    if (stream.eof()) return { fontStyle: __NATIVE_WEB__ ? 'oblique' : 'italic' };
+    if (stream.eof()) return { fontStyle: 'italic' };
     const arg = stream.consume();
     if (!arg || !stream.eof()) return null;
     if (arg.kind === TokenKind.Ident && arg.name && OBLIQUE_DIRECTION.has(arg.name)) {
-      if (__NATIVE_WEB__) return { fontStyle: 'oblique ' + arg.name };
       return { fontStyle: 'italic' };
     }
     if (arg.kind !== TokenKind.Angle) return null;
     const deg = degreesOf(arg);
     if (deg === null || deg < -90 || deg > 90) return null;
-    if (__NATIVE_WEB__) return { fontStyle: 'oblique ' + arg.raw };
     if (__DEV__) {
       warnOnce(
         'native-font-oblique-angle-dropped',
@@ -313,26 +303,14 @@ export function fontStyleHandler(tokens: Token[]): Dict<any> | null {
 }
 
 /** Convert an Angle token's value into degrees regardless of source unit. */
-function degreesOf(t: Token): number | null {
-  if (t.value === undefined) return null;
-  switch (t.unit) {
-    case 'deg':
-      return t.value;
-    case 'rad':
-      return (t.value * 180) / Math.PI;
-    case 'grad':
-      return (t.value * 360) / 400;
-    case 'turn':
-      return t.value * 360;
-    default:
-      return null;
-  }
+function degreesOf(t: AngleToken): number | null {
+  return angleToDeg(t.value, t.unit);
 }
 
 /**
  * Length-token fold shared by `line-height` / `letter-spacing` /
  * `font-size`: px / unitless pass through as-is, other absolute units
- * fold via the shared §5.2 ratio table, and everything else (em / rem /
+ * fold via the shared absolute-unit ratio table, and everything else (em / rem /
  * lh / rlh / viewport / container) defers to `buildResolver` so parser
  * acceptance tracks resolver coverage automatically.
  */
@@ -341,29 +319,42 @@ type LengthFold =
   | { kind: 'resolver'; raw: string }
   | { kind: 'unsupported' };
 
-function foldLengthToken(t: Token): LengthFold {
-  if (t.value === undefined) return { kind: 'unsupported' };
+function foldLengthToken(t: LengthToken): LengthFold {
   if (t.unit === 'px' || t.unit === '') return { kind: 'value', value: t.value };
-  const absRatio = t.unit !== undefined ? ABSOLUTE_LENGTH_PX_PER_UNIT[t.unit] : undefined;
+  const absRatio = ABSOLUTE_LENGTH_PX_PER_UNIT[t.unit];
   if (absRatio !== undefined) return { kind: 'value', value: t.value * absRatio };
   if (buildResolver(t.raw) !== null) return { kind: 'resolver', raw: t.raw };
   return { kind: 'unsupported' };
 }
 
 /**
- * `line-height` handler. Numeric multipliers and px resolve at compile
- * time; absolute lengths fold via §5.2 ratios; everything else delegates
- * to buildResolver so coverage tracks the resolver automatically. rn-web
- * defers to the browser.
+ * Math-function counterpart of {@link foldLengthToken}: a static result folds
+ * to a number held to the range of the native style key `key`; one that needs
+ * the render environment (em, rem, viewport units) keeps its authored text for
+ * the resolver, which holds its result to the same range; `null` drops the
+ * declaration. A percentage in these properties refers to the font size, which
+ * the math resolver cannot anchor (it resolves against the container width),
+ * so any percentage drops.
  */
-export function lineHeightHandler(tokens: Token[]): Dict<any> | null {
+function foldMathToken(t: Token, key: string): number | string | null {
+  const folded = resolveStaticMathFunction(t);
+  if (folded !== null && (folded.unit === '' || folded.unit === 'px')) {
+    const range = mathRangeOf(key);
+    return range === undefined ? folded.value : clampToRange(folded.value, range);
+  }
+  if (t.raw.indexOf('%') !== -1 || buildResolver(t.raw) === null) return null;
+  return t.raw;
+}
+
+/**
+ * `line-height` handler. Numeric multipliers and px resolve at compile
+ * time; absolute lengths fold via the unit ratio table; everything else delegates
+ * to buildResolver so coverage tracks the resolver automatically.
+ */
+export function lineHeightHandler(tokens: Token[]): Dict<unknown> | null {
   const stream = new TokenStream(tokens);
   const t = stream.consume();
   if (!t || !stream.eof()) return null;
-
-  if (__NATIVE_WEB__) {
-    return { lineHeight: t.raw };
-  }
 
   if (t.kind === TokenKind.Number) return { lineHeight: t.value };
   if (t.kind === TokenKind.Length) {
@@ -382,9 +373,12 @@ export function lineHeightHandler(tokens: Token[]): Dict<any> | null {
     return {};
   }
   if (t.kind === TokenKind.Percent) {
-    if (t.value === undefined) return null;
     // Percent anchors at the inherited font-size like em.
     return { lineHeight: t.value / 100 + 'em' };
+  }
+  if (t.kind === TokenKind.Function) {
+    const math = foldMathToken(t, 'lineHeight');
+    return math === null ? null : { lineHeight: math };
   }
   if (t.kind === TokenKind.Ident && t.name === 'normal') return {};
   return null;
@@ -392,17 +386,13 @@ export function lineHeightHandler(tokens: Token[]): Dict<any> | null {
 
 /**
  * `letter-spacing` handler. Numeric and px values resolve at compile time;
- * absolute lengths fold via §5.2 ratios; everything else delegates to
- * buildResolver. rn-web defers to the browser.
+ * absolute lengths fold via the unit ratio table; everything else delegates to
+ * buildResolver.
  */
-export function letterSpacingHandler(tokens: Token[]): Dict<any> | null {
+export function letterSpacingHandler(tokens: Token[]): Dict<unknown> | null {
   const stream = new TokenStream(tokens);
   const t = stream.consume();
   if (!t || !stream.eof()) return null;
-
-  if (__NATIVE_WEB__) {
-    return { letterSpacing: t.raw };
-  }
 
   if (t.kind === TokenKind.Number) return { letterSpacing: t.value };
   if (t.kind === TokenKind.Length) {
@@ -420,6 +410,10 @@ export function letterSpacingHandler(tokens: Token[]): Dict<any> | null {
     }
     return {};
   }
+  if (t.kind === TokenKind.Function) {
+    const math = foldMathToken(t, 'letterSpacing');
+    return math === null ? null : { letterSpacing: math };
+  }
   if (t.kind === TokenKind.Ident && t.name === 'normal') return { letterSpacing: 0 };
   return null;
 }
@@ -429,16 +423,12 @@ export function letterSpacingHandler(tokens: Token[]): Dict<any> | null {
  * `font:` shorthand emits so the cascade resolver can fold relative-size
  * keywords and percentages at render time.
  */
-export function fontSizeHandler(tokens: Token[]): Dict<any> | null {
+export function fontSizeHandler(tokens: Token[]): Dict<unknown> | null {
   const stream = new TokenStream(tokens);
   const t = stream.consume();
   if (!t || !stream.eof()) return null;
 
-  if (__NATIVE_WEB__) {
-    return { fontSize: t.raw };
-  }
-
-  if (t.kind === TokenKind.Ident && t.name !== undefined) {
+  if (t.kind === TokenKind.Ident) {
     const name = t.name;
     const sentinel = RELATIVE_SIZE_SENTINELS[name];
     if (sentinel !== undefined) return { fontSize: sentinel };
@@ -452,7 +442,7 @@ export function fontSizeHandler(tokens: Token[]): Dict<any> | null {
   }
 
   if (t.kind === TokenKind.Length) {
-    if (t.value === undefined || t.value < 0) return null;
+    if (t.value < 0) return null;
     const folded = foldLengthToken(t);
     if (folded.kind === 'value') return { fontSize: folded.value };
     if (folded.kind === 'resolver') return { fontSize: folded.raw };
@@ -460,24 +450,125 @@ export function fontSizeHandler(tokens: Token[]): Dict<any> | null {
   }
 
   if (t.kind === TokenKind.Percent) {
-    if (t.value === undefined || t.value < 0) return null;
+    if (t.value < 0) return null;
     return { fontSize: t.value / 100 + 'em' };
+  }
+
+  if (t.kind === TokenKind.Function) {
+    const math = foldMathToken(t, 'fontSize');
+    return math === null ? null : { fontSize: math };
   }
 
   return null;
 }
 
 /** `font-variant: <ident>+`. RN keeps the array form. */
-export function fontVariantShorthand(tokens: Token[]): Dict<any> | null {
+export function fontVariantShorthand(tokens: Token[]): Dict<unknown> | null {
   const stream = new TokenStream(withoutSlashes(tokens));
   const out: string[] = [];
   while (!stream.eof()) {
     const t = stream.consume();
     if (!t || (t.kind !== TokenKind.Ident && t.kind !== TokenKind.Comma)) return null;
-    if (t.kind === TokenKind.Ident) out.push(t.name!);
+    if (t.kind === TokenKind.Ident) out.push(t.name);
   }
   if (out.length === 0) return null;
   return { fontVariant: out };
+}
+
+const NUMERIC_FIGURE_VALUES = new Set(['lining-nums', 'oldstyle-nums']);
+const NUMERIC_SPACING_VALUES = new Set(['proportional-nums', 'tabular-nums']);
+const NUMERIC_UNSUPPORTED_VALUES = new Set([
+  'diagonal-fractions',
+  'ordinal',
+  'slashed-zero',
+  'stacked-fractions',
+]);
+const CAPS_UNSUPPORTED_VALUES = new Set([
+  'all-petite-caps',
+  'all-small-caps',
+  'petite-caps',
+  'titling-caps',
+  'unicase',
+]);
+
+/** `font-variant-numeric` longhand emitting React Native's `fontVariant` array. */
+export function fontVariantNumericHandler(tokens: Token[]): Dict<unknown> | null {
+  const stream = new TokenStream(tokens);
+  const first = stream.peek();
+  if (first === undefined) return null;
+  if (first.kind === TokenKind.Ident && first.name === 'normal') {
+    stream.consume();
+    return stream.eof() ? { fontVariant: [] } : null;
+  }
+
+  let sawFigure = false;
+  let sawSpacing = false;
+  let sawFraction = false;
+  let sawOrdinal = false;
+  let sawSlashedZero = false;
+  const out: string[] = [];
+
+  while (!stream.eof()) {
+    const t = stream.consume();
+    if (!t || t.kind !== TokenKind.Ident) return null;
+    const name = t.name;
+    if (NUMERIC_FIGURE_VALUES.has(name)) {
+      if (sawFigure) return null;
+      sawFigure = true;
+      out.push(name);
+    } else if (NUMERIC_SPACING_VALUES.has(name)) {
+      if (sawSpacing) return null;
+      sawSpacing = true;
+      out.push(name);
+    } else if (NUMERIC_UNSUPPORTED_VALUES.has(name)) {
+      if (name === 'diagonal-fractions' || name === 'stacked-fractions') {
+        if (sawFraction) return null;
+        sawFraction = true;
+      } else if (name === 'ordinal') {
+        if (sawOrdinal) return null;
+        sawOrdinal = true;
+      } else {
+        if (sawSlashedZero) return null;
+        sawSlashedZero = true;
+      }
+      if (__DEV__) {
+        warnOnce(
+          'native-font-variant-numeric-unsupported',
+          '`font-variant-numeric: ' +
+            name +
+            "` is ignored on React Native. Use 'lining-nums', 'oldstyle-nums', 'proportional-nums', 'tabular-nums', or 'normal'.",
+          name
+        );
+      }
+    } else {
+      return null;
+    }
+  }
+
+  return out.length > 0 ? { fontVariant: out } : {};
+}
+
+/** `font-variant-caps` longhand emitting React Native's `fontVariant` array. */
+export function fontVariantCapsHandler(tokens: Token[]): Dict<unknown> | null {
+  const stream = new TokenStream(tokens);
+  const t = stream.consume();
+  if (!t || t.kind !== TokenKind.Ident || !stream.eof()) return null;
+  const name = t.name;
+  if (name === 'normal') return { fontVariant: [] };
+  if (name === 'small-caps') return { fontVariant: ['small-caps'] };
+  if (CAPS_UNSUPPORTED_VALUES.has(name)) {
+    if (__DEV__) {
+      warnOnce(
+        'native-font-variant-caps-unsupported',
+        '`font-variant-caps: ' +
+          name +
+          "` is ignored on React Native. Use 'small-caps' or 'normal'.",
+        name
+      );
+    }
+    return {};
+  }
+  return null;
 }
 
 /**
@@ -488,29 +579,28 @@ export function fontVariantShorthand(tokens: Token[]): Dict<any> | null {
  * case is the one documented deviation). A degenerate ratio (a zero
  * component) behaves as `auto` rather than failing the declaration.
  */
-export function aspectRatioShorthand(tokens: Token[]): Dict<any> | null {
+export function aspectRatioShorthand(tokens: Token[]): Dict<unknown> | null {
   const stream = new TokenStream(tokens);
   let auto = false;
   let sawRatio = false;
   let ratio: number | null = null;
 
-  while (!stream.eof()) {
-    const t = stream.peek()!;
+  for (let t = stream.peek(); t !== undefined; t = stream.peek()) {
     if (!auto && t.kind === TokenKind.Ident && t.name === 'auto') {
       auto = true;
       stream.consume();
       continue;
     }
     if (!sawRatio && t.kind === TokenKind.Number) {
-      const numerator = t.value!;
+      const numerator = t.value;
       stream.consume();
       sawRatio = true;
       let divisor = 1;
-      if (!stream.eof() && stream.peek()!.kind === TokenKind.Slash) {
+      if (stream.peek()?.kind === TokenKind.Slash) {
         stream.consume();
         const d = stream.consume();
         if (!d || d.kind !== TokenKind.Number) return null;
-        divisor = d.value!;
+        divisor = d.value;
       }
       if (numerator < 0 || divisor < 0) return null;
       // Degenerate (zero component): leave `ratio` null so the
@@ -541,19 +631,15 @@ function readFontFamily(stream: TokenStream): FontFamilyName | null {
   // family out of generic resolution regardless of the spelling inside.
   const t = stream.consume();
   if (!t) return null;
-  if (t.kind === TokenKind.String) return { name: t.text!, quoted: true };
+  if (t.kind === TokenKind.String) return { name: t.text, quoted: true };
   if (t.kind === TokenKind.Ident) {
-    const parts = [t.raw];
-    while (!stream.eof()) {
-      const next = stream.peek()!;
-      if (next.kind === TokenKind.Ident) {
-        parts.push(next.raw);
-        stream.consume();
-        continue;
-      }
-      break;
+    const parts = [decodeName(t.raw)];
+    for (let next = stream.peek(); next?.kind === TokenKind.Ident; next = stream.peek()) {
+      parts.push(decodeName(next.raw));
+      stream.consume();
     }
-    return { name: parts.join(' '), quoted: false };
+    const name = parts.join(' ');
+    return name === '' ? null : { name, quoted: false };
   }
   return null;
 }

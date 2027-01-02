@@ -1,8 +1,21 @@
-import makeNativeStyleClass from '../NativeStyle';
+import { InterpolationKind } from '../../parser/ast';
+import makeNativeStyleClass, { substituteThemeSlots } from '../NativeStyle';
 import {
   extractBaseDeclPairs as parseCSSDeclarations,
   resetNativeStyleCache,
 } from '../compileNative';
+
+// These suites run under the web jest config, where `__NATIVE__` is false; the native branches
+// they exercise (values keep their comma spaces, dynamic decls carry `dyn`) need it true.
+const nativeGlobal = globalThis as { __NATIVE__?: boolean };
+let priorNative: boolean | undefined;
+beforeAll(() => {
+  priorNative = nativeGlobal.__NATIVE__;
+  nativeGlobal.__NATIVE__ = true;
+});
+afterAll(() => {
+  nativeGlobal.__NATIVE__ = priorNative;
+});
 
 describe('parseCSSDeclarations', () => {
   it('parses a single declaration', () => {
@@ -199,17 +212,17 @@ describe('parseCSSDeclarations', () => {
     expect(parseCSSDeclarations('/* nothing here */')).toEqual([]);
   });
 
-  it('drops broken declaration and recovers subsequent ones', () => {
-    jest.spyOn(console, 'warn').mockImplementation(() => {});
-    expect(parseCSSDeclarations('color: rgb(255, 0, 0; font-size: 12px;')).toMatchInlineSnapshot(`
-      [
-        [
-          "color",
-          "rgb(255, 0, 0; font-size: 12px;",
-        ],
-      ]
-    `);
-    jest.restoreAllMocks();
+  it.each([
+    ['a color function', 'color: rgb(255, 0, 0; font-size: 12px;'],
+    ['several open functions', 'color: rgb(; font-size: calc(; opacity: 1;'],
+    ['a url', 'background: url(broken; color: red; margin: 10px;'],
+    ['a transform function', 'transform: rotate(45deg; color: red; margin: 10px;'],
+  ])('drops a statement holding an unclosed paren in %s, with all that follows', (_label, css) => {
+    expect(parseCSSDeclarations(css)).toEqual([]);
+  });
+
+  it('keeps the declarations before an unclosed paren', () => {
+    expect(parseCSSDeclarations('opacity: 1; color: rgb(255, 0, 0;')).toEqual([['opacity', '1']]);
   });
 
   it('handles stray close paren without going negative', () => {
@@ -574,32 +587,6 @@ describe('parseCSSDeclarations', () => {
       ).toMatchInlineSnapshot(`[]`);
     });
 
-    it('drops unterminated double quote and recovers', () => {
-      expect(
-        parseCSSDeclarations('font-family: "Unterminated; color: red;')
-      ).toMatchInlineSnapshot(`
-        [
-          [
-            "font-family",
-            ""Unterminated; color: red;",
-          ],
-        ]
-      `);
-    });
-
-    it('drops unterminated single quote and recovers', () => {
-      expect(
-        parseCSSDeclarations("font-family: 'Unterminated; color: red;")
-      ).toMatchInlineSnapshot(`
-        [
-          [
-            "font-family",
-            "'Unterminated; color: red;",
-          ],
-        ]
-      `);
-    });
-
     it('handles single quotes inside double quotes', () => {
       const result = parseCSSDeclarations(`font-family: "it's complex"; color: red;`);
       expect(result).toEqual([
@@ -658,12 +645,6 @@ describe('parseCSSDeclarations', () => {
       ).toEqual([
         ['width', 'calc(calc(calc(100% - 10px) - 5px) - 2px)'],
         ['color', 'red'],
-      ]);
-    });
-
-    it('unclosed parens consume remainder (tokenizer semantics)', () => {
-      expect(parseCSSDeclarations('color: rgb(; font-size: calc(; opacity: 1;')).toEqual([
-        ['color', 'rgb(; font-size: calc(; opacity: 1;'],
       ]);
     });
 
@@ -803,26 +784,12 @@ describe('parseCSSDeclarations', () => {
       `);
     });
 
-    it('backslash at end of value', () => {
-      expect(parseCSSDeclarations('color: red\\')).toMatchInlineSnapshot(`
-        [
-          [
-            "color",
-            "red\\",
-          ],
-        ]
-      `);
+    it('backslash at end of value (dropped, it would escape what follows)', () => {
+      expect(parseCSSDeclarations('color: red\\')).toEqual([]);
     });
 
     it('backslash at end of quoted string before EOF (dropped, nothing to recover)', () => {
-      expect(parseCSSDeclarations('content: "end\\')).toMatchInlineSnapshot(`
-        [
-          [
-            "content",
-            ""end\\",
-          ],
-        ]
-      `);
+      expect(parseCSSDeclarations('content: "end\\')).toEqual([]);
     });
 
     it('backslash-n inside quotes preserved as-is', () => {
@@ -849,17 +816,6 @@ describe('parseCSSDeclarations', () => {
     it('interpolation returning /* (unquoted comment start)', () => {
       const result = parseCSSDeclarations('color: red /* hey; font-size: 12px;');
       expect(result).toEqual([['color', 'red']]);
-    });
-
-    it('interpolation returning unmatched quote drops and recovers', () => {
-      expect(parseCSSDeclarations('content: "broken; color: red;')).toMatchInlineSnapshot(`
-        [
-          [
-            "content",
-            ""broken; color: red;",
-          ],
-        ]
-      `);
     });
 
     it('interpolation returning semicolon splits into two declarations', () => {
@@ -898,7 +854,7 @@ describe('parseCSSDeclarations', () => {
       ).toMatchInlineSnapshot(`
         [
           [
-            "visible  color",
+            "visible */ color",
             "red",
           ],
         ]
@@ -915,32 +871,6 @@ describe('parseCSSDeclarations', () => {
     it('custom property with unquoted /* truncates (correct CSS behavior)', () => {
       const result = parseCSSDeclarations('--code: a /* b; color: red;');
       expect(result).toEqual([['--code', 'a']]);
-    });
-
-    it('unclosed quote drops and recovers remaining declarations', () => {
-      expect(
-        parseCSSDeclarations("content: 'unclosed; color: red; margin: 10px;")
-      ).toMatchInlineSnapshot(`
-        [
-          [
-            "content",
-            "'unclosed; color: red; margin: 10px;",
-          ],
-        ]
-      `);
-    });
-
-    it('unclosed paren drops and recovers remaining declarations', () => {
-      expect(
-        parseCSSDeclarations('background: url(broken; color: red; margin: 10px;')
-      ).toMatchInlineSnapshot(`
-        [
-          [
-            "background",
-            "url(broken; color: red; margin: 10px;",
-          ],
-        ]
-      `);
     });
   });
 
@@ -987,37 +917,14 @@ describe('parseCSSDeclarations', () => {
       `);
     });
 
-    it('unbalanced double quote recovers gracefully', () => {
-      expect(parseCSSDeclarations('content: "unclosed; color: red;')).toMatchInlineSnapshot(`
-        [
-          [
-            "content",
-            ""unclosed; color: red;",
-          ],
-        ]
-      `);
-    });
-
-    it('unbalanced single quote recovers gracefully', () => {
-      expect(parseCSSDeclarations("content: 'unclosed; color: red;")).toMatchInlineSnapshot(`
-        [
-          [
-            "content",
-            "'unclosed; color: red;",
-          ],
-        ]
-      `);
-    });
-
-    it('unbalanced quote with no recovery semicolons', () => {
-      expect(parseCSSDeclarations('content: "unclosed forever')).toMatchInlineSnapshot(`
-        [
-          [
-            "content",
-            ""unclosed forever",
-          ],
-        ]
-      `);
+    // Contract: a statement holding an unclosed string is dropped, so no
+    // guessed value ships to React Native.
+    it.each([
+      ['unbalanced double quote', 'content: "unclosed; color: red;'],
+      ['unbalanced single quote', "content: 'unclosed; color: red;"],
+      ['unbalanced quote with no recovery semicolons', 'content: "unclosed forever'],
+    ])('drops the statement holding an %s', (_label, css) => {
+      expect(parseCSSDeclarations(css)).toEqual([]);
     });
 
     it('comments in various positions', () => {
@@ -1047,7 +954,7 @@ describe('parseCSSDeclarations', () => {
       expect(parseCSSDeclarations('col/* x */or: red;')).toMatchInlineSnapshot(`
         [
           [
-            "color",
+            "col or",
             "red",
           ],
         ]
@@ -1288,21 +1195,21 @@ describe('parseCSSDeclarations', () => {
       expect(
         parseCSSDeclarations('color: red;\x0cfont-size: 12px;\x0bmargin: 0;')
       ).toMatchInlineSnapshot(`
-        [
-          [
-            "color",
-            "red",
-          ],
-          [
-            "font-size",
-            "12px",
-          ],
-          [
-            "margin",
-            "0",
-          ],
-        ]
-      `);
+[
+  [
+    "color",
+    "red",
+  ],
+  [
+    "font-size",
+    "12px",
+  ],
+  [
+    "margin",
+    "0",
+  ],
+]
+`);
     });
 
     it('multiple brace blocks interleaved with declarations', () => {
@@ -1353,32 +1260,6 @@ describe('parseCSSDeclarations', () => {
           [
             "color",
             "red",
-          ],
-        ]
-      `);
-    });
-
-    it('unclosed paren consumes remainder (tokenizer semantics)', () => {
-      expect(
-        parseCSSDeclarations('transform: rotate(45deg; color: red; margin: 10px;')
-      ).toMatchInlineSnapshot(`
-        [
-          [
-            "transform",
-            "rotate(45deg; color: red; margin: 10px;",
-          ],
-        ]
-      `);
-    });
-
-    it('both unclosed paren and unclosed quote in sequence', () => {
-      expect(
-        parseCSSDeclarations('a: url(broken; b: "unterminated; c: valid; d: 10px;')
-      ).toMatchInlineSnapshot(`
-        [
-          [
-            "a",
-            "url(broken; b: "unterminated; c: valid; d: 10px;",
           ],
         ]
       `);
@@ -1565,6 +1446,7 @@ describe('NativeStyle class;compile() fast-paths', () => {
     it('classifies array-with-function rules as dynamic', () => {
       const fn = () => 'blue';
       const inline = new NativeStyle([['color: ', fn, ';']] as any);
+      expect(inline.staticCompiled).toBeNull();
       const a = inline.compile({} as any);
       expect(a.base).toEqual({ color: 'blue' });
     });
@@ -1585,6 +1467,15 @@ describe('NativeStyle class;compile() fast-paths', () => {
     it('flags anchor-size() in static string parts', () => {
       const inline = new NativeStyle(['width: anchor-size(--hero width);'] as any);
       expect(inline.usesAnchorFunctions).toBe(true);
+    });
+
+    it('flags position-area in static string and object rules', () => {
+      expect(new NativeStyle(['position-area: bottom center;'] as any).usesAnchorFunctions).toBe(
+        true
+      );
+      expect(
+        new NativeStyle([{ positionArea: 'top left' } as any] as any).usesAnchorFunctions
+      ).toBe(true);
     });
 
     it('does not flag static rules without an anchor function', () => {
@@ -1704,6 +1595,112 @@ describe('NativeStyle class;compile() fast-paths', () => {
 
       expect(a).toBe(b);
       expect(calls).toBe(2);
+    });
+  });
+
+  describe('single-pass rule scan', () => {
+    it('joins nested css fragments with no separator for static CSS', () => {
+      const inline = new NativeStyle(['col', ['or: red;', ['opacity: 0.5;']]] as any);
+      expect(inline.compile({} as any)).toEqual(
+        new NativeStyle(['color: red;opacity: 0.5;'] as any).compile({} as any)
+      );
+      expect(inline.staticEligible).toBe(true);
+    });
+
+    it('does not let adjacent strings fuse across the anchor and env gates', () => {
+      expect(new NativeStyle(['x: anc', 'hor(--a);'] as any).usesAnchorFunctions).toBe(false);
+      expect(
+        new NativeStyle(['x: en', 'v(safe-area-inset-top);'] as any).usesSafeAreaInsetsStatically
+      ).toBe(false);
+    });
+
+    it('detects env(safe-area-inset-*) when the inset name is interpolated across chunks', () => {
+      const staticInterp = new NativeStyle([
+        'padding-top: env(',
+        'safe-area-inset-top',
+        ');',
+      ] as any);
+      expect(staticInterp.usesSafeAreaInsets).toBe(true);
+      expect(staticInterp.usesSafeAreaInsetsStatically).toBe(true);
+
+      const withPrimitive = new NativeStyle([
+        'opacity: ',
+        1,
+        '; padding-top: env(',
+        'safe-area-inset-top',
+        ');',
+      ] as any);
+      expect(withPrimitive.usesSafeAreaInsets).toBe(true);
+      expect(withPrimitive.usesSafeAreaInsetsStatically).toBe(true);
+
+      const nestedFragment = new NativeStyle([
+        'padding-top: env(',
+        ['safe-area-inset-top'],
+        ');',
+      ] as any);
+      expect(nestedFragment.usesSafeAreaInsets).toBe(true);
+      expect(nestedFragment.usesSafeAreaInsetsStatically).toBe(true);
+
+      const withWhitespace = new NativeStyle([
+        'padding-top: env(',
+        '  ',
+        'safe-area-inset-bottom',
+        ');',
+      ] as any);
+      expect(withWhitespace.usesSafeAreaInsets).toBe(true);
+      expect(withWhitespace.usesSafeAreaInsetsStatically).toBe(true);
+
+      const interruptedByNonString = new NativeStyle([
+        'padding-top: env(',
+        1,
+        'safe-area-inset-top',
+        ');',
+      ] as any);
+      expect(interruptedByNonString.usesSafeAreaInsets).toBe(false);
+      expect(interruptedByNonString.usesSafeAreaInsetsStatically).toBe(false);
+    });
+  });
+
+  describe('substituteThemeSlots', () => {
+    const slot = '\0sc:space.sm:8px';
+    const theme = { space: { sm: 12 } } as any;
+
+    it('treats a Static slot as a whole boundary with the Standalone flag set', () => {
+      for (const kind of [
+        InterpolationKind.Static,
+        InterpolationKind.Static | InterpolationKind.Standalone,
+      ]) {
+        const filled = [slot];
+        substituteThemeSlots(filled, [kind], null, theme);
+        expect(filled).toEqual(['12']);
+      }
+
+      const joined = [slot];
+      substituteThemeSlots(joined, [InterpolationKind.StatelessFn], null, theme);
+      expect(joined).toEqual(['12px']);
+    });
+  });
+
+  describe('object rule scanning and view-timeline static eligibility', () => {
+    it('detects anchor() and env(safe-area-inset-*) in object rule string values', () => {
+      const style = new NativeStyle([
+        {
+          paddingTop: 'env(safe-area-inset-top)',
+          top: 'anchor(--btn bottom)',
+        },
+      ] as any);
+      expect(style.usesAnchorFunctions).toBe(true);
+      expect(style.usesSafeAreaInsetsStatically).toBe(true);
+    });
+
+    it('disqualifies viewTimeline components from staticEligible', () => {
+      const style = new NativeStyle(['view-timeline-name: --hero;'] as any);
+      expect(style.staticCompiled?.viewTimeline).toEqual({
+        axis: 'block',
+        inset: null,
+        name: '--hero',
+      });
+      expect(style.staticEligible).toBe(false);
     });
   });
 });

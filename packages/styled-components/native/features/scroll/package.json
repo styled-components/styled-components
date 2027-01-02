@@ -1,0 +1,8 @@
+{
+  "name": "styled-components-native-features-scroll",
+  "private": true,
+  "sideEffects": true,
+  "types": "../../../dist/native/features/scroll.d.ts",
+  "main": "../../dist/features/scroll",
+  "module": "../../dist/features/scroll.web.esm.js"
+}

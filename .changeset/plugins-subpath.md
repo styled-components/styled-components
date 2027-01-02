@@ -6,26 +6,26 @@ Plugins moved to a dedicated `styled-components/plugins` subpath, and first-part
 
 ```tsx
 import { StyleSheetManager } from 'styled-components';
-import { rtlPlugin, rscPlugin } from 'styled-components/plugins';
+import { rtlPlugin } from 'styled-components/plugins';
 
 <StyleSheetManager plugins={[rtlPlugin]}>
   <App />
 </StyleSheetManager>;
 ```
 
-The `stylisPlugins` prop on `<StyleSheetManager>` is now `plugins`, the top-level `stylisPluginRSC` export has moved into the new subpath as `rscPlugin`, and the `enableVendorPrefixes` prop has been removed in favor of the opt-in `prefixPlugin`.
+The `stylisPlugins` prop on `<StyleSheetManager>` is now `plugins`, and the `enableVendorPrefixes` prop has been removed in favor of the opt-in `prefixPlugin`.
 
 Migration:
 
 ```diff
--import { rtl, stylisPluginRSC } from 'styled-components';
-+import { prefixPlugin, rtlPlugin, rscPlugin } from 'styled-components/plugins';
+-import rtl from 'stylis-plugin-rtl';
++import { prefixPlugin, rtlPlugin } from 'styled-components/plugins';
 
--<StyleSheetManager stylisPlugins={[rtl, stylisPluginRSC]} enableVendorPrefixes>
-+<StyleSheetManager plugins={[prefixPlugin, rtlPlugin, rscPlugin]}>
+-<StyleSheetManager stylisPlugins={[rtl]} enableVendorPrefixes>
++<StyleSheetManager plugins={[prefixPlugin, rtlPlugin]}>
 ```
 
-`rtlPlugin` replaces `stylis-plugin-rtl` for users coming from v6: it swaps physical side properties (`padding-left` / `padding-right`), flips `left` / `right` keyword values on `float` / `clear` / `text-align` / `caption-side`, and mirrors 4-value shorthand positions. Logical properties like `margin-inline-start` pass through unchanged.
+`rtlPlugin` replaces `stylis-plugin-rtl` for users coming from v6: it swaps physical side properties (`padding-left` / `padding-right`), flips `left` / `right` keyword values on `float` / `clear` / `text-align` / `caption-side`, and mirrors shorthands that set the left and right sides or corners (`margin: 1px 2px 3px 4px`, `inset`, `scroll-margin`, `border-radius`). Logical properties like `margin-inline-start` pass through unchanged.
 
 `prefixPlugin` adds vendor prefixes to the CSS you author. It is opt-in per subtree; a `<StyleSheetManager>` without it emits unprefixed CSS. The prefix set is scoped to the browsers that support the JavaScript APIs React requires (Chrome 45, Firefox 36, Safari 9 / iOS 9, Edge 12), and a construct is prefixed only where one of those browsers still needs it: `appearance`, `user-select`, `backdrop-filter`, `position: sticky`, `filter`, `clip-path`, the `mask*` family, `tab-size`, `writing-mode`, `hyphens`, `image-set()` in values, multi-column `column*`, `line-clamp`, `font-feature-settings`, `box-decoration-break`, `text-size-adjust`, `scroll-snap-type`, the inline logical `margin` and `padding` longhands, and the `::placeholder`, `:read-only`, and `:read-write` selectors. Prefixed declarations are emitted ahead of the standard one, so a browser that understands the standard form uses it.
 

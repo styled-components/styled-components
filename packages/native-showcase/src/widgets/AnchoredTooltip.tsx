@@ -3,14 +3,6 @@ import { Pressable } from 'react-native';
 import styled from 'styled-components/native';
 import { theme as t } from '@/theme/tokens';
 
-/**
- * CSS Anchor Positioning: the tooltip carries no measurement code and
- * no layout JS. The button declares `anchor-name`; the tooltip's inset
- * properties read the anchor's edges with `anchor()` and its width
- * with `anchor-size()`. Tap to move the button: the tooltip tracks it
- * purely through the CSS bindings re-resolving against the new rect.
- */
-
 const Stack = styled.View`
   gap: ${t.space.sm}px;
 `;
@@ -21,8 +13,8 @@ const Caption = styled.Text`
   color: ${t.colors.fgMuted};
 `;
 
-/** Shared parent: anchor and tooltip are siblings (the supported scope). */
 const Field = styled.View`
+  container-type: size;
   height: 220px;
   border-width: ${t.borderWidth.hairline}px;
   border-color: ${t.colors.border};
@@ -32,8 +24,8 @@ const Field = styled.View`
 const SaveButton = styled.View<{ $shift: boolean }>`
   anchor-name: --save;
   position: absolute;
-  top: ${p => (p.$shift ? 120 : 24)}px;
-  left: ${p => (p.$shift ? 140 : 24)}px;
+  top: ${p => (p.$shift ? 124 : 64)}px;
+  left: ${p => (p.$shift ? 96 : 20)}px;
   padding: ${t.space.xs}px ${t.space.md}px;
   border-radius: ${t.radius.sm}px;
   background-color: light-dark(#3451b2, #8da2f0);
@@ -45,8 +37,7 @@ const SaveLabel = styled.Text`
   font-size: ${t.fontSize.brief}px;
 `;
 
-/** Pure CSS attachment: under the button, left-aligned, same width. */
-const Tip = styled.View`
+const TipBelow = styled.View`
   position: absolute;
   top: calc(anchor(--save bottom) + 6px);
   left: anchor(--save left);
@@ -56,6 +47,26 @@ const Tip = styled.View`
   background-color: ${t.colors.ink};
 `;
 
+const TipAboveRight = styled.View`
+  position: absolute;
+  bottom: calc(anchor(--save top) + 6px);
+  right: anchor(--save right);
+  padding: 4px 8px;
+  border-radius: ${t.radius.sm}px;
+  background-color: light-dark(#e11d48, #fb7185);
+`;
+
+const TipRightArea = styled.View`
+  position: absolute;
+  position-anchor: --save;
+  position-area: right center;
+  margin-left: 6px;
+  padding: 4px 8px;
+  border-radius: ${t.radius.sm}px;
+  justify-content: center;
+  background-color: light-dark(#0d9488, #2dd4bf);
+`;
+
 const TipLabel = styled.Text`
   color: light-dark(#ffffff, #10131c);
   font-family: ${t.fontFamily.mono};
@@ -63,21 +74,30 @@ const TipLabel = styled.Text`
   text-align: center;
 `;
 
+/** Demonstrates `anchor-name`, `anchor()` on `top`/`left`/`bottom`/`right`, `anchor-size()`, and `position-anchor` + `position-area`. */
 export function AnchoredTooltip() {
   const [shift, setShift] = useState(false);
 
   return (
     <Stack>
-      <Caption>top: calc(anchor(--save bottom) + 6px); left: anchor(--save left)</Caption>
+      <Caption>
+        top/left + anchor-size() (below) · bottom/right (above) · position-area (right)
+      </Caption>
       <Field>
         <Pressable onPress={() => setShift(s => !s)}>
           <SaveButton $shift={shift}>
             <SaveLabel>Save (tap me)</SaveLabel>
           </SaveButton>
         </Pressable>
-        <Tip>
-          <TipLabel>anchored</TipLabel>
-        </Tip>
+        <TipAboveRight>
+          <TipLabel>bottom/right</TipLabel>
+        </TipAboveRight>
+        <TipBelow>
+          <TipLabel>top/left + width</TipLabel>
+        </TipBelow>
+        <TipRightArea>
+          <TipLabel>position-area</TipLabel>
+        </TipRightArea>
       </Field>
     </Stack>
   );

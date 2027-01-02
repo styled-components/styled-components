@@ -253,4 +253,102 @@ describe('scroll-snap-align derives snapToOffsets on the scroll container', () =
     });
     expect(tree.root.findByType(ScrollView).props.snapToOffsets).toEqual([0]);
   });
+
+  it('detaches from previous scroller and re-registers on new scroller when scrollTimeline swaps', () => {
+    const { DEFAULT_NATIVE_STYLE, NativeStyleContext } =
+      require('../NativeStyleContext') as typeof import('../NativeStyleContext');
+    const { createScrollTimelineEntry, useSnapTargetRegistration } =
+      require('../scrollTimeline') as typeof import('../scrollTimeline');
+    const first = createScrollTimelineEntry('x')!;
+    const second = createScrollTimelineEntry('x')!;
+    const target = { align: 'start', childId: 'c1', stop: false };
+
+    function Child() {
+      const props = useSnapTargetRegistration(target, { testID: 'snap-child' });
+      return React.createElement(View, props);
+    }
+
+    const tree = track(
+      TestRenderer.create(
+        React.createElement(
+          NativeStyleContext.Provider,
+          { value: { ...DEFAULT_NATIVE_STYLE, scrollTimeline: { named: {}, nearest: first } } },
+          React.createElement(Child)
+        )
+      )
+    );
+    const child = tree.root.findByProps({ testID: 'snap-child' });
+    cardLayout(child, 100);
+    expect(first.snapTargets.targets.size).toBe(1);
+    expect(second.snapTargets.targets.size).toBe(0);
+
+    act(() => {
+      tree.update(
+        React.createElement(
+          NativeStyleContext.Provider,
+          { value: { ...DEFAULT_NATIVE_STYLE, scrollTimeline: { named: {}, nearest: second } } },
+          React.createElement(Child)
+        )
+      );
+    });
+    expect(first.snapTargets.targets.size).toBe(0);
+    expect(second.snapTargets.targets.size).toBe(1);
+  });
+
+  it('clears inactive-axis snapped state in commit phase when horizontal flips without updating during render', () => {
+    const BothSnapper = styled.ScrollView`
+      scroll-snap-type: both mandatory;
+    `;
+    const SnappedCard = styled.View`
+      width: 200px;
+      height: 100px;
+      scroll-snap-align: start;
+      opacity: 1;
+      &:snapped {
+        opacity: 0.5;
+      }
+    `;
+
+    function Demo({ horizontal }: { horizontal: boolean }) {
+      return (
+        <BothSnapper horizontal={horizontal}>
+          <SnappedCard testID="card" />
+        </BothSnapper>
+      );
+    }
+
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const tree = track(TestRenderer.create(<Demo horizontal={false} />));
+      const host = tree.root.findByType(ScrollView);
+      act(() => {
+        host.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 300, height: 300 } } });
+        host.props.onContentSizeChange(900, 900);
+        findCards(tree)[0].props.onLayout({
+          nativeEvent: { layout: { x: 0, y: 0, width: 200, height: 100 } },
+        });
+        host.props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 0, y: 0 } } });
+      });
+
+      const flatBefore = Object.assign(
+        {},
+        ...(Array.isArray(findCards(tree)[0].props.style)
+          ? findCards(tree)[0].props.style.flat(Infinity).filter(Boolean)
+          : [findCards(tree)[0].props.style])
+      );
+      expect(flatBefore.opacity).toBe(0.5);
+
+      errorSpy.mockClear();
+      act(() => {
+        tree.update(<Demo horizontal={true} />);
+      });
+
+      const renderUpdateWarnings = errorSpy.mock.calls.filter(args =>
+        args.some(a => typeof a === 'string' && a.includes('Cannot update a component'))
+      );
+      expect(renderUpdateWarnings).toEqual([]);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });

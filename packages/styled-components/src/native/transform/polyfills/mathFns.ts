@@ -1,6 +1,8 @@
+import { skipQuotedString } from '../../boolCondition';
 import { warnOnce } from '../dev';
 import { opToken, Token, TokenKind } from '../tokens';
 import { tokenizeFunctionArgs } from '../tokenize';
+import { ABSOLUTE_LENGTH_PX_PER_UNIT, angleToDeg } from '../units';
 
 /**
  * Compile-time resolution for `min()` / `max()` / `clamp()` / `calc()`
@@ -25,11 +27,69 @@ export interface NumericResult {
   unit: string;
 }
 
+function isIdentEndChar(c: number): boolean {
+  return (
+    (c >= 0x61 && c <= 0x7a) ||
+    (c >= 0x41 && c <= 0x5a) ||
+    (c >= 0x30 && c <= 0x39) ||
+    c === 0x2d ||
+    c === 0x5f
+  );
+}
+
+/**
+ * Rewrite bare grouping parentheses `(...)` into `calc(...)` in a single
+ * linear pass with an explicit stack so function-call parens stay verbatim.
+ */
+export function expandBareParens(value: string): string {
+  if (value.indexOf('(') === -1) return value;
+  const outParts: string[] = [];
+  const openStack: number[] = [];
+  let start = 0;
+  let rewrote = false;
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i);
+    if (c === 0x22 || c === 0x27) {
+      i = skipQuotedString(value, i, c);
+      continue;
+    }
+    if (c === 0x28 /* ( */) {
+      const prev = i > 0 ? value.charCodeAt(i - 1) : -1;
+      const isFunctionCall = prev !== -1 && isIdentEndChar(prev);
+      if (i > start) outParts.push(value.slice(start, i));
+      if (isFunctionCall) {
+        openStack.push(-1);
+        outParts.push('(');
+      } else {
+        openStack.push(outParts.length);
+        outParts.push('calc(');
+        rewrote = true;
+      }
+      start = i + 1;
+    } else if (c === 0x29 /* ) */ && openStack.length > 0) {
+      openStack.pop();
+    }
+  }
+  if (!rewrote) return value;
+  if (start < value.length) outParts.push(value.slice(start));
+  for (let i = 0; i < openStack.length; i++) {
+    const idx = openStack[i];
+    if (idx !== -1) outParts[idx] = '(';
+  }
+  return outParts.join('');
+}
+
 export function resolveStaticMathFunction(
   fn: Token,
   permitNonFinite = false
 ): NumericResult | null {
   if (fn.kind !== TokenKind.Function) return null;
+  if (fn.args !== undefined && fn.args.indexOf('(') !== -1) {
+    const expanded = expandBareParens(fn.args);
+    if (expanded !== fn.args) {
+      fn = { ...fn, argTokens: null, args: expanded };
+    }
+  }
   const name = fn.name || '';
   if (name === 'calc') return resolveCalc(fn, permitNonFinite);
   if (name === 'min' || name === 'max' || name === 'clamp') {
@@ -55,7 +115,76 @@ export function resolveStaticMathFunction(
   if (name === 'abs' || name === 'sign') {
     return resolveAbsSign(name, fn, permitNonFinite);
   }
+  if (name === 'progress') {
+    return resolveProgress(fn, permitNonFinite);
+  }
   return null;
+}
+
+/**
+ * Evaluate `progress([no-clamp]? <calc-sum>, [from]? <calc-sum>, [to]? <calc-sum>)`.
+ * Returns a unitless `<number>` representing `(value - start) / (end - start)`,
+ * clamped to `[0, 1]` unless `no-clamp` is given.
+ */
+function resolveProgress(fn: Token, permitNonFinite: boolean): NumericResult | null {
+  const args = tokenizeFunctionArgs(fn);
+  const groups: Token[][] = [];
+  let current: Token[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const t = args[i];
+    if (t.kind === TokenKind.Comma) {
+      if (current.length === 0) return null;
+      groups.push(current);
+      current = [];
+    } else {
+      current.push(t);
+    }
+  }
+  if (current.length === 0) return null;
+  groups.push(current);
+  if (groups.length !== 3) return null;
+
+  let noClamp = false;
+  let valTokens = groups[0];
+  let startTokens = groups[1];
+  let endTokens = groups[2];
+
+  if (
+    valTokens.length > 1 &&
+    valTokens[0].kind === TokenKind.Ident &&
+    valTokens[0].name === 'no-clamp'
+  ) {
+    noClamp = true;
+    valTokens = valTokens.slice(1);
+  }
+  if (
+    startTokens.length > 1 &&
+    startTokens[0].kind === TokenKind.Ident &&
+    startTokens[0].name === 'from'
+  ) {
+    startTokens = startTokens.slice(1);
+  }
+  if (endTokens.length > 1 && endTokens[0].kind === TokenKind.Ident && endTokens[0].name === 'to') {
+    endTokens = endTokens.slice(1);
+  }
+
+  const val = evalSequence(valTokens, permitNonFinite);
+  const start = evalSequence(startTokens, permitNonFinite);
+  const end = evalSequence(endTokens, permitNonFinite);
+  if (val === null || start === null || end === null) return null;
+  if (unifyUnits([val, start, end]) === null) return null;
+
+  const span = end.value - start.value;
+  if (span === 0) {
+    if (!noClamp) return { unit: '', value: 0 };
+    if (val.value === start.value) return { unit: '', value: 0 };
+    if (!permitNonFinite) return null;
+    return { unit: '', value: val.value > start.value ? Infinity : -Infinity };
+  }
+  const ratio = (val.value - start.value) / span;
+  if (!permitNonFinite && !Number.isFinite(ratio)) return null;
+  const clamped = noClamp ? ratio : Math.max(0, Math.min(1, ratio));
+  return { unit: '', value: clamped };
 }
 
 /**
@@ -105,19 +234,20 @@ function resolveStepped(name: string, fn: Token, permitNonFinite: boolean): Nume
       if (!permitNonFinite) return null;
       return { value: NaN, unit };
     }
+    const step = Math.abs(b.value);
     let q: number;
-    if (strategy === 'up') q = Math.ceil(a.value / b.value);
-    else if (strategy === 'down') q = Math.floor(a.value / b.value);
-    else if (strategy === 'to-zero') q = Math.trunc(a.value / b.value);
-    else q = Math.round(a.value / b.value);
-    return { value: q * b.value, unit };
+    if (strategy === 'up') q = Math.ceil(a.value / step);
+    else if (strategy === 'down') q = Math.floor(a.value / step);
+    else if (strategy === 'to-zero') q = Math.trunc(a.value / step);
+    else q = Math.round(a.value / step);
+    return { value: q * step, unit };
   }
 
   if (keyword !== null) return null;
   if (args.length !== 2) return null;
   const [a, b] = args;
-  if (a.unit !== '' && b.unit !== '' && a.unit !== b.unit) return null;
-  const unit = a.unit || b.unit;
+  if (a.unit !== b.unit) return null;
+  const unit = a.unit;
   if (b.value === 0) {
     if (!permitNonFinite) return null;
     return { value: NaN, unit };
@@ -269,11 +399,13 @@ function resolveAbsSign(name: string, fn: Token, permitNonFinite: boolean): Nume
  */
 function readCommaOperands(fn: Token, permitNonFinite: boolean): NumericResult[] | null {
   const args = tokenizeFunctionArgs(fn);
+  if (args.length === 0) return null;
   const operands: NumericResult[] = [];
   let current: Token[] = [];
   for (let i = 0; i < args.length; i++) {
     const t = args[i];
     if (t.kind === TokenKind.Comma) {
+      if (current.length === 0) return null;
       const r = evalSequence(current, permitNonFinite);
       if (r === null) return null;
       operands.push(r);
@@ -282,11 +414,10 @@ function readCommaOperands(fn: Token, permitNonFinite: boolean): NumericResult[]
       current.push(t);
     }
   }
-  if (current.length > 0) {
-    const r = evalSequence(current, permitNonFinite);
-    if (r === null) return null;
-    operands.push(r);
-  }
+  if (current.length === 0) return null;
+  const r = evalSequence(current, permitNonFinite);
+  if (r === null) return null;
+  operands.push(r);
   return operands;
 }
 
@@ -310,11 +441,13 @@ function readCommaOperandsWithLeadingKeyword(
       start = 2;
     }
   }
+  if (start >= args.length) return null;
   const operands: NumericResult[] = [];
   let current: Token[] = [];
   for (let i = start; i < args.length; i++) {
     const t = args[i];
     if (t.kind === TokenKind.Comma) {
+      if (current.length === 0) return null;
       const r = evalSequence(current, permitNonFinite);
       if (r === null) return null;
       operands.push(r);
@@ -323,11 +456,10 @@ function readCommaOperandsWithLeadingKeyword(
       current.push(t);
     }
   }
-  if (current.length > 0) {
-    const r = evalSequence(current, permitNonFinite);
-    if (r === null) return null;
-    operands.push(r);
-  }
+  if (current.length === 0) return null;
+  const r = evalSequence(current, permitNonFinite);
+  if (r === null) return null;
+  operands.push(r);
   return { keyword, args: operands };
 }
 
@@ -405,9 +537,10 @@ function evalSequence(tokens: Token[], permitNonFinite: boolean): NumericResult 
   }
 
   // Pass 0: fold unary + / -. A `+` / `-` op is unary when it's the
-  // first token or sits between two other ops. `-infinity` /
-  // `-1.5 * 2` / `5 + -3` all reach evalSequence as `[Op, value, …]`
-  // because the tokenizer emits a leading `-` as its own Op token.
+  // first token or sits between two other ops. The tokenizer emits a `-`
+  // as its own Op token only when no number or name is joined to it, so
+  // `- 1.5 * 2` reaches evalSequence as `[Op, value, …]` while `-pi` is a
+  // name of its own.
   for (let i = 0; i < resolved.length; i++) {
     const t = resolved[i];
     if (!('kind' in t)) continue;
@@ -428,12 +561,13 @@ function evalSequence(tokens: Token[], permitNonFinite: boolean): NumericResult 
 
   // Pass 1: `*` and `/`
   for (let i = 1; i < resolved.length - 1; ) {
-    const opTok = resolved[i] as Token;
+    const opTok = resolved[i];
     if ('kind' in opTok && opTok.kind === TokenKind.Op && (opTok.op === '*' || opTok.op === '/')) {
       const a = toNumeric(resolved[i - 1], permitNonFinite);
       const b = toNumeric(resolved[i + 1], permitNonFinite);
       if (a === null || b === null) return null;
-      const unit = opTok.op === '*' ? a.unit || b.unit : a.unit;
+      const unit = scaleUnit(opTok.op, a, b);
+      if (unit === null) return null;
       const v = opTok.op === '*' ? a.value * b.value : a.value / b.value;
       if (!permitNonFinite && !Number.isFinite(v)) return null;
       resolved.splice(i - 1, 3, { value: v, unit });
@@ -444,7 +578,7 @@ function evalSequence(tokens: Token[], permitNonFinite: boolean): NumericResult 
   }
   // Pass 2: `+` and `-`
   for (let i = 1; i < resolved.length - 1; ) {
-    const opTok = resolved[i] as Token;
+    const opTok = resolved[i];
     if ('kind' in opTok && opTok.kind === TokenKind.Op && (opTok.op === '+' || opTok.op === '-')) {
       const a = toNumeric(resolved[i - 1], permitNonFinite);
       const b = toNumeric(resolved[i + 1], permitNonFinite);
@@ -470,26 +604,23 @@ function toNumeric(
 ): NumericResult | null {
   if (!t) return null;
   if (!('kind' in t)) return t;
-  if (t.kind === TokenKind.Number) return { value: t.value!, unit: '' };
+  if (t.kind === TokenKind.Number) return { value: t.value, unit: '' };
   if (t.kind === TokenKind.Length) {
-    if (t.unit === 'px' || t.unit === '') return { value: t.value!, unit: t.unit || '' };
-    if (t.value === 0) return { value: 0, unit: '' };
-    return null; // em/rem/vh/etc.; dynamic, caller defers
+    if (t.unit === 'px' || t.unit === '') return { value: t.value, unit: t.unit || '' };
+    if (t.value === 0) return { value: 0, unit: 'px' };
+    const absRatio = ABSOLUTE_LENGTH_PX_PER_UNIT[t.unit];
+    if (absRatio !== undefined) return { value: t.value * absRatio, unit: 'px' };
+    return null;
   }
-  if (t.kind === TokenKind.Percent) return { value: t.value!, unit: '%' };
+  if (t.kind === TokenKind.Percent) return { value: t.value, unit: '%' };
   if (t.kind === TokenKind.Angle) {
     // Normalise to degrees so `calc(20deg * 2)` resolves to a bare-number
     // degree value the lch/oklch hue channel can consume.
-    const unit = t.unit || 'deg';
-    let deg: number;
-    if (unit === 'deg') deg = t.value!;
-    else if (unit === 'rad') deg = (t.value! * 180) / Math.PI;
-    else if (unit === 'grad') deg = t.value! * 0.9;
-    else if (unit === 'turn') deg = t.value! * 360;
-    else return null;
+    const deg = angleToDeg(t.value, t.unit || 'deg');
+    if (deg === null) return null;
     return { value: deg, unit: 'deg' };
   }
-  if (t.kind === TokenKind.Ident) return identToNumeric(t.name!, t.raw, permitNonFinite);
+  if (t.kind === TokenKind.Ident) return identToNumeric(t.name, t.raw, permitNonFinite);
   return null;
 }
 
@@ -525,15 +656,130 @@ export function identToNumeric(
   return null;
 }
 
+/** The shared unit of every operand, or null when their types are inconsistent (a number is not a length). */
 export function unifyUnits(operands: NumericResult[]): string | null {
-  let unit = '';
-  for (let i = 0; i < operands.length; i++) {
-    const u = operands[i].unit;
-    if (u === '') continue;
-    if (unit === '') unit = u;
-    else if (unit !== u) return null;
+  const unit = operands[0].unit;
+  for (let i = 1; i < operands.length; i++) {
+    if (operands[i].unit !== unit) return null;
   }
   return unit;
+}
+
+/**
+ * The unit of `a * b` or `a / b`, or null when the result type is not one
+ * a property accepts. One side of `*` must be a <number>; dividing by a
+ * dimension needs the same unit on both sides (a <number>), because a
+ * <number> over a dimension is an inverted type. Each operand carries one
+ * unit, so a product of two dimensions is invalid even where a later
+ * division would cancel it.
+ */
+export function scaleUnit(op: '*' | '/', a: NumericResult, b: NumericResult): string | null {
+  if (op === '*') return a.unit !== '' && b.unit !== '' ? null : a.unit || b.unit;
+  if (b.unit === '') return a.unit;
+  return a.unit === b.unit ? '' : null;
+}
+
+/**
+ * The numbers a property accepts. A math result outside it clamps to the nearest bound,
+ * and an `integer` property rounds the result; the declaration stays valid.
+ */
+export interface MathRange {
+  integer: boolean;
+  max: number;
+  min: number;
+}
+
+const NON_NEGATIVE: MathRange = { integer: false, max: Infinity, min: 0 };
+const UNIT_INTERVAL: MathRange = { integer: false, max: 1, min: 0 };
+const FONT_WEIGHT: MathRange = { integer: false, max: 1000, min: 1 };
+const INTEGER: MathRange = { integer: true, max: Infinity, min: -Infinity };
+
+/**
+ * Native style keys whose property restricts the numbers it accepts. A key outside the table
+ * has no range. The keys are the ones a declaration produces, so a shorthand's longhands,
+ * React Native's own names (`paddingHorizontal`, `borderTopStartRadius`), and the logical
+ * names each have their own entry.
+ */
+const MATH_RANGES = {
+  blockSize: NON_NEGATIVE,
+  borderBottomEndRadius: NON_NEGATIVE,
+  borderBottomLeftRadius: NON_NEGATIVE,
+  borderBottomRightRadius: NON_NEGATIVE,
+  borderBottomStartRadius: NON_NEGATIVE,
+  borderBottomWidth: NON_NEGATIVE,
+  borderEndEndRadius: NON_NEGATIVE,
+  borderEndStartRadius: NON_NEGATIVE,
+  borderEndWidth: NON_NEGATIVE,
+  borderLeftWidth: NON_NEGATIVE,
+  borderRadius: NON_NEGATIVE,
+  borderRightWidth: NON_NEGATIVE,
+  borderStartEndRadius: NON_NEGATIVE,
+  borderStartStartRadius: NON_NEGATIVE,
+  borderStartWidth: NON_NEGATIVE,
+  borderTopEndRadius: NON_NEGATIVE,
+  borderTopLeftRadius: NON_NEGATIVE,
+  borderTopRightRadius: NON_NEGATIVE,
+  borderTopStartRadius: NON_NEGATIVE,
+  borderTopWidth: NON_NEGATIVE,
+  borderWidth: NON_NEGATIVE,
+  columnGap: NON_NEGATIVE,
+  flexBasis: NON_NEGATIVE,
+  flexGrow: NON_NEGATIVE,
+  flexShrink: NON_NEGATIVE,
+  fontSize: NON_NEGATIVE,
+  fontWeight: FONT_WEIGHT,
+  gap: NON_NEGATIVE,
+  height: NON_NEGATIVE,
+  inlineSize: NON_NEGATIVE,
+  lineHeight: NON_NEGATIVE,
+  maxBlockSize: NON_NEGATIVE,
+  maxHeight: NON_NEGATIVE,
+  maxInlineSize: NON_NEGATIVE,
+  maxWidth: NON_NEGATIVE,
+  minBlockSize: NON_NEGATIVE,
+  minHeight: NON_NEGATIVE,
+  minInlineSize: NON_NEGATIVE,
+  minWidth: NON_NEGATIVE,
+  opacity: UNIT_INTERVAL,
+  outlineWidth: NON_NEGATIVE,
+  padding: NON_NEGATIVE,
+  paddingBlock: NON_NEGATIVE,
+  paddingBlockEnd: NON_NEGATIVE,
+  paddingBlockStart: NON_NEGATIVE,
+  paddingBottom: NON_NEGATIVE,
+  paddingEnd: NON_NEGATIVE,
+  paddingHorizontal: NON_NEGATIVE,
+  paddingInline: NON_NEGATIVE,
+  paddingInlineEnd: NON_NEGATIVE,
+  paddingInlineStart: NON_NEGATIVE,
+  paddingLeft: NON_NEGATIVE,
+  paddingRight: NON_NEGATIVE,
+  paddingStart: NON_NEGATIVE,
+  paddingTop: NON_NEGATIVE,
+  paddingVertical: NON_NEGATIVE,
+  rowGap: NON_NEGATIVE,
+  width: NON_NEGATIVE,
+  zIndex: INTEGER,
+} satisfies Record<string, MathRange>;
+
+/** The range of a native style key, or `undefined` when the key accepts any number. Call it once per declaration, at build time. */
+export function mathRangeOf(key: string): MathRange | undefined {
+  // An own-property check keeps a key such as `constructor` from reading Object.prototype.
+  return Object.prototype.hasOwnProperty.call(MATH_RANGES, key)
+    ? MATH_RANGES[key as keyof typeof MATH_RANGES]
+    : undefined;
+}
+
+/** `value` rounded when the range is integer, then held between its bounds. */
+export function clampToRange(value: number, range: MathRange): number {
+  const n = range.integer ? Math.round(value) : value;
+  return n < range.min ? range.min : n > range.max ? range.max : n;
+}
+
+/** `r` held to the range when it is a number, a length, or a percentage; other units (angles, durations) pass through. */
+export function clampNumericResult(r: NumericResult, range: MathRange): NumericResult {
+  if (r.unit !== '' && r.unit !== 'px' && r.unit !== '%') return r;
+  return { unit: r.unit, value: clampToRange(r.value, range) };
 }
 
 /**

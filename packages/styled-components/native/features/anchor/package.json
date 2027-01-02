@@ -1,0 +1,8 @@
+{
+  "name": "styled-components-native-features-anchor",
+  "private": true,
+  "sideEffects": true,
+  "types": "../../../dist/native/features/anchor.d.ts",
+  "main": "../../dist/features/anchor",
+  "module": "../../dist/features/anchor.web.esm.js"
+}

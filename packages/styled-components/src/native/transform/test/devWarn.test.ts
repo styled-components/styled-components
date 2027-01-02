@@ -1,92 +1,15 @@
 import { Platform } from 'react-native';
 import {
+  getReactNativePlatformOS,
   getUserCallSite,
   resetWarningsForTest,
+  runWithWarningsSuppressed,
   warnIfAndroidSkew,
-  warnIfIosVerticalAlign,
+  warnIfIosGatedFilter,
   warnIfNativeCssVar,
-  warnIfSentinelLeak,
+  warnIfUnsupportedVerticalAlign,
+  warnOnce,
 } from '../dev';
-
-describe('warnIfSentinelLeak', () => {
-  let warnSpy: jest.SpyInstance;
-
-  beforeEach(() => {
-    resetWarningsForTest();
-    warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
-  });
-
-  afterEach(() => {
-    warnSpy.mockRestore();
-  });
-
-  it('warns when a sentinel is glued to a leading number (JS arithmetic leak)', () => {
-    warnIfSentinelLeak('paddingTop', '47\0sc:space.xl:55');
-    expect(warnSpy).toHaveBeenCalledTimes(1);
-    expect(warnSpy.mock.calls[0][0]).toMatch(/createTheme token was concatenated/);
-    expect(warnSpy.mock.calls[0][0]).toMatch(/paddingTop/);
-  });
-
-  it('warns when a sentinel is glued to an ident (string concat leak)', () => {
-    warnIfSentinelLeak('color', 'red\0sc:colors.fg:#000');
-    expect(warnSpy).toHaveBeenCalledTimes(1);
-  });
-
-  it('warns when two sentinels are glued without a separator', () => {
-    warnIfSentinelLeak('border', '\0sc:a:1\0sc:b:2');
-    expect(warnSpy).toHaveBeenCalledTimes(1);
-  });
-
-  it('does NOT warn for a clean single sentinel at index 0', () => {
-    warnIfSentinelLeak('color', '\0sc:colors.fg:#000');
-    expect(warnSpy).not.toHaveBeenCalled();
-  });
-
-  it('does NOT warn for sentinels separated by whitespace (e.g. border shorthand)', () => {
-    warnIfSentinelLeak('border', '\0sc:borderWidth.hairline:1px solid \0sc:colors.ink:#000');
-    expect(warnSpy).not.toHaveBeenCalled();
-  });
-
-  it('does NOT warn for sentinels separated by comma (multi-value contexts)', () => {
-    warnIfSentinelLeak(
-      'boxShadow',
-      '0 1px 2px \0sc:colors.shadow:#000,0 4px 8px \0sc:colors.shadowDeep:#000'
-    );
-    expect(warnSpy).not.toHaveBeenCalled();
-  });
-
-  it('does NOT warn for sentinels inside a function call (preceded by paren)', () => {
-    warnIfSentinelLeak('color', 'rgb(\0sc:colors.r:128, 0, 0)');
-    expect(warnSpy).not.toHaveBeenCalled();
-  });
-
-  it('does NOT warn for non-string values', () => {
-    warnIfSentinelLeak('padding', 16);
-    warnIfSentinelLeak('opacity', 0.5 as any);
-    warnIfSentinelLeak('width', null as any);
-    warnIfSentinelLeak('flex', undefined as any);
-    expect(warnSpy).not.toHaveBeenCalled();
-  });
-
-  it('does NOT warn for plain strings without sentinels', () => {
-    warnIfSentinelLeak('color', 'red');
-    warnIfSentinelLeak('padding', '47px');
-    warnIfSentinelLeak('background', 'linear-gradient(to right, red, blue)');
-    expect(warnSpy).not.toHaveBeenCalled();
-  });
-
-  it('warns at most once per prop key', () => {
-    warnIfSentinelLeak('paddingTop', '47\0sc:space.xl:55');
-    warnIfSentinelLeak('paddingTop', '99\0sc:space.lg:34');
-    expect(warnSpy).toHaveBeenCalledTimes(1);
-  });
-
-  it('warns separately for distinct prop keys', () => {
-    warnIfSentinelLeak('paddingTop', '47\0sc:space.xl:55');
-    warnIfSentinelLeak('marginLeft', '99\0sc:space.lg:34');
-    expect(warnSpy).toHaveBeenCalledTimes(2);
-  });
-});
 
 describe('warnIfAndroidSkew', () => {
   const realOS = Platform.OS;
@@ -102,7 +25,7 @@ describe('warnIfAndroidSkew', () => {
     Object.defineProperty(Platform, 'OS', { value: realOS, configurable: true });
   });
 
-  function setPlatform(os: 'ios' | 'android' | 'web'): void {
+  function setPlatform(os: 'ios' | 'android' | 'web' | 'windows' | 'macos'): void {
     Object.defineProperty(Platform, 'OS', { value: os, configurable: true });
   }
 
@@ -169,7 +92,7 @@ describe('warnIfAndroidSkew', () => {
   });
 });
 
-describe('warnIfIosVerticalAlign', () => {
+describe('warnIfUnsupportedVerticalAlign', () => {
   const realOS = Platform.OS;
   let warnSpy: jest.SpyInstance;
 
@@ -183,13 +106,13 @@ describe('warnIfIosVerticalAlign', () => {
     Object.defineProperty(Platform, 'OS', { value: realOS, configurable: true });
   });
 
-  function setPlatform(os: 'ios' | 'android' | 'web'): void {
+  function setPlatform(os: 'ios' | 'android' | 'web' | 'windows' | 'macos'): void {
     Object.defineProperty(Platform, 'OS', { value: os, configurable: true });
   }
 
   it('warns when middle is set on iOS', () => {
     setPlatform('ios');
-    warnIfIosVerticalAlign('middle');
+    warnIfUnsupportedVerticalAlign('middle');
     expect(warnSpy).toHaveBeenCalledTimes(1);
     expect(warnSpy.mock.calls[0][0]).toMatch(/`vertical-align: middle` has no effect on iOS/);
     expect(warnSpy.mock.calls[0][0]).toMatch(/`<Text>` or `<TextInput>`/);
@@ -199,36 +122,153 @@ describe('warnIfIosVerticalAlign', () => {
 
   it('warns for top and bottom too', () => {
     setPlatform('ios');
-    warnIfIosVerticalAlign('top');
-    warnIfIosVerticalAlign('bottom');
+    warnIfUnsupportedVerticalAlign('top');
+    warnIfUnsupportedVerticalAlign('bottom');
     expect(warnSpy).toHaveBeenCalledTimes(2);
   });
 
   it('does NOT warn for the default `auto` value', () => {
     setPlatform('ios');
-    warnIfIosVerticalAlign('auto');
+    warnIfUnsupportedVerticalAlign('auto');
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
   it('does NOT warn on Android', () => {
     setPlatform('android');
-    warnIfIosVerticalAlign('middle');
+    warnIfUnsupportedVerticalAlign('middle');
     expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('warns when middle is set on Windows', () => {
+    setPlatform('windows');
+    warnIfUnsupportedVerticalAlign('middle');
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0][0]).toMatch(/`vertical-align: middle` has no effect on Windows/);
+  });
+
+  it('warns when middle is set on macOS', () => {
+    setPlatform('macos');
+    warnIfUnsupportedVerticalAlign('middle');
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0][0]).toMatch(/`vertical-align: middle` has no effect on macOS/);
   });
 
   it('does NOT warn on web', () => {
     setPlatform('web');
-    warnIfIosVerticalAlign('middle');
+    warnIfUnsupportedVerticalAlign('middle');
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
   it('dedupes per value so each distinct value warns once', () => {
     setPlatform('ios');
-    warnIfIosVerticalAlign('middle');
-    warnIfIosVerticalAlign('middle');
-    warnIfIosVerticalAlign('bottom');
-    warnIfIosVerticalAlign('bottom');
+    warnIfUnsupportedVerticalAlign('middle');
+    warnIfUnsupportedVerticalAlign('middle');
+    warnIfUnsupportedVerticalAlign('bottom');
+    warnIfUnsupportedVerticalAlign('bottom');
     expect(warnSpy).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('warnIfIosGatedFilter and getReactNativePlatformOS', () => {
+  const realOS = Platform.OS;
+  let warnSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    resetWarningsForTest();
+    warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    warnSpy.mockRestore();
+    Object.defineProperty(Platform, 'OS', { value: realOS, configurable: true });
+  });
+
+  function setPlatform(os: 'ios' | 'android' | 'web' | 'windows' | 'macos'): void {
+    Object.defineProperty(Platform, 'OS', { value: os, configurable: true });
+  }
+
+  // Filter Effects 1, 5: "Name: filter / Value: none | <filter-value-list> /
+  // Initial: none". iOS and macOS gate non-brightness/opacity functions behind
+  // the experimental release level; Windows does not render filter chains yet.
+  it('warns on gated filter functions on iOS and macOS, but not brightness() or opacity()', () => {
+    setPlatform('ios');
+    warnIfIosGatedFilter('blur(4px)');
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0][0]).toMatch(/iOS does not render/);
+
+    setPlatform('macos');
+    warnIfIosGatedFilter('blur(4px)');
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+    expect(warnSpy.mock.calls[1][0]).toMatch(/macOS does not render/);
+
+    warnSpy.mockClear();
+    warnIfIosGatedFilter('brightness(1.2) opacity(0.8)');
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('warns on any filter function chain on Windows, including brightness(), and ignores none', () => {
+    setPlatform('windows');
+    warnIfIosGatedFilter('blur(4px)');
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0][0]).toMatch(/`filter: blur\(4px\)` has no effect on Windows/);
+
+    warnIfIosGatedFilter('brightness(1.2)');
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+    expect(warnSpy.mock.calls[1][0]).toMatch(
+      /`filter: brightness\(1\.2\)` has no effect on Windows/
+    );
+
+    warnIfIosGatedFilter('none');
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('does NOT warn on Android, web, gtk, or linux', () => {
+    setPlatform('android');
+    warnIfIosGatedFilter('blur(4px)');
+    setPlatform('web');
+    warnIfIosGatedFilter('blur(4px)');
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'gtk' });
+    warnIfIosGatedFilter('blur(4px) drop-shadow(0 2px 4px black)');
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'linux' });
+    warnIfIosGatedFilter('blur(4px)');
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('warns on vertical-align on gtk, but not on generic linux', () => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'gtk' });
+    warnIfUnsupportedVerticalAlign('middle');
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0][0]).toMatch(/Linux \(GTK\)/);
+
+    warnSpy.mockClear();
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'linux' });
+    warnIfUnsupportedVerticalAlign('middle');
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('reads dynamic Platform.OS updates without re-resolving react-native Platform', () => {
+    const rn = require('react-native');
+    const realPlatform = Platform;
+    let platformGetterCalls = 0;
+    const descriptor = Object.getOwnPropertyDescriptor(rn, 'Platform');
+    Object.defineProperty(rn, 'Platform', {
+      configurable: true,
+      get() {
+        platformGetterCalls++;
+        return realPlatform;
+      },
+    });
+    try {
+      Object.defineProperty(realPlatform, 'OS', { configurable: true, value: 'ios' });
+      expect(getReactNativePlatformOS()).toBe('ios');
+      Object.defineProperty(realPlatform, 'OS', { configurable: true, value: 'windows' });
+      expect(getReactNativePlatformOS()).toBe('windows');
+      Object.defineProperty(realPlatform, 'OS', { configurable: true, value: 'android' });
+      expect(getReactNativePlatformOS()).toBe('android');
+      expect(platformGetterCalls).toBeLessThanOrEqual(1);
+    } finally {
+      if (descriptor) Object.defineProperty(rn, 'Platform', descriptor);
+    }
   });
 });
 
@@ -351,5 +391,33 @@ describe('warning call-site picker', () => {
       '    at userComponent (/Users/me/bundles/app/Card.tsx:5:1)',
     ].join('\n');
     expect(getUserCallSite(stack)).toBe('at userComponent (/Users/me/bundles/app/Card.tsx:5:1)');
+  });
+});
+
+describe('cross-bundle warnSuppressed singleton', () => {
+  it('stores suppression state on globalThis via Symbol.for', () => {
+    const sym = Symbol.for('styled-components.native.warnSuppressed');
+    const g = globalThis as Record<symbol, boolean | undefined>;
+    expect(g[sym]).toBeFalsy();
+    runWithWarningsSuppressed(() => {
+      expect(g[sym]).toBe(true);
+    });
+    expect(g[sym]).toBe(false);
+  });
+
+  it('honors external globalThis suppression when warnOnce runs', () => {
+    resetWarningsForTest();
+    const sym = Symbol.for('styled-components.native.warnSuppressed');
+    const g = globalThis as Record<symbol, boolean | undefined>;
+    const spy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const prev = g[sym];
+    g[sym] = true;
+    try {
+      warnOnce('test-cross-bundle-suppressed', 'should not print');
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      g[sym] = prev;
+      spy.mockRestore();
+    }
   });
 });

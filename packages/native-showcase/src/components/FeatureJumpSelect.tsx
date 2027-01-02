@@ -3,13 +3,13 @@ import React from 'react';
 import {
   FlatList,
   ListRenderItem,
-  Modal,
   NativeSyntheticEvent,
   StyleSheet,
   TextInputKeyPressEventData,
+  useColorScheme,
 } from 'react-native';
 import styled from 'styled-components/native';
-import { theme as t } from '@/theme/tokens';
+import { darkTheme, lightTheme, theme as t } from '@/theme/tokens';
 
 // Match the Rail chrome's `light-dark()` palette so theme switches repaint
 // without a full React re-render. createTheme leaves flatten to literal hex
@@ -81,7 +81,9 @@ const Chevron = styled(Feather).attrs({
 })``;
 
 const ModalRoot = styled.View`
-  flex: 1;
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
   justify-content: flex-end;
 `;
 
@@ -204,6 +206,8 @@ function filterGroups(
 }
 
 export function FeatureJumpSelect({ groups, onJump }: Props) {
+  const scheme = useColorScheme() ?? 'light';
+  const placeholderColor = scheme === 'dark' ? darkTheme.colors.fgFaint : lightTheme.colors.fgFaint;
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState('');
   const [highlight, setHighlight] = React.useState(0);
@@ -341,7 +345,7 @@ export function FeatureJumpSelect({ groups, onJump }: Props) {
           );
         }}
       </Trigger>
-      <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
+      {open ? (
         <ModalRoot>
           <BackdropPress
             style={StyleSheet.absoluteFill}
@@ -357,7 +361,7 @@ export function FeatureJumpSelect({ groups, onJump }: Props) {
                 autoCorrect={false}
                 autoFocus
                 placeholder="Jump to feature"
-                placeholderTextColor={C.fgFaint}
+                placeholderTextColor={placeholderColor}
                 returnKeyType="go"
                 value={query}
                 onChangeText={setQuery}
@@ -387,7 +391,7 @@ export function FeatureJumpSelect({ groups, onJump }: Props) {
             )}
           </Sheet>
         </ModalRoot>
-      </Modal>
+      ) : null}
     </>
   );
 }

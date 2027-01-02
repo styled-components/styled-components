@@ -1,6 +1,6 @@
 <div align="center">
   <a href="https://styled-components.com">
-    <img alt="styled-components" src="https://raw.githubusercontent.com/styled-components/brand/master/styled-components.png" height="150px" />
+    <img alt="styled-components" src="https://avatars.githubusercontent.com/u/20658825?s=400&u=e386117d62848eae15917bd2d0b85685953356c3&v=4" height="150px" />
   </a>
 </div>
 
@@ -13,7 +13,7 @@
   <br />
   <br />
   <a href="https://www.npmjs.com/package/styled-components"><img src="https://img.shields.io/npm/dm/styled-components.svg" alt="npm downloads"></a>
-  <a href="https://bundlephobia.com/result?p=styled-components" title="styled-components latest minified+gzip size"><img src="https://badgen.net/bundlephobia/minzip/styled-components" alt="gzip size"></a>
+  <a href="https://bundlephobia.com/result?p=styled-components" title="styled-components latest minified+gzip size"><img src="https://img.shields.io/bundlejs/size/styled-components" alt="gzip size"></a>
 </div>
 
 ---
@@ -27,7 +27,7 @@ Style React components with real CSS, scoped automatically and delivered only wh
 - **Works everywhere React runs.** Server components, client components, streaming SSR, and React Native: same API, automatic runtime detection.
 - **Full CSS, no compromises.** Media queries, pseudo-selectors, nesting, keyframes, global styles. If CSS supports it, so does styled-components.
 - **TypeScript-first.** Built-in types ship with the package. Props flow through to your styles with full inference: no `@types` install, no manual generics.
-- **<13kB gzipped.** Small enough to disappear in your bundle. No build plugin required.
+- **Small.** The badge above shows the current minified and gzipped size. No build plugin required.
 
 ## Install
 
@@ -116,7 +116,7 @@ const Input = styled.input`
 
 ### Vendor prefixes
 
-CSS is emitted unprefixed by default. To support browsers that require prefixes for CSS such as `appearance`, `user-select`, or `::placeholder`, add the opt-in `prefixPlugin` at the relevant subtree:
+CSS is emitted unprefixed by default. To support browsers that require prefixes for CSS such as `appearance`, `user-select`, or `backdrop-filter`, add the opt-in `prefixPlugin` at the relevant subtree:
 
 ```tsx
 import { StyleSheetManager } from 'styled-components';
@@ -127,7 +127,7 @@ import { prefixPlugin } from 'styled-components/plugins';
 </StyleSheetManager>;
 ```
 
-The included prefix set targets Chrome 45, Firefox 36, Safari and iOS 9, and Edge 12, matching the browser floor for the JavaScript APIs required by React. For a different set, declare both the prefixed and standard forms yourself, or extend the plugin with one of your own:
+The included prefix set targets Chrome 80+, Edge 80+, Safari and iOS 13.1+, and Firefox 74+, matching the React 19 and ES2020 browser floor. For a different set, declare both the prefixed and standard forms yourself, or extend the plugin with one of your own:
 
 ```tsx
 import { StyleSheetManager } from 'styled-components';
@@ -153,6 +153,24 @@ const projectPrefixes: SCPlugin = {
 `SCPlugin`, `DeclResult`, `DeclTransform`, and `SelectorTransform` are exported only from `styled-components/plugins`, not the package root. Plugins apply left to right: a later `decl` runs on every declaration an earlier plugin emitted, so returning `undefined` on the miss path is what keeps a custom plugin cheap. Skip properties that already start with `-`, as `prefixPlugin` does, and plugins can compose in either order without double-prefixing. The full hook contract is documented under [authoring custom plugins](https://styled-components.com/docs/v7#authoring-custom-plugins).
 
 The `enableVendorPrefixes` prop from v6 has been removed in favor of this plugin.
+
+### Plugins in server components
+
+In server components, a `StyleSheetManager` applies to exactly the components rendered inside it. A manager in a Next.js layout styles only the layout's own markup, not its pages. To give every server component the same plugins, call `configureServerStyles` once at the top level of your root layout file:
+
+```tsx
+// app/layout.tsx
+import { configureServerStyles } from 'styled-components';
+import { rtlPlugin } from 'styled-components/plugins';
+
+configureServerStyles({ plugins: [rtlPlugin] });
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  // ...
+}
+```
+
+The call is a plain statement, not a component, so it reaches every page, nested layout, and client-side navigation, including pages prerendered at build time. Make one call per app. A `StyleSheetManager` in a server component starts from these plugins; `plugins={[]}` drops them for its subtree. Client components take their plugins from a `StyleSheetManager` rendered on the client.
 
 ### Animations
 
@@ -206,7 +224,7 @@ const Card = styled.div`
 ```tsx
 import styled, { createTheme, ThemeProvider } from 'styled-components';
 
-const { theme, GlobalStyle: ThemeVars } = createTheme({
+const theme = createTheme({
   colors: {
     fg: 'palevioletred',
     bg: 'white',
@@ -222,10 +240,11 @@ const Card = styled.div`
   padding: ${theme.space.md};
 `;
 
-// Render <ThemeVars /> at the root to emit the CSS variable declarations
-// Pass the theme to ThemeProvider for stable hashes
-<ThemeProvider theme={theme}>
-  <ThemeVars />
+// theme.GlobalStyle emits the CSS variable declarations (:root { --sc-colors-fg: palevioletred; ... }).
+// It reads its values from the ThemeProvider above it, so give the provider a plain
+// theme object: theme.raw is the original tokens, and a dark variant with the same shape works too.
+<ThemeProvider theme={theme.raw}>
+  <theme.GlobalStyle />
   <Card>Token-driven content</Card>
 </ThemeProvider>;
 ```
@@ -312,7 +331,7 @@ const PasswordInput = styled.input.attrs({
 `;
 ```
 
-The function form receives a second `ast` argument for bridging declarations or theme tokens into props on third-party components. `peek` reads a value; `pop` reads and removes it from the rendered style. Both accept either a CSS property name or a typed dot-separated theme path:
+The function form receives a second `ast` argument for bridging declarations or theme tokens into props on third-party components. `peek` reads a value; `pop` reads and removes it from the rendered style. Both accept either a property name or a typed dot-separated theme path. A property name may be written in kebab-case (`accent-color`) or camelCase (`accentColor`) on every platform:
 
 ```tsx
 import { Path } from 'react-native-svg';
@@ -338,7 +357,7 @@ Both methods take an optional fallback as the second argument, returned when the
 
 ## Community
 
-[Contributing guidelines](./CONTRIBUTING.md) | [Code of Conduct](./CODE_OF_CONDUCT.md) | [awesome-styled-components](https://github.com/styled-components/awesome-styled-components)
+[Contributing guidelines](https://github.com/styled-components/styled-components/blob/main/CONTRIBUTING.md) | [Code of Conduct](https://github.com/styled-components/styled-components/blob/main/CODE_OF_CONDUCT.md) | [awesome-styled-components](https://github.com/styled-components/awesome-styled-components)
 
 ## Contributors
 
@@ -346,21 +365,13 @@ This project exists thanks to all the people who contribute.
 
 <a href="https://github.com/styled-components/styled-components/graphs/contributors"><img src="https://opencollective.com/styled-components/contributors.svg?width=890" /></a>
 
-## Backers
+## Fundraising
 
-Thank you to all our backers! [[Become a backer](https://opencollective.com/styled-components#backer)]
-
-<a href="https://opencollective.com/styled-components#backers" target="_blank"><img src="https://opencollective.com/styled-components/backers.svg?width=890"></a>
-
-## Sponsors
-
-Support this project by becoming a sponsor. [[Become a sponsor](https://opencollective.com/styled-components#sponsor)]
-
-<a href="https://opencollective.com/styled-components#sponsors" target="_blank"><img src="https://opencollective.com/styled-components/sponsors.svg?width=890"></a>
+Thank you to all past sponsors of the library. At this time our fundraising has largely collapsed and we are [seeking new backers](https://opencollective.com/styled-component) to help support the continued development of styled-components. If you love what we're doing and want to help, please chip in whatever you can and ideally ask your employer to sponsor.
 
 ## Acknowledgements
 
-This project builds on earlier work by Charlie Somerville, Nik Graf, Sunil Pai, Michael Chan, Andrey Popp, Jed Watson, and Andrey Sitnik. Special thanks to [@okonet](https://github.com/okonet) for the logo.
+This project builds on earlier work by Charlie Somerville, Nik Graf, Sunil Pai, Michael Chan, Andrey Popp, Jed Watson, and Andrey Sitnik. Special thanks to [@okonet](https://github.com/okonet) for the original logo.
 
 ## License
 

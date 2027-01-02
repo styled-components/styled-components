@@ -1,0 +1,8 @@
+{
+  "name": "styled-components-native-features",
+  "private": true,
+  "sideEffects": true,
+  "types": "../../dist/native/features/index.d.ts",
+  "main": "../dist/features/index",
+  "module": "../dist/features/index.web.esm.js"
+}

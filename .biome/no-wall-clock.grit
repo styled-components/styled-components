@@ -1,0 +1,20 @@
+or {
+  `$fn($args)` where {
+    $fn <: or {
+      `Date.now`,
+      `$_.Date.now`,
+      `performance.now`,
+      `$_.performance.now`,
+      `process.cpuUsage`,
+      `$_.process.cpuUsage`,
+      `process.hrtime`,
+      `$_.process.hrtime`,
+      `process.hrtime.bigint`,
+      `$_.process.hrtime.bigint`
+    }
+  },
+  `new Date()`,
+  `new Date`
+} as $read where {
+  register_diagnostic(span=$read, message="A test that reads the clock fails on a busy machine. Use expectLinearGrowth from src/test/growth.ts, or assert the behavior directly.")
+}

@@ -1,19 +1,37 @@
 import { resetWarningsForTest } from '../../dev';
-import { describeOnRnWeb } from '../../describeOnRnWeb';
+import { camelize } from '../../../camelize';
 import { transformDecl } from '../../index';
 import { tokenize } from '../../tokenize';
 import { TokenKind } from '../../tokens';
 import { staticColorFunctionToHex } from '../colorMath';
 import { CORNER_SQUARE_SENTINEL_KEY } from '../cornerShape';
 import { parseLinearEasing } from '../linearEasing';
-import { resolveStaticMathFunction } from '../mathFns';
+import { expandBareParens, resolveStaticMathFunction } from '../mathFns';
 import { buildResolver } from '../resolvers';
+import { coerceRawValue } from '../../units';
 import {
   __resetGenericFamilyCacheForTest,
   isGenericFamily,
   resolveGenericFamily,
 } from '../genericFamily';
 import { Platform } from 'react-native';
+
+/** The declaration `transformDecl` returns and the first line of each warning it printed, with the warning dedupe reset first. */
+function transformWithWarnings(prop: string, value: string) {
+  resetWarningsForTest();
+  const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  try {
+    const output = transformDecl(prop, value);
+    const warnings = warnSpy.mock.calls.map(call => String(call[0]).split('\n')[0]);
+    return { output, warnings };
+  } finally {
+    warnSpy.mockRestore();
+  }
+}
+
+/** The warning for a math function no resolver can build. */
+const unresolvableMathWarning = (prop: string, value: string) =>
+  `[sc] the value "${value}" for "${prop}" is a math function React Native cannot resolve, so the declaration was ignored. Give every operand the same type, and put font-relative or viewport operands in calc(), min(), max() or clamp().`;
 
 describe('logical properties spec compliance (CSS Logical Properties Level 1 §4)', () => {
   // Spec source: https://drafts.csswg.org/css-logical-1/
@@ -31,29 +49,29 @@ describe('logical properties spec compliance (CSS Logical Properties Level 1 §4
 
     it('margin-inline single value applies to both edges', () => {
       expect(transformDecl('margin-inline', '10px')).toEqual({
-        marginStart: 10,
-        marginEnd: 10,
+        marginInlineStart: 10,
+        marginInlineEnd: 10,
       });
     });
 
     it('margin-inline two values: start, end', () => {
       expect(transformDecl('margin-inline', '10px 20px')).toEqual({
-        marginStart: 10,
-        marginEnd: 20,
+        marginInlineStart: 10,
+        marginInlineEnd: 20,
       });
     });
 
     it('margin-block single value applies to both edges', () => {
       expect(transformDecl('margin-block', '8px')).toEqual({
-        marginTop: 8,
-        marginBottom: 8,
+        marginBlockStart: 8,
+        marginBlockEnd: 8,
       });
     });
 
     it('margin-block two values: start, end', () => {
       expect(transformDecl('margin-block', '8px 12px')).toEqual({
-        marginTop: 8,
-        marginBottom: 12,
+        marginBlockStart: 8,
+        marginBlockEnd: 12,
       });
     });
   });
@@ -61,29 +79,29 @@ describe('logical properties spec compliance (CSS Logical Properties Level 1 §4
   describe('§4.4 padding-block / padding-inline shorthands', () => {
     it('padding-inline single value', () => {
       expect(transformDecl('padding-inline', '5%')).toEqual({
-        paddingStart: '5%',
-        paddingEnd: '5%',
+        paddingInlineStart: '5%',
+        paddingInlineEnd: '5%',
       });
     });
 
     it('padding-inline two values', () => {
       expect(transformDecl('padding-inline', '5% 10%')).toEqual({
-        paddingStart: '5%',
-        paddingEnd: '10%',
+        paddingInlineStart: '5%',
+        paddingInlineEnd: '10%',
       });
     });
 
     it('padding-block single value', () => {
       expect(transformDecl('padding-block', '4px')).toEqual({
-        paddingTop: 4,
-        paddingBottom: 4,
+        paddingBlockStart: 4,
+        paddingBlockEnd: 4,
       });
     });
 
     it('padding-block two values', () => {
       expect(transformDecl('padding-block', '4px 8px')).toEqual({
-        paddingTop: 4,
-        paddingBottom: 8,
+        paddingBlockStart: 4,
+        paddingBlockEnd: 8,
       });
     });
   });
@@ -204,18 +222,6 @@ describe('logical properties spec compliance (CSS Logical Properties Level 1 §4
       expect(transformDecl('inset-inline-end', '0')).toEqual({ insetInlineEnd: 0 });
     });
   });
-
-  describeOnRnWeb(() => {
-    // Logical shorthands lower to RN style keys Yoga / rn-web both accept.
-    // The browser-facing CSS layer is unchanged; parity keeps omni-bundle
-    // widgets honest.
-    it('margin-inline shorthand matches native expansion', () => {
-      expect(transformDecl('margin-inline', '10px 20px')).toEqual({
-        marginStart: 10,
-        marginEnd: 20,
-      });
-    });
-  });
 });
 
 describe('static math functions', () => {
@@ -285,43 +291,11 @@ describe('static math functions', () => {
     expect(out.color).toMatch(/^#[0-9a-f]{6,8}$/i);
   });
 
-  describeOnRnWeb(() => {
-    // Layout-dependent math arms stay raw so the browser's used-value
-    // pipeline runs at the correct moment (containing block known,
-    // viewport / container measured). Unitless static results are the
-    // exception: CSS rejects `width: 100` as a unitless number, but
-    // RN's convention is "numbers are pixels". Fold those so the
-    // rn-web cell matches the native cell.
-
-    it('passes calc() over absolute lengths through unchanged', () => {
-      expect(transformDecl('width', 'calc(100px + 20px)')).toEqual({
-        width: 'calc(100px + 20px)',
-      });
-    });
-
-    it('passes min / max / clamp over lengths through unchanged', () => {
-      expect(transformDecl('width', 'min(100px, 200px)')).toEqual({ width: 'min(100px, 200px)' });
-      expect(transformDecl('width', 'max(100px, 200px)')).toEqual({ width: 'max(100px, 200px)' });
-      expect(transformDecl('width', 'clamp(100px, 150px, 200px)')).toEqual({
-        width: 'clamp(100px, 150px, 200px)',
-      });
-    });
-
-    it('passes mixed-unit calc() with viewport / container arms through', () => {
-      expect(transformDecl('width', 'calc(100% - 20px)')).toEqual({
-        width: 'calc(100% - 20px)',
-      });
-      expect(transformDecl('width', 'min(70vw, 360px)')).toEqual({
-        width: 'min(70vw, 360px)',
-      });
-    });
-
-    it('folds unitless math fns to numeric pixels (RN convention)', () => {
-      expect(transformDecl('width', 'pow(8, 2)')).toEqual({ width: 64 });
-      expect(transformDecl('width', 'hypot(60, 80)')).toEqual({ width: 100 });
-      expect(transformDecl('width', 'abs(-180)')).toEqual({ width: 180 });
-      expect(transformDecl('width', 'mod(127, 30)')).toEqual({ width: 7 });
-    });
+  it('folds unitless math fns to numeric pixels (RN convention)', () => {
+    expect(transformDecl('width', 'pow(8, 2)')).toEqual({ width: 64 });
+    expect(transformDecl('width', 'hypot(60, 80)')).toEqual({ width: 100 });
+    expect(transformDecl('width', 'abs(-180)')).toEqual({ width: 180 });
+    expect(transformDecl('width', 'mod(127, 30)')).toEqual({ width: 7 });
   });
 });
 
@@ -348,57 +322,46 @@ describe('Math L4 spec compliance (CSS Values 4 §10.3-§10.6)', () => {
       expect(transformDecl('width', 'round(nearest, 10.4px, 1px)')).toEqual({ width: 10 });
     });
 
+    // A negative result has no range to clamp to on margin-top, so these rows read the rounding itself.
     it('rounds up regardless of magnitude with strategy `up`', () => {
       expect(transformDecl('width', 'round(up, 10.1px, 1px)')).toEqual({ width: 11 });
-      expect(transformDecl('width', 'round(up, -10.9px, 1px)')).toEqual({ width: -10 });
+      expect(transformDecl('margin-top', 'round(up, -10.9px, 1px)')).toEqual({ marginTop: -10 });
     });
 
     it('rounds down regardless of magnitude with strategy `down`', () => {
       expect(transformDecl('width', 'round(down, 10.9px, 1px)')).toEqual({ width: 10 });
-      expect(transformDecl('width', 'round(down, -10.1px, 1px)')).toEqual({ width: -11 });
+      expect(transformDecl('margin-top', 'round(down, -10.1px, 1px)')).toEqual({ marginTop: -11 });
     });
 
     it('rounds toward zero with strategy `to-zero`', () => {
       expect(transformDecl('width', 'round(to-zero, 10.9px, 1px)')).toEqual({ width: 10 });
-      expect(transformDecl('width', 'round(to-zero, -10.9px, 1px)')).toEqual({ width: -10 });
+      expect(transformDecl('margin-top', 'round(to-zero, -10.9px, 1px)')).toEqual({
+        marginTop: -10,
+      });
     });
 
-    it('defers (string passthrough) on unknown strategy keyword', () => {
-      const out = transformDecl('width', 'round(banana, 10px, 1px)');
-      expect(typeof out.width).toBe('string');
-      expect(out.width).toContain('round(');
-    });
-
-    it('defers (string passthrough) on mismatched units', () => {
-      const out = transformDecl('width', 'round(10px, 1deg)');
-      expect(typeof out.width).toBe('string');
-    });
-
-    // "otherwise, omitting B is a syntax error."
-    it('defers (string passthrough) when A is a <length> and B is omitted', () => {
-      const out = transformDecl('width', 'round(7.3px)');
-      expect(typeof out.width).toBe('string');
-      expect(out.width).toContain('round(');
-    });
-
-    // "All math functions perform type checking on their arguments." A
-    // number A combined with a typed B yields a type mismatch.
-    it('defers (string passthrough) when A is a <number> and B is a <length>', () => {
-      const out = transformDecl('width', 'round(7, 1px)');
-      expect(typeof out.width).toBe('string');
-    });
-
-    it('defers (string passthrough) when A is a <length> and B is a <number>', () => {
-      const out = transformDecl('width', 'round(7px, 1)');
-      expect(typeof out.width).toBe('string');
+    // A value the fold rejects and no resolver can build drops with a warning.
+    it.each([
+      ['an unknown strategy keyword', 'round(banana, 10px, 1px)'],
+      ['mismatched units', 'round(10px, 1deg)'],
+      // "otherwise, omitting B is a syntax error."
+      ['a <length> A with B omitted', 'round(7.3px)'],
+      // "All math functions perform type checking on their arguments." A
+      // number A combined with a typed B yields a type mismatch.
+      ['a <number> A and a <length> B', 'round(7, 1px)'],
+      ['a <length> A and a <number> B', 'round(7px, 1)'],
+    ])('drops the declaration on %s: %s', (_label, value) => {
+      expect(transformWithWarnings('width', value)).toEqual({
+        output: {},
+        warnings: [unresolvableMathWarning('width', value)],
+      });
     });
 
     // Section 10.3 strategy keyword for `line-width`: A is "snapped as a
     // line width" using the device pixel ratio. The no-B form is
     // polyfilled via a runtime resolver that reads
     // env.media.pixelRatio. The with-B form (round-to-nearest then snap)
-    // is not implemented; it falls through to string passthrough so the
-    // value is observable as authored, without a misleading dev warn.
+    // is not implemented and no resolver builds it, so it drops with a warning.
     it('round(line-width, A): no warn, emits a value buildResolver can fold (snap-as-line-width)', () => {
       resetWarningsForTest();
       const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -413,10 +376,11 @@ describe('Math L4 spec compliance (CSS Values 4 §10.3-§10.6)', () => {
       }
     });
 
-    it('round(line-width, A, B): with-B form is not implemented; falls through as string', () => {
-      const out = transformDecl('width', 'round(line-width, 1.5px, 1px)');
-      expect(typeof out.width).toBe('string');
-      expect(out.width).toContain('round(');
+    it('round(line-width, A, B): with-B form is not implemented; drops with a warning', () => {
+      expect(transformWithWarnings('width', 'round(line-width, 1.5px, 1px)')).toEqual({
+        output: {},
+        warnings: [unresolvableMathWarning('width', 'round(line-width, 1.5px, 1px)')],
+      });
     });
   });
 
@@ -426,14 +390,15 @@ describe('Math L4 spec compliance (CSS Values 4 §10.3-§10.6)', () => {
       expect(transformDecl('width', 'mod(7px, 3px)')).toEqual({ width: 1 });
       // -7 mod 3 = 2 (sign of B)
       expect(transformDecl('width', 'mod(-7px, 3px)')).toEqual({ width: 2 });
-      // 7 mod -3 = -2 (sign of B)
-      expect(transformDecl('width', 'mod(7px, -3px)')).toEqual({ width: -2 });
+      // 7 mod -3 = -2 (sign of B); margin-top has no range to clamp it to
+      expect(transformDecl('margin-top', 'mod(7px, -3px)')).toEqual({ marginTop: -2 });
     });
 
-    it('defers (string passthrough) when B is zero', () => {
-      const out = transformDecl('width', 'mod(7px, 0px)');
-      expect(typeof out.width).toBe('string');
-      expect(out.width).toContain('mod(');
+    it('drops the declaration with a warning when B is zero', () => {
+      expect(transformWithWarnings('width', 'mod(7px, 0px)')).toEqual({
+        output: {},
+        warnings: [unresolvableMathWarning('width', 'mod(7px, 0px)')],
+      });
     });
   });
 
@@ -441,16 +406,17 @@ describe('Math L4 spec compliance (CSS Values 4 §10.3-§10.6)', () => {
     // "rem(A, B) ... result has the sign of A"
     it('returns a result with the sign of A (JS remainder)', () => {
       expect(transformDecl('width', 'rem(7px, 3px)')).toEqual({ width: 1 });
-      // -7 rem 3 = -1 (sign of A)
-      expect(transformDecl('width', 'rem(-7px, 3px)')).toEqual({ width: -1 });
+      // -7 rem 3 = -1 (sign of A); margin-top has no range to clamp it to
+      expect(transformDecl('margin-top', 'rem(-7px, 3px)')).toEqual({ marginTop: -1 });
       // 7 rem -3 = 1 (sign of A)
       expect(transformDecl('width', 'rem(7px, -3px)')).toEqual({ width: 1 });
     });
 
-    it('defers (string passthrough) when B is zero', () => {
-      const out = transformDecl('width', 'rem(7px, 0px)');
-      expect(typeof out.width).toBe('string');
-      expect(out.width).toContain('rem(');
+    it('drops the declaration with a warning when B is zero', () => {
+      expect(transformWithWarnings('width', 'rem(7px, 0px)')).toEqual({
+        output: {},
+        warnings: [unresolvableMathWarning('width', 'rem(7px, 0px)')],
+      });
     });
   });
 
@@ -538,18 +504,24 @@ describe('Math L4 spec compliance (CSS Values 4 §10.3-§10.6)', () => {
     });
 
     // "Negative or zero values in arguments that don't support them result in NaN"
-    it('pow defers (string passthrough) on negative base with non-integer exponent', () => {
-      const out = transformDecl('width', 'calc(pow(-2, 0.5) * 1px)');
-      expect(typeof out.width).toBe('string');
+    it('pow drops the declaration with a warning on a negative base with a non-integer exponent', () => {
+      const value = 'calc(pow(-2, 0.5) * 1px)';
+      expect(transformWithWarnings('width', value)).toEqual({
+        output: {},
+        warnings: [unresolvableMathWarning('width', value)],
+      });
     });
 
     it('sqrt(A) returns √A', () => {
       expect(transformDecl('width', 'calc(sqrt(81) * 1px)')).toEqual({ width: 9 });
     });
 
-    it('sqrt defers (string passthrough) on negative argument', () => {
-      const out = transformDecl('width', 'calc(sqrt(-4) * 1px)');
-      expect(typeof out.width).toBe('string');
+    it('sqrt drops the declaration with a warning on a negative argument', () => {
+      const value = 'calc(sqrt(-4) * 1px)';
+      expect(transformWithWarnings('width', value)).toEqual({
+        output: {},
+        warnings: [unresolvableMathWarning('width', value)],
+      });
     });
 
     it('hypot preserves unit', () => {
@@ -557,9 +529,11 @@ describe('Math L4 spec compliance (CSS Values 4 §10.3-§10.6)', () => {
       expect(transformDecl('width', 'hypot(3px, 4px)')).toEqual({ width: 5 });
     });
 
-    it('hypot defers (string passthrough) when arms disagree on unit', () => {
-      const out = transformDecl('width', 'hypot(3px, 4deg)');
-      expect(typeof out.width).toBe('string');
+    it('hypot drops the declaration with a warning when arms disagree on unit', () => {
+      expect(transformWithWarnings('width', 'hypot(3px, 4deg)')).toEqual({
+        output: {},
+        warnings: [unresolvableMathWarning('width', 'hypot(3px, 4deg)')],
+      });
     });
 
     it('log defaults to natural log', () => {
@@ -572,12 +546,15 @@ describe('Math L4 spec compliance (CSS Values 4 §10.3-§10.6)', () => {
       expect(transformDecl('width', 'calc(log(8, 2) * 1px)')).toEqual({ width: 3 });
     });
 
-    it('log defers (string passthrough) on non-positive argument', () => {
-      const zero = transformDecl('width', 'calc(log(0) * 1px)');
-      expect(typeof zero.width).toBe('string');
-      const neg = transformDecl('width', 'calc(log(-1) * 1px)');
-      expect(typeof neg.width).toBe('string');
-    });
+    it.each(['calc(log(0) * 1px)', 'calc(log(-1) * 1px)'])(
+      'log drops the declaration with a warning on a non-positive argument: %s',
+      value => {
+        expect(transformWithWarnings('width', value)).toEqual({
+          output: {},
+          warnings: [unresolvableMathWarning('width', value)],
+        });
+      }
+    );
 
     it('exp returns e^A', () => {
       const out = transformDecl('width', 'calc(exp(1) * 100px)');
@@ -599,8 +576,9 @@ describe('Math L4 spec compliance (CSS Values 4 §10.3-§10.6)', () => {
       expect(transformDecl('opacity', 'sign(5)')).toEqual({ opacity: 1 });
     });
 
+    // z-index has no lower bound, so the -1 survives range checking.
     it('sign returns -1 for negative', () => {
-      expect(transformDecl('opacity', 'sign(-5)')).toEqual({ opacity: -1 });
+      expect(transformDecl('z-index', 'sign(-5)')).toEqual({ zIndex: -1 });
     });
 
     it('sign returns 0 for zero', () => {
@@ -617,15 +595,15 @@ describe('Math L4 spec compliance (CSS Values 4 §10.3-§10.6)', () => {
   describe('§10.9 type checking', () => {
     // "All math functions perform type checking on their arguments before
     //  evaluation. An argument with incompatible units produces an invalid expression."
-    it('defers (string passthrough) on mixed length + angle in stepped-value', () => {
-      const out = transformDecl('width', 'mod(10px, 4deg)');
-      expect(typeof out.width).toBe('string');
-    });
-
-    it('defers (string passthrough) on mixed length + angle in hypot', () => {
-      const out = transformDecl('width', 'hypot(3px, 4deg)');
-      expect(typeof out.width).toBe('string');
-    });
+    it.each(['mod(10px, 4deg)', 'hypot(3px, 4deg)'])(
+      'drops the declaration with a warning on mixed length + angle: %s',
+      value => {
+        expect(transformWithWarnings('width', value)).toEqual({
+          output: {},
+          warnings: [unresolvableMathWarning('width', value)],
+        });
+      }
+    );
   });
 
   // Edge-case coverage for §10.4 / §10.5 corners. Each test quotes the
@@ -635,6 +613,295 @@ describe('Math L4 spec compliance (CSS Values 4 §10.3-§10.6)', () => {
       const fn = tokenize(src)[0];
       return resolveStaticMathFunction(fn);
     }
+
+    // §10.2: "the argument calculations can resolve to any <number>,
+    // <dimension>, or <percentage>, but must have a consistent type or else
+    // the function is invalid". A literal number and length are inconsistent.
+    it.each(['min(1, 5px)', 'max(5px, 1)', 'clamp(1, 3, 5px)'])(
+      'rejects min()/max()/clamp() arguments of inconsistent type: %s',
+      src => {
+        expect(mathOf(src)).toBeNull();
+      }
+    );
+
+    // §10.9, the <percentage> terminal: "If, in the context in which the math
+    // function containing this calculation is placed, <percentage>s are
+    // resolved relative to another type of value (such as in width, where
+    // <percentage> is resolved against a <length>), and that other type is not
+    // <number>, the type is determined as the other type, but with a percent
+    // hint set to that other type." So min(5px, 10%) is a valid <length> in
+    // `width`. Deviation: the static fold has no percentage basis and yields
+    // no value; the declaration keeps its text and the render-time resolver
+    // resolves the percentage against the container width.
+    it('yields no static value for min() of a <length> and a <percentage>, and defers to the resolver: min(5px, 10%)', () => {
+      expect(mathOf('min(5px, 10%)')).toBeNull();
+      expect(transformDecl('width', 'min(5px, 10%)')).toEqual({ width: 'min(5px, 10%)' });
+      expect(buildResolver('min(5px, 10%)', 'width')).not.toBeNull();
+    });
+
+    // A function that carries a type error never reaches the resolver; the
+    // declaration drops with a warning.
+    it.each(['mod(7, 3px)', 'mod(7px, 3)', 'rem(7, 3px)', 'rem(7px, 3)'])(
+      'drops the declaration of mod()/rem() arguments of different types: %s',
+      value => {
+        expect(transformWithWarnings('width', value)).toEqual({
+          output: {},
+          warnings: [unresolvableMathWarning('width', value)],
+        });
+      }
+    );
+
+    // "For each of the above, if the type is failure, the math function is invalid."
+    // Adding the types of operands that differ (a <number> and a <length>) is failure,
+    // however deep in the expression it sits, so no resolver is built and the declaration
+    // drops with a warning at compile time.
+    it.each([
+      'min(1, 5px)',
+      'max(5px, 1)',
+      'clamp(1, 3, 5px)',
+      'clamp(none, 3, 5px)',
+      'calc(1px + min(1, 5px))',
+      'calc(2px * max(1, 5px))',
+      'calc(1px + calc(1 + 2px))',
+      'min(5px, calc(3 + 1px))',
+      'calc(1px + sibling-index())',
+      'calc(1px + asin(1))',
+      'calc(5px * 5px)',
+      'calc(10 / 2px)',
+      'calc(10px / 2px / 2px)',
+    ])('drops the declaration of operands with inconsistent types: %s', value => {
+      expect(transformWithWarnings('width', value)).toEqual({
+        output: {},
+        warnings: [unresolvableMathWarning('width', value)],
+      });
+      expect(buildResolver(value, 'width')).toBeNull();
+    });
+
+    // One invalid component invalidates the whole shorthand, so no text of the function
+    // reaches React Native.
+    it.each([
+      ['margin', 'calc(1 + 5px)'],
+      ['margin', '2px min(1, 5px)'],
+      ['padding', '2px 3px calc(1px + (1 + 2px))'],
+      ['border-radius', 'max(5px, 1)'],
+      ['gap', 'clamp(1, 3, 5px) 2px'],
+    ])('drops the whole %s declaration when %s has inconsistent types', (prop, value) => {
+      expect(transformWithWarnings(prop, value)).toEqual({
+        output: {},
+        warnings: [unresolvableMathWarning(camelize(prop), value)],
+      });
+    });
+
+    it('keeps a shorthand whose math has consistent types', () => {
+      expect(transformWithWarnings('margin', '2px calc(1px + 3px)')).toEqual({
+        output: {
+          marginBottom: 2,
+          marginLeft: 'calc(1px + 3px)',
+          marginRight: 'calc(1px + 3px)',
+          marginTop: 2,
+        },
+        warnings: [],
+      });
+    });
+
+    // Operands that only the render environment can supply keep the declaration's text for
+    // the resolver; the drop applies only when no resolver builds the function.
+    it.each([
+      ['top', 'calc(anchor(bottom) + 2px)'],
+      ['width', 'calc(anchor-size(width) + 2px)'],
+      ['width', 'calc(sibling-index() * 10px)'],
+      ['width', 'calc(sibling-count() * 10px)'],
+      ['width', 'round(line-width, 1.5px)'],
+      ['width', 'calc(env(safe-area-inset-top) + 2px)'],
+      ['width', 'calc(env(safe-area-inset-top, 4px) + 2px)'],
+      ['width', 'calc(attr(data-w px, 4px) + 2px)'],
+      ['width', 'calc(50vw - 2px)'],
+      ['width', 'calc(10cqw + 2px)'],
+      ['width', 'calc(1rem + 2px)'],
+      ['width', 'min(1em, 5px)'],
+    ])('keeps %s: %s as text for the resolver', (prop, value) => {
+      expect(transformWithWarnings(prop, value)).toEqual({
+        output: { [prop]: value },
+        warnings: [],
+      });
+      expect(buildResolver(value, prop)).not.toBeNull();
+    });
+
+    // createTheme placeholders read as their default text before the math folds.
+    it('folds math around a createTheme placeholder using its default text', () => {
+      const { output, warnings } = transformWithWarnings(
+        'width',
+        'calc(\0theme:space.sm:4px + 2px)'
+      );
+      expect(output).toEqual({ width: 6 });
+      expect(warnings).toEqual([
+        '[sc] The theme value at `space.sm` is not text, so `width` uses its default, "4px". A theme value that is not text (a platform color, for example) works only as a whole color value, such as `color` or `border-color`. Give `width` a text value, or set the platform color on a color property of its own.',
+      ]);
+    });
+
+    // A math function nothing can evaluate at render time: invalid operand
+    // types, an angle-returning function in a length property, or a syntax error.
+    it.each(['pow(2, 1em)', 'sin(1em)', 'atan2(1em, 1em)', 'calc(1 + 5px)', 'calc(1em + )'])(
+      'drops the declaration of a function no resolver can build: %s',
+      value => {
+        expect(transformWithWarnings('width', value)).toEqual({
+          output: {},
+          warnings: [unresolvableMathWarning('width', value)],
+        });
+      }
+    );
+
+    // §10.9: "At a * sub-expression, multiply the types of the left and right
+    // arguments. The sub-expression's type is the returned result." A
+    // <length> times a <length> is «[ "length" → 2 ]», which no property
+    // accepts. Deviation: the draft allows length² as an intermediate, the
+    // fold tracks one unit per operand and rejects it.
+    it.each(['calc(5px * 5px)', 'calc(2px * 3px * 4)'])(
+      'rejects a <length> times a <length>: %s',
+      src => {
+        expect(mathOf(src)).toBeNull();
+      }
+    );
+
+    // §10.9: "At a / sub-expression, let left type be the result of finding
+    // the types of its left argument, and right type be the result of finding
+    // the types of its right argument and then inverting it. The
+    // sub-expression's type is the result of multiplying the left type and
+    // right type." A <length> over a <length> is «[ ]», a <number>; a
+    // <number> over a <length> is «[ "length" → -1 ]», which no property
+    // accepts; a <length> over a <number> stays a <length>.
+    it.each([
+      ['calc(10px / 2px)', { unit: '', value: 5 }],
+      ['calc(10px / 2px * 3px)', { unit: 'px', value: 15 }],
+      ['calc(20px / 4)', { unit: 'px', value: 5 }],
+    ])('divides by the divisor type: %s', (src, expected) => {
+      expect(mathOf(src)).toEqual(expected);
+    });
+
+    it.each(['calc(10 / 2px)', 'calc(10px / 2px / 2px)'])(
+      'rejects a <number> divided by a <length>: %s',
+      src => {
+        expect(mathOf(src)).toBeNull();
+      }
+    );
+
+    it('keeps min() of numbers and of lengths: min(1, 4) and min(10px, 50px)', () => {
+      expect(mathOf('min(1, 4)')).toEqual({ unit: '', value: 1 });
+      expect(mathOf('min(10px, 50px)')).toEqual({ unit: 'px', value: 10 });
+    });
+
+    // §10.3: "mod(A, B) and rem(A, B) similarly contain two calculations A and
+    // B, and return the difference between A and the nearest integer multiple
+    // of B either above or below A. The argument calculations can resolve to
+    // any <number>, <dimension>, or <percentage>, but must have the same type,
+    // or else the function is invalid; the result will have the same type as
+    // the arguments."
+    it.each(['mod(7, 3px)', 'mod(7px, 3)', 'rem(7, 3px)', 'rem(7px, 3)'])(
+      'rejects mod()/rem() arguments of different types: %s',
+      src => {
+        expect(mathOf(src)).toBeNull();
+      }
+    );
+
+    // Where a percentage resolves against a length (`width`), a <length> and a
+    // <percentage> have a consistent type (the percent hint quoted above) and
+    // mod(7px, 3%) is valid. The static fold has no percentage basis and yields
+    // no value, so transformDecl defers the raw string to the render-time resolver.
+    it('defers mod() of a <length> and a <percentage> to the render-time resolver: mod(7px, 3%)', () => {
+      expect(mathOf('mod(7px, 3%)')).toBeNull();
+      expect(transformWithWarnings('width', 'mod(7px, 3%)')).toEqual({
+        output: { width: 'mod(7px, 3%)' },
+        warnings: [],
+      });
+    });
+
+    it('keeps mod()/rem() of one type: mod(7, 3) and rem(7px, 3px)', () => {
+      expect(mathOf('mod(7, 3)')).toEqual({ unit: '', value: 1 });
+      expect(mathOf('rem(7px, 3px)')).toEqual({ unit: 'px', value: 1 });
+    });
+
+    // §10.3: "The argument calculations can resolve to any <number>,
+    // <dimension>, or <percentage>, but must have a consistent type or else
+    // the function is invalid; the result's type will be the consistent type."
+    // and "If the type of A matches <number>, then B may be omitted, and
+    // defaults to 1. [...] In all other cases, omitting B is invalid."
+    it.each([
+      'round(7, 3px)',
+      'round(7px, 3)',
+      'round(up, 7px, 3)',
+      'round(10px)',
+      'round(up, 10px)',
+    ])('rejects round() with mixed types or an omitted step on a <length>: %s', src => {
+      expect(mathOf(src)).toBeNull();
+    });
+
+    it('keeps round(A) of a <number> and round() of one type: round(7.4) and round(up, 7px, 3px)', () => {
+      expect(mathOf('round(7.4)')).toEqual({ unit: '', value: 7 });
+      expect(mathOf('round(up, 7px, 3px)')).toEqual({ unit: 'px', value: 9 });
+    });
+
+    // §10.5: "The argument calculations can resolve to any <number>,
+    // <dimension>, or <percentage>, but must have a consistent type or else
+    // the function is invalid; the result's type will be the consistent type."
+    it.each(['hypot(3, 4px)', 'hypot(3px, 4)', 'hypot(3px, 4px, 5)'])(
+      'rejects hypot() arguments of different types: %s',
+      src => {
+        expect(mathOf(src)).toBeNull();
+      }
+    );
+
+    it('keeps hypot() of one type: hypot(3, 4) and hypot(3px, 4px)', () => {
+      expect(mathOf('hypot(3, 4)')).toEqual({ unit: '', value: 5 });
+      expect(mathOf('hypot(3px, 4px)')).toEqual({ unit: 'px', value: 5 });
+    });
+
+    // §10.4: "A and B can resolve to any <number>, <dimension>, or
+    // <percentage>, but must have a consistent type or else the function is
+    // invalid. The function returns the <angle> between the positive X-axis
+    // and the point (B,A)".
+    it.each(['atan2(1, 1px)', 'atan2(1px, 1)'])(
+      'rejects atan2() arguments of different types: %s',
+      src => {
+        expect(mathOf(src)).toBeNull();
+      }
+    );
+
+    it('returns an angle from atan2() of one type: atan2(1px, 1px) = 45deg', () => {
+      const r = mathOf('atan2(1px, 1px)')!;
+      expect(r.unit).toBe('deg');
+      expect(r.value).toBeCloseTo(45, 6);
+    });
+
+    // §10.6: "The abs(A) function contains one calculation A, and returns the
+    // absolute value of A, as the same type as the input" and "The sign(A)
+    // function contains one calculation A [...] The return type is a <number>,
+    // made consistent with the input calculation's type." Any single type is
+    // accepted.
+    it('accepts any single type in abs() and sign()', () => {
+      expect(mathOf('abs(-3)')).toEqual({ unit: '', value: 3 });
+      expect(mathOf('abs(-3px)')).toEqual({ unit: 'px', value: 3 });
+      expect(mathOf('sign(-3px)')).toEqual({ unit: '', value: -1 });
+      expect(mathOf('sign(3)')).toEqual({ unit: '', value: 1 });
+    });
+
+    // §10.5: "pow(A, B) [...] both of which must resolve to <number>s" and
+    // "The sqrt(A) function contains a single calculation which must resolve
+    // to a <number>"; log() and exp() likewise take <number>s.
+    it.each(['pow(2, 3px)', 'pow(2px, 3)', 'sqrt(4px)', 'log(8px)', 'log(8, 2px)', 'exp(1px)'])(
+      'rejects a <length> in pow()/sqrt()/log()/exp(): %s',
+      src => {
+        expect(mathOf(src)).toBeNull();
+      }
+    );
+
+    // §10.4: "The sin(A), cos(A), and tan(A) functions all contain a single
+    // calculation which must resolve to either a <number> or an <angle>".
+    it.each(['sin(1px)', 'cos(1px)', 'tan(1px)', 'asin(1px)'])(
+      'rejects a <length> in the trigonometric functions: %s',
+      src => {
+        expect(mathOf(src)).toBeNull();
+      }
+    );
 
     // §10.4: "atan2(A, B) ... is equivalent to atan(A / B), except that
     // it handles the case where A and B have value 0 and where B is 0
@@ -712,23 +979,270 @@ describe('Math L4 spec compliance (CSS Values 4 §10.3-§10.6)', () => {
     });
   });
 
-  describeOnRnWeb(() => {
-    // Layout-dependent math reaches the browser unchanged so used-value
-    // evaluation matches the spec. Stepped-value over absolute lengths
-    // also passes through (CSS engines compute it correctly).
+  // https://drafts.csswg.org/css-values-4/#calc-range (editor's draft, 10.12 Range Checking)
+  //
+  // "As the value of a numeric function can’t, generally, be known at parse time when range
+  // restrictions are enforced, numeric functions returning out-of-range values never cause a
+  // declaration to become invalid. Instead, the value of a numeric function is clamped to the
+  // range allowed in the context it is used at computed value time if possible, and at used
+  // value time otherwise. Similarly, if a numeric function returns a non-integer value, but is
+  // used in a position that expects an <integer>, the computed value and used value are rounded
+  // to the nearest integer."
+  //
+  // "Since widths smaller than 0px are not allowed, these three declarations are equivalent:
+  // width: calc(5px - 10px); width: calc(-5px); width: 0px; Note however that width: -5px is not
+  // equivalent to width: calc(-5px)! Out-of-range values specified literally are invalid at
+  // parse-time, and cause the entire declaration to be dropped."
+  //
+  // Each group below pairs a property's Value line (editor's draft) with the native style key
+  // its declaration produces. The rows are the longhands whose math result folds at compile
+  // time; the render-time paths (shorthands, em and viewport operands) are in resolvers.test.ts.
+  describe('§10.12 range checking', () => {
+    const fold = (property: string, value: string) => transformDecl(property, value);
 
-    it('passes static trig multiplied by a length through unchanged', () => {
-      expect(transformDecl('width', 'calc(sin(90deg) * 100px)')).toEqual({
-        width: 'calc(sin(90deg) * 100px)',
+    // https://drafts.csswg.org/css-sizing-3/#propdef-width
+    //   "Name: width, height, inline-size, block-size" "Value: auto | <box-size>"
+    // https://drafts.csswg.org/css-sizing-3/#propdef-min-width
+    //   "Name: min-width, min-height, min-inline-size, min-block-size" "Value: auto | <box-size>"
+    // https://drafts.csswg.org/css-sizing-3/#propdef-max-width
+    //   "Name: max-width, max-height, max-inline-size, max-block-size" "Value: none | <box-size>"
+    // "<box-size> = <length-percentage [0,∞]> | stretch | min-content | max-content | fit-content"
+    it.each([
+      ['width', 'width'],
+      ['height', 'height'],
+      ['inline-size', 'width'],
+      ['block-size', 'height'],
+      ['min-width', 'minWidth'],
+      ['min-height', 'minHeight'],
+      ['min-inline-size', 'minWidth'],
+      ['min-block-size', 'minHeight'],
+      ['max-width', 'maxWidth'],
+      ['max-height', 'maxHeight'],
+      ['max-inline-size', 'maxWidth'],
+      ['max-block-size', 'maxHeight'],
+    ])('%s: a result below zero clamps to 0 on %s', (property, key) => {
+      expect(fold(property, 'calc(2px - 10px)')).toEqual({ [key]: 0 });
+    });
+
+    // https://drafts.csswg.org/css-box-4/#propdef-padding-top
+    //   "Name: padding-top, padding-right, padding-bottom, padding-left"
+    //   "Value: <length-percentage [0,∞]>"
+    // https://drafts.csswg.org/css-logical-1/#propdef-padding-block-start
+    //   "Name: padding-block-start, padding-block-end, padding-inline-start, padding-inline-end"
+    //   "Value: <'padding-top'>"
+    // paddingHorizontal and paddingVertical are React Native's names for the inline and block pair.
+    it.each([
+      ['padding-top', 'paddingTop'],
+      ['padding-right', 'paddingRight'],
+      ['padding-bottom', 'paddingBottom'],
+      ['padding-left', 'paddingLeft'],
+      ['padding-block-start', 'paddingBlockStart'],
+      ['padding-block-end', 'paddingBlockEnd'],
+      ['padding-inline-start', 'paddingInlineStart'],
+      ['padding-inline-end', 'paddingInlineEnd'],
+      ['padding-horizontal', 'paddingHorizontal'],
+      ['padding-vertical', 'paddingVertical'],
+    ])('%s: a result below zero clamps to 0 on %s', (property, key) => {
+      expect(fold(property, 'calc(2px - 10px)')).toEqual({ [key]: 0 });
+    });
+
+    // https://drafts.csswg.org/css-gaps-1/#propdef-row-gap
+    //   "Name: row-gap, column-gap"
+    //   "Value: normal | <length-percentage [0,∞]> | <line-width>"
+    it.each([
+      ['row-gap', 'rowGap'],
+      ['column-gap', 'columnGap'],
+    ])('%s: a result below zero clamps to 0 on %s', (property, key) => {
+      expect(fold(property, 'calc(2px - 10px)')).toEqual({ [key]: 0 });
+    });
+
+    // https://drafts.csswg.org/css-backgrounds-3/#propdef-border-top-width
+    //   "Name: border-top-width, border-right-width, border-bottom-width, border-left-width"
+    //   "Value: <line-width>"
+    // https://drafts.csswg.org/css-backgrounds-3/#typedef-line-width
+    //   "<line-width> = <length [0,∞]> | thin | medium | thick" "Negative values are invalid."
+    // https://drafts.csswg.org/css-ui-4/#propdef-outline-width
+    //   "Name: outline-width" "Value: <line-width>"
+    it.each([
+      ['border-top-width', 'borderTopWidth'],
+      ['border-right-width', 'borderRightWidth'],
+      ['border-bottom-width', 'borderBottomWidth'],
+      ['border-left-width', 'borderLeftWidth'],
+      ['outline-width', 'outlineWidth'],
+    ])('%s: a result below zero clamps to 0 on %s', (property, key) => {
+      expect(fold(property, 'calc(2px - 10px)')).toEqual({ [key]: 0 });
+    });
+
+    // https://drafts.csswg.org/css-backgrounds-3/#propdef-border-top-left-radius
+    //   "Name: border-top-left-radius, border-top-right-radius, border-bottom-right-radius, border-bottom-left-radius"
+    //   "Value: <length-percentage [0,∞]> {1,2}"
+    // https://drafts.csswg.org/css-logical-1/#propdef-border-start-start-radius
+    //   "Name: border-start-start-radius, border-start-end-radius, border-end-start-radius, border-end-end-radius"
+    //   "Value: <'border-top-left-radius'>"
+    // The Top/Bottom Start/End keys are React Native's names for the logical corners.
+    it.each([
+      ['border-top-left-radius', 'borderTopLeftRadius'],
+      ['border-top-right-radius', 'borderTopRightRadius'],
+      ['border-bottom-right-radius', 'borderBottomRightRadius'],
+      ['border-bottom-left-radius', 'borderBottomLeftRadius'],
+      ['border-start-start-radius', 'borderStartStartRadius'],
+      ['border-start-end-radius', 'borderStartEndRadius'],
+      ['border-end-start-radius', 'borderEndStartRadius'],
+      ['border-end-end-radius', 'borderEndEndRadius'],
+      ['border-top-start-radius', 'borderTopStartRadius'],
+      ['border-top-end-radius', 'borderTopEndRadius'],
+      ['border-bottom-start-radius', 'borderBottomStartRadius'],
+      ['border-bottom-end-radius', 'borderBottomEndRadius'],
+    ])('%s: a result below zero clamps to 0 on %s', (property, key) => {
+      expect(fold(property, 'calc(2px - 10px)')).toEqual({ [key]: 0 });
+    });
+
+    // https://drafts.csswg.org/css-flexbox-1/#propdef-flex-grow "Value: <number [0,∞]>"
+    // https://drafts.csswg.org/css-flexbox-1/#propdef-flex-shrink "Value: <number [0,∞]>"
+    // https://drafts.csswg.org/css-flexbox-1/#propdef-flex-basis "Value: content | <'width'>"
+    it.each([
+      ['flex-grow', 'flexGrow'],
+      ['flex-shrink', 'flexShrink'],
+      ['flex-basis', 'flexBasis'],
+    ])('%s: a result below zero clamps to 0 on %s', (property, key) => {
+      expect(fold(property, 'calc(2px - 10px)')).toEqual({ [key]: 0 });
+    });
+
+    // https://drafts.csswg.org/css-fonts-4/#propdef-font-size
+    //   "Value: <absolute-size> | <relative-size> | <length-percentage [0,∞]> | math"
+    // https://drafts.csswg.org/css-inline-3/#propdef-line-height
+    //   "Value: normal | <number [0,∞]> | <length-percentage [0,∞]>"
+    it.each([
+      ['font-size', 'fontSize'],
+      ['line-height', 'lineHeight'],
+    ])('%s: a result below zero clamps to 0 on %s', (property, key) => {
+      expect(fold(property, 'calc(2px - 10px)')).toEqual({ [key]: 0 });
+    });
+
+    // A percentage result keeps its unit and clamps the same way.
+    it.each([
+      ['calc(10% - 30%)', '0%'],
+      ['calc(50% - 10%)', '40%'],
+    ])('width: %s folds to %s', (value, expected) => {
+      expect(fold('width', value)).toEqual({ width: expected });
+    });
+
+    // https://drafts.csswg.org/css-color-4/#propdef-opacity "Value: <opacity-value>"
+    // https://drafts.csswg.org/css-color-4/#typedef-opacity-value
+    //   "Opacity values outside the range [0,1] are not invalid, and are preserved in specified
+    //   values, but are clamped to the range [0, 1] in computed values."
+    // Deviation: the range is in this sentence, not in the Value line.
+    it.each([
+      ['calc(2 - 10)', 0],
+      ['calc(5 - 3)', 1],
+      ['calc(0.25 + 0.25)', 0.5],
+      ['calc(150%)', 1],
+    ])('opacity: %s folds to %s', (value, expected) => {
+      expect(fold('opacity', value)).toEqual({ opacity: expected });
+    });
+
+    // https://drafts.csswg.org/css-fonts-4/#propdef-font-weight
+    //   "Value: <font-weight-absolute> | bolder | lighter"
+    // https://drafts.csswg.org/css-fonts-4/#font-weight-absolute-values
+    //   "<font-weight-absolute> = [ normal | bold | <number [1,1000]> ]"
+    it.each([
+      ['calc(2 - 10)', 1],
+      ['calc(2000 - 1)', 1000],
+      ['calc(300 + 100)', 400],
+    ])('font-weight: %s folds to %s', (value, expected) => {
+      expect(fold('font-weight', value)).toEqual({ fontWeight: expected });
+    });
+
+    // https://drafts.csswg.org/css2/#propdef-z-index (editor's draft)
+    //   "Name: z-index" "Value: auto | <integer> | inherit"
+    // The CSS Values clause above rounds a non-integer result to the nearest integer.
+    it.each([
+      ['calc(7 / 3)', 2],
+      ['calc(8 / 3)', 3],
+      ['calc(2 - 10)', -8],
+    ])('z-index: %s folds to %s', (value, expected) => {
+      expect(fold('z-index', value)).toEqual({ zIndex: expected });
+    });
+
+    // A property with no range keeps a negative result.
+    it.each([
+      ['margin-top', 'marginTop'],
+      ['top', 'top'],
+      ['left', 'left'],
+      ['letter-spacing', 'letterSpacing'],
+    ])('%s: a result below zero stays on %s', (property, key) => {
+      expect(fold(property, 'calc(2px - 10px)')).toEqual({ [key]: -8 });
+    });
+
+    // A property name that is also an Object.prototype member is not a ranged property.
+    it('constructor: a name from Object.prototype has no range', () => {
+      expect(fold('constructor', 'calc(2px - 10px)')).toEqual({ constructor: -8 });
+    });
+  });
+
+  // CSS Syntax, "Check if three code points would start an ident sequence", U+002D HYPHEN-MINUS:
+  // "If the second code point is an ident-start code point [...] return true." So `-pi` and
+  // `-sin(` are names of their own rather than a sign on a constant or a function.
+  describe('a hyphen joined to a name inside math', () => {
+    function warningsFor(value: string) {
+      resetWarningsForTest();
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        const output = transformDecl('width', value);
+        const warnings = warnSpy.mock.calls.map(call => String(call[0]).split('\n')[0]);
+        return { output, warnings };
+      } finally {
+        warnSpy.mockRestore();
+      }
+    }
+
+    it.each([
+      ['calc(-pi * 1px)'],
+      ['calc(-e * 1px)'],
+      ['calc(1px + -pi * 1px)'],
+      ['calc(abs(-pi) * 1px)'],
+      ['calc(-sin(30deg) * 10px)'],
+      ['calc(2 *-pi * 1px)'],
+      ['sin(-pi)'],
+    ])('%s has no number to resolve to, says so, and drops the declaration', value => {
+      expect(warningsFor(value)).toEqual({
+        output: {},
+        warnings: [
+          `[sc] the value "${value}" for "width" puts a sign on a name, which CSS reads as a different name, so React Native cannot resolve it. Write \`-1 * pi\` rather than \`-pi\`.`,
+        ],
       });
     });
 
-    it('passes mod over lengths through unchanged', () => {
-      expect(transformDecl('width', 'mod(7px, 3px)')).toEqual({ width: 'mod(7px, 3px)' });
+    // margin-top has no range, so the negative result is kept.
+    it('resolves the sign written as multiplication, with no warning', () => {
+      const { output, warnings } = transformWithWarnings('margin-top', 'calc(-1 * pi * 1px)');
+      expect(output.marginTop).toBeCloseTo(-Math.PI, 10);
+      expect(warnings).toEqual([]);
     });
 
-    it('folds unitless round() so the browser receives a renderable value', () => {
-      expect(transformDecl('opacity', 'round(0.73)')).toEqual({ opacity: 1 });
+    it.each([
+      ['a subtraction', 'calc(1px - e * 1px)'],
+      ['a signed number', 'calc(-1px * pi)'],
+      ['an exponent', 'calc(1e-3 * 1px)'],
+    ])('does not warn about a sign on a name for %s', (_label, value) => {
+      expect(warningsFor(value).warnings).toEqual([]);
+    });
+
+    // A name the resolver does not know is no sign problem; the general warning covers it.
+    it.each([
+      ['a hyphen inside a name', 'calc(foo-bar * 1px)'],
+      ['a custom property', 'calc(var(--x) * 2)'],
+    ])('names the unresolvable math, not a sign, for %s', (_label, value) => {
+      expect(warningsFor(value)).toEqual({
+        output: {},
+        warnings: [unresolvableMathWarning('width', value)],
+      });
+    });
+
+    it('gives -infinity only its own warning', () => {
+      expect(warningsFor('calc(-infinity * 1px)').warnings).toEqual([
+        '[sc] `-infinity` cannot be used as a React Native dimension. Use a finite value instead, such as a large px value or a viewport unit.',
+      ]);
     });
   });
 });
@@ -840,45 +1354,11 @@ describe('static color math', () => {
     expect(out.color).toContain('var');
   });
 
-  describeOnRnWeb(() => {
-    // rn-web: `@react-native/normalize-colors` only parses classical hex/rgb/hsl/hwb;
-    // modern color functions flatten to transparent unless we emit hex beforehand.
-    it('rn-web folds color-mix to hex because normalize-color drops unknown functions', () => {
-      const out = transformDecl('backgroundColor', 'color-mix(in srgb, red, blue)');
-      expect(out.backgroundColor).toMatch(/^#[0-9a-f]{6,8}$/i);
-    });
-
-    it('rn-web folds oklch oklab lch lab to hex', () => {
-      expect(transformDecl('color', 'oklch(0.7 0.15 200)').color).toMatch(/^#[0-9a-f]{6,8}$/i);
-      expect(transformDecl('color', 'oklab(0.5 0 0)').color).toMatch(/^#[0-9a-f]{6,8}$/i);
-      expect(transformDecl('color', 'lch(50% 30 200)').color).toMatch(/^#[0-9a-f]{6,8}$/i);
-      expect(transformDecl('color', 'lab(50% 20 -10)').color).toMatch(/^#[0-9a-f]{6,8}$/i);
-    });
-
-    // Bypass normalizeColor via `var(--sc-…)` plus `colorScheme: 'light dark'` so UA resolves branches.
-    it('light-dark on background-color uses hyphenated --sc-ld-* var + colorScheme light dark', () => {
-      expect(transformDecl('background-color', 'light-dark(#fafafa, #1a1a1a)')).toEqual({
-        backgroundColor: 'var(--sc-ld-background-color)',
-        '--sc-ld-background-color': 'light-dark(#fafafa, #1a1a1a)',
-        colorScheme: 'light dark',
-      });
-    });
-
-    it('light-dark on color emits matching --sc-ld-color reference', () => {
-      expect(transformDecl('color', 'light-dark(#0e0e10, #f5f3ee)')).toEqual({
-        color: 'var(--sc-ld-color)',
-        '--sc-ld-color': 'light-dark(#0e0e10, #f5f3ee)',
-        colorScheme: 'light dark',
-      });
-    });
-
-    it('light-dark border-color hyphenates custom property key to match hyphenateStyleName', () => {
-      expect(transformDecl('border-color', 'light-dark(#000, #fff)')).toEqual({
-        borderColor: 'var(--sc-ld-border-color)',
-        '--sc-ld-border-color': 'light-dark(#000, #fff)',
-        colorScheme: 'light dark',
-      });
-    });
+  it('folds oklch oklab lch lab to hex', () => {
+    expect(transformDecl('color', 'oklch(0.7 0.15 200)').color).toMatch(/^#[0-9a-f]{6,8}$/i);
+    expect(transformDecl('color', 'oklab(0.5 0 0)').color).toMatch(/^#[0-9a-f]{6,8}$/i);
+    expect(transformDecl('color', 'lch(50% 30 200)').color).toMatch(/^#[0-9a-f]{6,8}$/i);
+    expect(transformDecl('color', 'lab(50% 20 -10)').color).toMatch(/^#[0-9a-f]{6,8}$/i);
   });
 });
 
@@ -987,20 +1467,6 @@ describe('rgb hsl hwb fold path (CSS Color 4 §6 / §7 / §8, §4.4 none, Syntax
 
     it('color-mix accepts `none` channel operand (carry-forward)', () => {
       const out = transformDecl('backgroundColor', 'color-mix(in srgb, rgb(255 none none), blue)');
-      expect(out.backgroundColor).toMatch(/^#[0-9a-f]{6,8}$/);
-    });
-  });
-
-  describeOnRnWeb(() => {
-    it('legacy rgba static fold parity (color-mix operand reader)', () => {
-      expect(fold('rgba(255, 0, 0, 0.5)')).toBe('#ff000080');
-    });
-
-    it('transformDecl folds color-mix with legacy rgba operands', () => {
-      const out = transformDecl(
-        'backgroundColor',
-        'color-mix(in srgb, rgba(255, 0, 0, 0.5), blue)'
-      );
       expect(out.backgroundColor).toMatch(/^#[0-9a-f]{6,8}$/);
     });
   });
@@ -1170,9 +1636,13 @@ describe('color() spec compliance: predefined spaces (CSS Color Module Level 4 �
       expect(warnSpy).toHaveBeenCalledTimes(1);
     });
 
-    it('theme hue sentinel oklch(… brandHue …) skips warn (resolver)', () => {
-      transformDecl('color', 'oklch(0.7 0.15 \0sc:colors.brandHue:200)');
-      expect(warnSpy).not.toHaveBeenCalled();
+    it('theme hue placeholder oklch(… brandHue …) folds its default text and warns only about the theme value', () => {
+      expect(transformDecl('color', 'oklch(0.7 0.15 \0sc:colors.brandHue:200)')).toEqual(
+        transformDecl('color', 'oklch(0.7 0.15 200)')
+      );
+      expect(warnSpy.mock.calls.map(call => String(call[0]).split('\n')[0])).toEqual([
+        '[sc] The theme value at `colors.brandHue` is not text, so `color` uses its default, "200". A theme value that is not text (a platform color, for example) works only as a whole color value, such as `color` or `border-color`. Give `color` a text value, or set the platform color on a color property of its own.',
+      ]);
     });
 
     // Tree-counting and bare math in a color channel resolve at render
@@ -1195,27 +1665,6 @@ describe('color() spec compliance: predefined spaces (CSS Color Module Level 4 �
         'color-mix(in oklab, red calc(sibling-index() * 20%), blue)'
       );
       expect(warnSpy).not.toHaveBeenCalled();
-    });
-  });
-
-  describeOnRnWeb(() => {
-    // Same static fold path as Hermes bundles: rn-web bundles still emit
-    // hex so `@react-native/normalize-colors` never strips `color()`.
-    it('parity: folds color(srgb 1 0 0) via transformDecl', () => {
-      expect(transformDecl('backgroundColor', 'color(srgb 1 0 0)')).toEqual({
-        backgroundColor: '#ff0000',
-      });
-    });
-
-    it('parity: unknown interpolation space still emits warnOnce', () => {
-      resetWarningsForTest();
-      const w = jest.spyOn(console, 'warn').mockImplementation(() => {});
-      try {
-        transformDecl('backgroundColor', 'color(unknown-space 1 0 0)');
-        expect(w).toHaveBeenCalledTimes(1);
-      } finally {
-        w.mockRestore();
-      }
     });
   });
 });
@@ -1271,11 +1720,11 @@ describe('color-mix() spec compliance (CSS Color Module Level 5 §3)', () => {
       expect(mix('color-mix(in srgb, red 50%, blue -10%)')).toBeNull();
     });
 
-    // CSS Values / Color 5: percentages above 100% clamp.
-    it('clips a weight above 100% down to full stop at first color', () => {
-      expect(mix('color-mix(in srgb, red 150%, blue)')).toBe(
-        mix('color-mix(in srgb, red 100%, blue)')
-      );
+    // CSS Color 5 §3.2: "Percentages are required to be in the range 0% to 100%.
+    // Negative percentages are specifically disallowed."
+    it('rejects a weight above 100%', () => {
+      expect(mix('color-mix(in srgb, red 150%, blue)')).toBeNull();
+      expect(mix('color-mix(in srgb, red 50%, blue 101%)')).toBeNull();
     });
   });
 
@@ -1344,14 +1793,6 @@ describe('color-mix() spec compliance (CSS Color Module Level 5 §3)', () => {
       const plain = mix('color-mix(in srgb, red, yellow)');
       const withMethod = mix('color-mix(in srgb shorter hue, red, yellow)');
       expect(withMethod).toBe(plain);
-    });
-  });
-
-  describeOnRnWeb(() => {
-    it('folds canonical srgb mix to hex (rn-web bundles share the fold path)', () => {
-      expect(
-        transformDecl('backgroundColor', 'color-mix(in srgb, red, blue)').backgroundColor
-      ).toBe('#800080');
     });
   });
 });
@@ -1459,16 +1900,6 @@ describe('out-of-gamut handling (OKLCh chroma bisection, CSS Color 4 §14 area)'
     // L=0.5 in OKLab → ≈ #777 (perceptual midpoint)
     expect(r).toBeGreaterThan(0x60);
     expect(r).toBeLessThan(0xa0);
-  });
-
-  describeOnRnWeb(() => {
-    it('parity: vivid green out-of-gamut keeps hue bucket after bisection', () => {
-      const tok = tokenize('oklch(0.7 0.4 130)')[0];
-      const hex = staticColorFunctionToHex(tok)!;
-      const hue = hexToOklchHue(hex);
-      expect(hue).toBeGreaterThan(110);
-      expect(hue).toBeLessThan(145);
-    });
   });
 });
 
@@ -1586,15 +2017,6 @@ describe('gamut mapping spec compliance (CSS Color 4 §14)', () => {
     expect(r).toBe(g);
     expect(g).toBe(b);
   });
-
-  describeOnRnWeb(() => {
-    it('parity: §14 bisection L/h invariant on vivid green anchor', () => {
-      const hex = staticColorFunctionToHex(tokenize('oklch(0.7 0.4 130)')[0])!;
-      const back = hexToOklch(hex);
-      expect(Math.abs(back.L - 0.7)).toBeLessThan(0.01);
-      expect(Math.min(Math.abs(back.h - 130), 360 - Math.abs(back.h - 130))).toBeLessThan(3);
-    });
-  });
 });
 
 describe('line-clamp spec compliance (CSS Overflow Module Level 4 §5.1)', () => {
@@ -1685,17 +2107,6 @@ describe('line-clamp spec compliance (CSS Overflow Module Level 4 §5.1)', () =>
 
     it('-webkit-line-clamp: rejects zero', () => {
       expect(transformDecl('-webkit-line-clamp', '0')).toEqual({});
-    });
-  });
-
-  describeOnRnWeb(() => {
-    // `lineClamp.ts` has no rn-web branch; Omni bundle emits the same
-    // RN Text props consumed by rn-web primitives.
-    it('parity: line-clamp integer maps numberOfLines + overflow hidden', () => {
-      expect(transformDecl('line-clamp', '3')).toEqual({
-        numberOfLines: 3,
-        overflow: 'hidden',
-      });
     });
   });
 });
@@ -1874,16 +2285,6 @@ describe('linear() easing spec compliance (CSS Easing Functions Level 2 §2.1)',
       expect(r![r!.length - 1].t).toBe(1.1);
     });
   });
-
-  describeOnRnWeb(() => {
-    it('parity: parses the same easing sample as Hermes bundles', () => {
-      expect(stops('linear(0, 0.5, 1)')).toEqual([
-        { t: 0, v: 0 },
-        { t: 0.5, v: 0.5 },
-        { t: 1, v: 1 },
-      ]);
-    });
-  });
 });
 
 describe('text-wrap spec compliance (CSS Text Module Level 4 §5.5)', () => {
@@ -1897,8 +2298,7 @@ describe('text-wrap spec compliance (CSS Text Module Level 4 §5.5)', () => {
   //   - pretty         → textBreakStrategy: 'highQuality' (Android-only)
   //   - stable         → no equivalent on either platform; warnOnce
   //   - wrap / auto    → no-op (defaults)
-  // The textWrap key is preserved on the style object so rn-web's browser
-  // engine still honors the original shorthand.
+  // The textWrap key is preserved on the style object.
 
   let warnSpy: jest.SpyInstance;
   beforeEach(() => {
@@ -1911,17 +2311,12 @@ describe('text-wrap spec compliance (CSS Text Module Level 4 §5.5)', () => {
 
   describe('§5.5 grammar + RN mapping', () => {
     it('mode alone: wrap', () => {
-      expect(transformDecl('text-wrap', 'wrap')).toEqual({ textWrap: 'wrap' });
+      expect(transformDecl('text-wrap', 'wrap')).toEqual({});
       expect(warnSpy).not.toHaveBeenCalled();
     });
 
     it('mode alone: nowrap maps to numberOfLines: 1 + ellipsizeMode: clip (CSS Text 4 §5.4 overflow approximation)', () => {
-      // Spec `nowrap` overflows horizontally; RN cannot truly overflow,
-      // so the polyfill silently applies the closest approximation
-      // (`numberOfLines: 1` + `ellipsizeMode: 'clip'`). No warn; the
-      // workaround matches the spec intent.
       expect(transformDecl('text-wrap', 'nowrap')).toEqual({
-        textWrap: 'nowrap',
         numberOfLines: 1,
         ellipsizeMode: 'clip',
       });
@@ -1929,13 +2324,12 @@ describe('text-wrap spec compliance (CSS Text Module Level 4 §5.5)', () => {
     });
 
     it('style alone: auto', () => {
-      expect(transformDecl('text-wrap', 'auto')).toEqual({ textWrap: 'auto' });
+      expect(transformDecl('text-wrap', 'auto')).toEqual({});
       expect(warnSpy).not.toHaveBeenCalled();
     });
 
     it('style alone: balance maps to textBreakStrategy (Android)', () => {
       expect(transformDecl('text-wrap', 'balance')).toEqual({
-        textWrap: 'balance',
         textBreakStrategy: 'balanced',
       });
       expect(warnSpy).toHaveBeenCalledTimes(1);
@@ -1945,7 +2339,6 @@ describe('text-wrap spec compliance (CSS Text Module Level 4 §5.5)', () => {
 
     it('style alone: pretty maps to textBreakStrategy (Android)', () => {
       expect(transformDecl('text-wrap', 'pretty')).toEqual({
-        textWrap: 'pretty',
         textBreakStrategy: 'highQuality',
       });
       expect(warnSpy).toHaveBeenCalledTimes(1);
@@ -1953,14 +2346,13 @@ describe('text-wrap spec compliance (CSS Text Module Level 4 §5.5)', () => {
     });
 
     it('style alone: stable warns (no RN equivalent)', () => {
-      expect(transformDecl('text-wrap', 'stable')).toEqual({ textWrap: 'stable' });
+      expect(transformDecl('text-wrap', 'stable')).toEqual({});
       expect(warnSpy).toHaveBeenCalledTimes(1);
       expect(warnSpy.mock.calls[0][0]).toMatch(/text-wrap: stable/);
     });
 
     it('combined: nowrap balance (mode + style both translated; nowrap adds ellipsizeMode: clip)', () => {
       expect(transformDecl('text-wrap', 'nowrap balance')).toEqual({
-        textWrap: 'nowrap balance',
         numberOfLines: 1,
         ellipsizeMode: 'clip',
         textBreakStrategy: 'balanced',
@@ -1969,7 +2361,6 @@ describe('text-wrap spec compliance (CSS Text Module Level 4 §5.5)', () => {
 
     it('combined: order independent per `||` grammar', () => {
       expect(transformDecl('text-wrap', 'balance wrap')).toEqual({
-        textWrap: 'wrap balance',
         textBreakStrategy: 'balanced',
       });
     });
@@ -1997,6 +2388,20 @@ describe('text-wrap spec compliance (CSS Text Module Level 4 §5.5)', () => {
       transformDecl('text-wrap', 'balance');
       expect(warnSpy).toHaveBeenCalledTimes(1);
     });
+
+    it('warns for balance / pretty on Windows too', () => {
+      const { Platform } = require('react-native');
+      const prevOS = Platform.OS;
+      Platform.OS = 'windows';
+      try {
+        transformDecl('text-wrap', 'balance');
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(warnSpy.mock.calls[0][0]).toMatch(/text-wrap: balance/);
+        expect(warnSpy.mock.calls[0][0]).toMatch(/Windows/);
+      } finally {
+        Platform.OS = prevOS;
+      }
+    });
   });
 
   // CSS Text 4 §5.4 (text-wrap-mode) and §5.5 (text-wrap-style) define
@@ -2005,15 +2410,12 @@ describe('text-wrap spec compliance (CSS Text Module Level 4 §5.5)', () => {
   // same RN-effective props.
   describe('§5.4 / §5.5 longhand registration', () => {
     it('text-wrap-mode: wrap is a no-op (initial value)', () => {
-      expect(transformDecl('text-wrap-mode', 'wrap')).toEqual({ textWrapMode: 'wrap' });
+      expect(transformDecl('text-wrap-mode', 'wrap')).toEqual({});
       expect(warnSpy).not.toHaveBeenCalled();
     });
 
     it('text-wrap-mode: nowrap maps to numberOfLines: 1 + ellipsizeMode: clip (CSS Text 4 §5.4 overflow approximation)', () => {
-      // Workaround applied silently (no horizontal overflow surface on
-      // RN, so we clip; matches spec intent).
       expect(transformDecl('text-wrap-mode', 'nowrap')).toEqual({
-        textWrapMode: 'nowrap',
         numberOfLines: 1,
         ellipsizeMode: 'clip',
       });
@@ -2021,13 +2423,12 @@ describe('text-wrap spec compliance (CSS Text Module Level 4 §5.5)', () => {
     });
 
     it('text-wrap-style: auto is a no-op (initial value)', () => {
-      expect(transformDecl('text-wrap-style', 'auto')).toEqual({ textWrapStyle: 'auto' });
+      expect(transformDecl('text-wrap-style', 'auto')).toEqual({});
       expect(warnSpy).not.toHaveBeenCalled();
     });
 
     it('text-wrap-style: balance maps to textBreakStrategy + iOS warn', () => {
       expect(transformDecl('text-wrap-style', 'balance')).toEqual({
-        textWrapStyle: 'balance',
         textBreakStrategy: 'balanced',
       });
       expect(warnSpy).toHaveBeenCalledTimes(1);
@@ -2035,14 +2436,13 @@ describe('text-wrap spec compliance (CSS Text Module Level 4 §5.5)', () => {
 
     it('text-wrap-style: pretty maps to textBreakStrategy + iOS warn', () => {
       expect(transformDecl('text-wrap-style', 'pretty')).toEqual({
-        textWrapStyle: 'pretty',
         textBreakStrategy: 'highQuality',
       });
       expect(warnSpy).toHaveBeenCalledTimes(1);
     });
 
-    it('text-wrap-style: stable warns + emits the original key', () => {
-      expect(transformDecl('text-wrap-style', 'stable')).toEqual({ textWrapStyle: 'stable' });
+    it('text-wrap-style: stable warns and returns empty object', () => {
+      expect(transformDecl('text-wrap-style', 'stable')).toEqual({});
       expect(warnSpy).toHaveBeenCalledTimes(1);
     });
 
@@ -2052,33 +2452,6 @@ describe('text-wrap spec compliance (CSS Text Module Level 4 §5.5)', () => {
 
     it('rejects unknown style keyword', () => {
       expect(transformDecl('text-wrap-style', 'foo')).toEqual({});
-    });
-  });
-
-  // Chrome 114+, Safari 17.4+, and Firefox 121+ implement the
-  // `text-wrap` shorthand and longhands natively. On rn-web we emit only
-  // the original property + value so the browser does its own line-
-  // breaking; the RN-prop lifts (numberOfLines / ellipsizeMode /
-  // textBreakStrategy) would fight the browser's implementation.
-  describeOnRnWeb(() => {
-    it('text-wrap: nowrap emits only the shorthand', () => {
-      expect(transformDecl('text-wrap', 'nowrap')).toEqual({ textWrap: 'nowrap' });
-      expect(warnSpy).not.toHaveBeenCalled();
-    });
-
-    it('text-wrap: balance emits only the shorthand', () => {
-      expect(transformDecl('text-wrap', 'balance')).toEqual({ textWrap: 'balance' });
-      expect(warnSpy).not.toHaveBeenCalled();
-    });
-
-    it('text-wrap-mode: nowrap emits only the longhand', () => {
-      expect(transformDecl('text-wrap-mode', 'nowrap')).toEqual({ textWrapMode: 'nowrap' });
-      expect(warnSpy).not.toHaveBeenCalled();
-    });
-
-    it('text-wrap-style: pretty emits only the longhand', () => {
-      expect(transformDecl('text-wrap-style', 'pretty')).toEqual({ textWrapStyle: 'pretty' });
-      expect(warnSpy).not.toHaveBeenCalled();
     });
   });
 });
@@ -2098,7 +2471,6 @@ describe('hyphens spec compliance (CSS Text Module Level 4 §6.3.1)', () => {
   //   - iOS: no equivalent style or prop in 0.85. Soft-hyphens in source
   //     text still break naturally on both platforms, so spec `manual`
   //     matches iOS native behavior regardless of the declaration.
-  //   - rn-web: browser handles `hyphens` natively from the style key.
 
   let warnSpy: jest.SpyInstance;
   beforeEach(() => {
@@ -2114,31 +2486,20 @@ describe('hyphens spec compliance (CSS Text Module Level 4 §6.3.1)', () => {
     // the word explicitly define hyphenation opportunities."
     it('hyphens: none → android_hyphenationFrequency: "none"', () => {
       expect(transformDecl('hyphens', 'none')).toEqual({
-        hyphens: 'none',
         android_hyphenationFrequency: 'none',
       });
       expect(warnSpy).not.toHaveBeenCalled();
     });
 
-    // Spec verbatim: "Words are only hyphenated where there are characters
-    // inside the word that explicitly suggest hyphenation opportunities."
-    // Mapped to android `'none'` because Android's text engine honors
-    // explicit U+00AD soft-hyphens irrespective of the frequency setting.
     it('hyphens: manual → android_hyphenationFrequency: "none" (soft-hyphens still honored)', () => {
       expect(transformDecl('hyphens', 'manual')).toEqual({
-        hyphens: 'manual',
         android_hyphenationFrequency: 'none',
       });
       expect(warnSpy).not.toHaveBeenCalled();
     });
 
-    // Spec verbatim: "Words may be broken at hyphenation opportunities
-    // determined automatically by a language-appropriate hyphenation
-    // resource in addition to those indicated explicitly by a conditional
-    // hyphen."
     it('hyphens: auto → android_hyphenationFrequency: "normal" + iOS warn', () => {
       expect(transformDecl('hyphens', 'auto')).toEqual({
-        hyphens: 'auto',
         android_hyphenationFrequency: 'normal',
       });
       expect(warnSpy).toHaveBeenCalledTimes(1);
@@ -2158,10 +2519,28 @@ describe('hyphens spec compliance (CSS Text Module Level 4 §6.3.1)', () => {
 
     it('hyphens: auto maps without the iOS-only dev warn', () => {
       expect(transformDecl('hyphens', 'auto')).toEqual({
-        hyphens: 'auto',
         android_hyphenationFrequency: 'normal',
       });
       expect(warnSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('on Windows', () => {
+    const realOS = Platform.OS;
+    beforeEach(() => {
+      Object.defineProperty(Platform, 'OS', { configurable: true, value: 'windows' });
+    });
+    afterEach(() => {
+      Object.defineProperty(Platform, 'OS', { configurable: true, value: realOS });
+    });
+
+    it('hyphens: auto warns on Windows where automatic hyphenation is unavailable', () => {
+      expect(transformDecl('hyphens', 'auto')).toEqual({
+        android_hyphenationFrequency: 'normal',
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0][0]).toMatch(/hyphens: auto/);
+      expect(warnSpy.mock.calls[0][0]).toMatch(/Windows/);
     });
   });
 
@@ -2181,20 +2560,6 @@ describe('hyphens spec compliance (CSS Text Module Level 4 §6.3.1)', () => {
       transformDecl('hyphens', 'auto');
       transformDecl('hyphens', 'auto');
       expect(warnSpy).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  describeOnRnWeb(() => {
-    // Browser handles `hyphens` natively; the Android prop lift and the
-    // iOS-limitation warn are meaningless on web.
-    it('emits hyphens only, no android_hyphenationFrequency lift', () => {
-      expect(transformDecl('hyphens', 'auto')).toEqual({ hyphens: 'auto' });
-      expect(warnSpy).not.toHaveBeenCalled();
-    });
-
-    it.each(['none', 'manual', 'auto'])('%s passes the spec keyword through', value => {
-      expect(transformDecl('hyphens', value)).toEqual({ hyphens: value });
-      expect(warnSpy).not.toHaveBeenCalled();
     });
   });
 });
@@ -2232,20 +2597,13 @@ describe('gap spec compliance (CSS Box Alignment 3 §8.3)', () => {
   it('rejects unknown ident', () => {
     expect(transformDecl('gap', 'foo')).toEqual({});
   });
-
-  describeOnRnWeb(() => {
-    it('gap expansion matches Yoga output on native bundles', () => {
-      expect(transformDecl('gap', '8px 12px')).toEqual({ rowGap: 8, columnGap: 12 });
-    });
-  });
 });
 
 describe('outline spec compliance (CSS UI 4 §6)', () => {
   // Spec: outline = <'outline-width'> || <'outline-style'> || <'outline-color'>
   // RN 0.85 supports outlineWidth / outlineStyle / outlineColor / outlineOffset
   // longhands but not the shorthand. outlineStyle is restricted to
-  // 'solid' | 'dotted' | 'dashed'; web-only styles warn and pass through
-  // for rn-web.
+  // 'solid' | 'dotted' | 'dashed'; web-only styles warn and pass through.
 
   let warnSpy: jest.SpyInstance;
   beforeEach(() => {
@@ -2306,17 +2664,6 @@ describe('outline spec compliance (CSS UI 4 §6)', () => {
     }
   );
 
-  describeOnRnWeb(() => {
-    it('web-only outline-style emits without RN-only dev warnings', () => {
-      expect(transformDecl('outline', '2px double red')).toEqual({
-        outlineWidth: 2,
-        outlineStyle: 'double',
-        outlineColor: 'red',
-      });
-      expect(warnSpy).not.toHaveBeenCalled();
-    });
-  });
-
   it('rejects empty', () => {
     expect(transformDecl('outline', '')).toEqual({});
   });
@@ -2346,18 +2693,18 @@ describe('standalone transform properties (CSS Transforms 2 §3)', () => {
 
   describe('translate', () => {
     it('single value (x only)', () => {
-      expect(transformDecl('translate', '10px')).toEqual({ transform: 'translateX(10px)' });
+      expect(transformDecl('translate', '10px')).toEqual({ __sc_translate: 'translateX(10px)' });
     });
 
     it('two values (x y)', () => {
       expect(transformDecl('translate', '10px 20px')).toEqual({
-        transform: 'translate(10px, 20px)',
+        __sc_translate: 'translate(10px, 20px)',
       });
     });
 
     it('zero values render without units', () => {
       expect(transformDecl('translate', '0 16px')).toEqual({
-        transform: 'translate(0, 16px)',
+        __sc_translate: 'translate(0, 16px)',
       });
     });
 
@@ -2365,7 +2712,7 @@ describe('standalone transform properties (CSS Transforms 2 §3)', () => {
       // RN's processTransform parses `translate(x, y, z)` into a 3-arg
       // array form, so Z survives on iOS and Android.
       expect(transformDecl('translate', '10px 20px 5px')).toEqual({
-        transform: 'translate(10px, 20px, 5px)',
+        __sc_translate: 'translate(10px, 20px, 5px)',
       });
       expect(warnSpy).not.toHaveBeenCalled();
     });
@@ -2377,19 +2724,19 @@ describe('standalone transform properties (CSS Transforms 2 §3)', () => {
 
   describe('rotate', () => {
     it('angle only', () => {
-      expect(transformDecl('rotate', '45deg')).toEqual({ transform: 'rotate(45deg)' });
+      expect(transformDecl('rotate', '45deg')).toEqual({ __sc_rotate: 'rotate(45deg)' });
     });
 
     it('with explicit z axis', () => {
-      expect(transformDecl('rotate', 'z 45deg')).toEqual({ transform: 'rotateZ(45deg)' });
+      expect(transformDecl('rotate', 'z 45deg')).toEqual({ __sc_rotate: 'rotateZ(45deg)' });
     });
 
     it('with x axis', () => {
-      expect(transformDecl('rotate', 'x 30deg')).toEqual({ transform: 'rotateX(30deg)' });
+      expect(transformDecl('rotate', 'x 30deg')).toEqual({ __sc_rotate: 'rotateX(30deg)' });
     });
 
     it('with y axis', () => {
-      expect(transformDecl('rotate', 'y 60deg')).toEqual({ transform: 'rotateY(60deg)' });
+      expect(transformDecl('rotate', 'y 60deg')).toEqual({ __sc_rotate: 'rotateY(60deg)' });
     });
 
     it('rejects non-angle', () => {
@@ -2399,71 +2746,24 @@ describe('standalone transform properties (CSS Transforms 2 §3)', () => {
 
   describe('scale', () => {
     it('single number value', () => {
-      expect(transformDecl('scale', '2')).toEqual({ transform: 'scale(2)' });
+      expect(transformDecl('scale', '2')).toEqual({ __sc_scale: 'scale(2)' });
     });
 
     it('two values emit scaleX + scaleY (RN rejects scale(x, y) in string form)', () => {
-      expect(transformDecl('scale', '2 0.5')).toEqual({ transform: 'scaleX(2) scaleY(0.5)' });
+      expect(transformDecl('scale', '2 0.5')).toEqual({ __sc_scale: 'scaleX(2) scaleY(0.5)' });
     });
 
     it('single percentage value', () => {
-      expect(transformDecl('scale', '50%')).toEqual({ transform: 'scale(0.5)' });
+      expect(transformDecl('scale', '50%')).toEqual({ __sc_scale: 'scale(0.5)' });
     });
 
     it('three values (3D) warn + drop Z', () => {
-      expect(transformDecl('scale', '2 1 0.5')).toEqual({ transform: 'scaleX(2) scaleY(1)' });
+      expect(transformDecl('scale', '2 1 0.5')).toEqual({ __sc_scale: 'scaleX(2) scaleY(1)' });
       expect(warnSpy).toHaveBeenCalledTimes(1);
     });
 
     it('rejects length values', () => {
       expect(transformDecl('scale', '2px')).toEqual({});
-    });
-  });
-
-  describeOnRnWeb(() => {
-    // rn-web's `preprocess` passes the standalone `translate` / `rotate`
-    // / `scale` keys through unchanged; the browser parses each
-    // independent CSS property surface (CSS Transforms 2 §3) end-to-end.
-    // Emitting `transform: translate(...)` would force the browser to
-    // process the value through `transform` instead, and drop the Z
-    // component when present. Pass the raw value through and let the
-    // browser handle 2D + 3D forms uniformly.
-
-    it('translate single value passes through as standalone prop', () => {
-      expect(transformDecl('translate', '10px')).toEqual({ translate: '10px' });
-    });
-
-    it('translate 2D value passes through, no warn', () => {
-      expect(transformDecl('translate', '10px 20px')).toEqual({ translate: '10px 20px' });
-      expect(warnSpy).not.toHaveBeenCalled();
-    });
-
-    it('translate 3D value keeps Z, no warn (browser handles z natively)', () => {
-      expect(transformDecl('translate', '10px 20px 5px')).toEqual({
-        translate: '10px 20px 5px',
-      });
-      expect(warnSpy).not.toHaveBeenCalled();
-    });
-
-    it('rotate angle passes through', () => {
-      expect(transformDecl('rotate', '45deg')).toEqual({ rotate: '45deg' });
-    });
-
-    it('rotate axis + angle passes through', () => {
-      expect(transformDecl('rotate', 'x 30deg')).toEqual({ rotate: 'x 30deg' });
-    });
-
-    it('scale single value passes through', () => {
-      expect(transformDecl('scale', '2')).toEqual({ scale: '2' });
-    });
-
-    it('scale two values passes through, no transform decomposition', () => {
-      expect(transformDecl('scale', '2 0.5')).toEqual({ scale: '2 0.5' });
-    });
-
-    it('scale 3D value keeps Z, no warn', () => {
-      expect(transformDecl('scale', '2 1 0.5')).toEqual({ scale: '2 1 0.5' });
-      expect(warnSpy).not.toHaveBeenCalled();
     });
   });
 });
@@ -2524,22 +2824,6 @@ describe('interactivity spec compliance (CSS UI 4 §6.3)', () => {
   it('rejects unknown keyword', () => {
     expect(transformDecl('interactivity', 'banana')).toEqual({});
   });
-
-  describeOnRnWeb(() => {
-    // The browser implements every inert surface (hit-test, focus,
-    // selection, edit-suppression, a11y) via the HTML `inert`
-    // attribute. rn-web forwards `inert` to the DOM verbatim, so a
-    // single boolean covers what native needs six props for.
-    it('inert lifts the HTML inert attribute (browser handles end-to-end)', () => {
-      expect(transformDecl('interactivity', 'inert')).toEqual({ inert: true });
-      expect(warnSpy).not.toHaveBeenCalled();
-    });
-
-    it('auto clears the inert attribute', () => {
-      expect(transformDecl('interactivity', 'auto')).toEqual({ inert: false });
-      expect(warnSpy).not.toHaveBeenCalled();
-    });
-  });
 });
 
 // https://drafts.csswg.org/css-forms-1/#field-sizing
@@ -2578,21 +2862,6 @@ describe('field-sizing spec compliance (CSS Form Control Styling 1 §7.1)', () =
 
   it('rejects multi-token values', () => {
     expect(transformDecl('field-sizing', 'content fixed')).toEqual({});
-  });
-
-  describeOnRnWeb(() => {
-    it('content passes through to the browser CSS engine + lifts multiline so rn-web renders a textarea', () => {
-      expect(transformDecl('field-sizing', 'content')).toEqual({
-        multiline: true,
-        fieldSizing: 'content',
-      });
-      expect(warnSpy).not.toHaveBeenCalled();
-    });
-
-    it('fixed passes through to the browser CSS engine', () => {
-      expect(transformDecl('field-sizing', 'fixed')).toEqual({ fieldSizing: 'fixed' });
-      expect(warnSpy).not.toHaveBeenCalled();
-    });
   });
 });
 
@@ -2644,21 +2913,6 @@ describe('perspective spec compliance (CSS Transforms 2 §8)', () => {
   it('rejects keyword other than none', () => {
     expect(transformDecl('perspective', 'flat')).toEqual({});
   });
-
-  // The browser implements `perspective` as a first-class property that
-  // applies to descendants' 3D contexts (CSS Transforms 2 §8). On rn-web
-  // we emit the raw `perspective: <length>` property and skip the
-  // sentinel-into-transform fold; the browser handles the descendant
-  // composition that RN can't natively express.
-  describeOnRnWeb(() => {
-    it('passes raw <length> through as perspective: <length>', () => {
-      expect(transformDecl('perspective', '800px')).toEqual({ perspective: '800px' });
-    });
-
-    it('passes none through as perspective: none', () => {
-      expect(transformDecl('perspective', 'none')).toEqual({ perspective: 'none' });
-    });
-  });
 });
 
 // CSS Transforms 2 §7: https://drafts.csswg.org/css-transforms-2/#transform-style-property
@@ -2686,15 +2940,6 @@ describe('transform-style spec compliance (CSS Transforms 2 §7)', () => {
   it('rejects unknown keyword', () => {
     expect(transformDecl('transform-style', 'banana')).toEqual({});
   });
-
-  describeOnRnWeb(() => {
-    it('passes preserve-3d through (browser honors)', () => {
-      expect(transformDecl('transform-style', 'preserve-3d')).toEqual({
-        transformStyle: 'preserve-3d',
-      });
-      expect(warnSpy).not.toHaveBeenCalled();
-    });
-  });
 });
 
 // CSS Transforms 1 §5: https://drafts.csswg.org/css-transforms-1/#transform-box
@@ -2721,13 +2966,6 @@ describe('transform-box spec compliance (CSS Transforms 1 §5)', () => {
   it('rejects an unknown keyword', () => {
     expect(transformDecl('transform-box', 'banana')).toEqual({});
   });
-
-  describeOnRnWeb(() => {
-    it('passes the value through (browser honors)', () => {
-      expect(transformDecl('transform-box', 'border-box')).toEqual({ transformBox: 'border-box' });
-      expect(warnSpy).not.toHaveBeenCalled();
-    });
-  });
 });
 
 describe('caret-color spec compliance (CSS UI 4 §5.2.1)', () => {
@@ -2750,7 +2988,6 @@ describe('caret-color spec compliance (CSS UI 4 §5.2.1)', () => {
   //     gets the same color as a side-effect (broader than spec but
   //     visible vs. no effect at all). A one-time informational warn
   //     names the deviation.
-  //   - rn-web: browser handles `caretColor` natively from the style key.
   //
   // Spec verbatim for value definitions:
   //   "This property controls the color of the insertion caret. It takes
@@ -2772,20 +3009,14 @@ describe('caret-color spec compliance (CSS UI 4 §5.2.1)', () => {
   describe('§5.2.1 single-value form', () => {
     // Spec verbatim: "User agents should use currentColor." auto matches
     // RN's default behavior on every platform. We emit only the style
-    // key so rn-web sees it and native UAs keep their default caret.
-    it('caret-color: auto → caretColor style only, no cursorColor lift', () => {
-      expect(transformDecl('caret-color', 'auto')).toEqual({ caretColor: 'auto' });
+    // key so native UAs keep their default caret.
+    it('caret-color: auto → empty object, no cursorColor lift', () => {
+      expect(transformDecl('caret-color', 'auto')).toEqual({});
       expect(warnSpy).not.toHaveBeenCalled();
     });
 
-    // Spec verbatim: "The caret is colored with the specified color."
-    // Named color form. iOS lifts `selectionColor` as the only available
-    // caret tint surface; the test runs under jest's RN preset which
-    // defaults Platform.OS to 'ios', so we assert the three-key emit
-    // here.
-    it('caret-color: red → caretColor + cursorColor + selectionColor + iOS deviation warn', () => {
+    it('caret-color: red → cursorColor + selectionColor + iOS deviation warn', () => {
       expect(transformDecl('caret-color', 'red')).toEqual({
-        caretColor: 'red',
         cursorColor: 'red',
         selectionColor: 'red',
       });
@@ -2794,30 +3025,22 @@ describe('caret-color spec compliance (CSS UI 4 §5.2.1)', () => {
       expect(warnSpy.mock.calls[0][0]).toMatch(/iOS/);
     });
 
-    it('caret-color: #00aacc → hex color emits the three keys on iOS', () => {
+    it('caret-color: #00aacc → hex color emits cursorColor + selectionColor on iOS', () => {
       expect(transformDecl('caret-color', '#00aacc')).toEqual({
-        caretColor: '#00aacc',
         cursorColor: '#00aacc',
         selectionColor: '#00aacc',
       });
     });
 
-    it('caret-color: rgb(0 170 204) → function color emits the three keys on iOS', () => {
+    it('caret-color: rgb(0 170 204) → function color emits cursorColor + selectionColor on iOS', () => {
       expect(transformDecl('caret-color', 'rgb(0 170 204)')).toEqual({
-        caretColor: 'rgb(0 170 204)',
         cursorColor: 'rgb(0 170 204)',
         selectionColor: 'rgb(0 170 204)',
       });
     });
 
-    it('caret-color: currentColor → ident color emits the three keys on iOS', () => {
-      // currentColor is a <color> per CSS Color 4. The rn-web browser
-      // resolves it; native RN's normalizeColor doesn't, so the lift
-      // would be ignored in this case. We still emit it so the value
-      // reaches the native side; RN handles "unknown color" by leaving
-      // the default in place.
+    it('caret-color: currentColor → ident color emits cursorColor + selectionColor on iOS', () => {
       expect(transformDecl('caret-color', 'currentColor')).toEqual({
-        caretColor: 'currentColor',
         cursorColor: 'currentColor',
         selectionColor: 'currentColor',
       });
@@ -2825,22 +3048,11 @@ describe('caret-color spec compliance (CSS UI 4 §5.2.1)', () => {
   });
 
   describe('§5.2.1 two-value form', () => {
-    // Spec verbatim: "If caret-shape is block, or auto behaving as block,
-    // then it determines the color of the text overlapping the caret.
-    // If the second value is omitted, the behavior is the same as if
-    // auto had been specified."
-    //
-    // RN has no block-caret rendering, so the second value has no effect
-    // anywhere our polyfill emits. We accept the grammar and apply only
-    // the first value with a warnOnce documenting the limitation.
-
     it('caret-color: red auto → first value drives all keys + block-caret warn', () => {
       expect(transformDecl('caret-color', 'red auto')).toEqual({
-        caretColor: 'red',
         cursorColor: 'red',
         selectionColor: 'red',
       });
-      // One warn for the iOS deviation, one for the block-caret second value.
       expect(warnSpy).toHaveBeenCalledTimes(2);
       const messages = warnSpy.mock.calls.map(c => c[0]).join('\n');
       expect(messages).toMatch(/iOS/);
@@ -2849,16 +3061,15 @@ describe('caret-color spec compliance (CSS UI 4 §5.2.1)', () => {
 
     it('caret-color: Highlight auto folds system color (multi-token skips decl-level fold)', () => {
       const out = transformDecl('caret-color', 'Highlight auto');
-      expect(out.caretColor).toEqual({
+      expect(out.cursorColor).toEqual({
         semantic: expect.arrayContaining(['quaternarySystemFill', '?attr/colorControlHighlight']),
       });
-      expect(out.cursorColor).toEqual(out.caretColor);
-      expect(out.selectionColor).toEqual(out.caretColor);
+      expect(out.selectionColor).toEqual(out.cursorColor);
       expect(warnSpy).toHaveBeenCalledTimes(2);
     });
 
     it('caret-color: auto blue → first auto, no cursorColor lift, block-caret warn', () => {
-      expect(transformDecl('caret-color', 'auto blue')).toEqual({ caretColor: 'auto' });
+      expect(transformDecl('caret-color', 'auto blue')).toEqual({});
       expect(warnSpy).toHaveBeenCalledTimes(1);
       expect(warnSpy.mock.calls[0][0]).toMatch(/second value|block/);
     });
@@ -2891,33 +3102,6 @@ describe('caret-color spec compliance (CSS UI 4 §5.2.1)', () => {
       transformDecl('caret-color', 'blue');
       // iOS-deviation warn fires once globally (no per-value suffix).
       expect(warnSpy).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  describeOnRnWeb(() => {
-    // The browser handles `caret-color` end-to-end; the Android
-    // `cursorColor` TextInput prop is meaningless on web, and the iOS
-    // limitation doesn't apply. Emit the style key only.
-    it('emits caretColor only, no cursorColor lift, no iOS warn', () => {
-      expect(transformDecl('caret-color', 'red')).toEqual({ caretColor: 'red' });
-      expect(warnSpy).not.toHaveBeenCalled();
-    });
-
-    it('auto still emits caretColor: auto with no warn', () => {
-      expect(transformDecl('caret-color', 'auto')).toEqual({ caretColor: 'auto' });
-      expect(warnSpy).not.toHaveBeenCalled();
-    });
-
-    it('two-value form drops the second value silently (browser handles caret-shape)', () => {
-      expect(transformDecl('caret-color', 'red auto')).toEqual({ caretColor: 'red' });
-      expect(warnSpy).not.toHaveBeenCalled();
-    });
-
-    it('two-value form keeps system keywords as CSS strings', () => {
-      expect(transformDecl('caret-color', 'Highlight auto')).toEqual({
-        caretColor: 'Highlight',
-      });
-      expect(warnSpy).not.toHaveBeenCalled();
     });
   });
 });
@@ -3003,12 +3187,77 @@ describe('text-decoration platform skew (Android underline color)', () => {
       expect(warnSpy).not.toHaveBeenCalled();
     });
   });
+
+  describe('on Windows', () => {
+    let warnSpy: jest.SpyInstance;
+    beforeEach(() => {
+      resetWarningsForTest();
+      Object.defineProperty(Platform, 'OS', { configurable: true, value: 'windows' });
+      warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    });
+    afterEach(() => {
+      warnSpy.mockRestore();
+      Object.defineProperty(Platform, 'OS', { configurable: true, value: realOS });
+    });
+
+    // CSS Text Decoration 4, 2.2: "Name: text-decoration-style / Value:
+    // solid | double | dotted | dashed | wavy / Initial: solid". Windows
+    // renders solid underline and line-through in the text color only.
+    it('warns on explicit text-decoration color and non-solid text-decoration-style on Windows', () => {
+      expect(transformDecl('text-decoration', 'underline #f00')).toEqual({
+        textDecorationLine: 'underline',
+        textDecorationStyle: 'solid',
+        textDecorationColor: '#f00',
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0][0]).toMatch(/text-decoration-color/);
+      expect(warnSpy.mock.calls[0][0]).toMatch(/ignored on Windows/);
+
+      warnSpy.mockClear();
+      resetWarningsForTest();
+      expect(transformDecl('text-decoration', 'underline dashed')).toEqual({
+        textDecorationLine: 'underline',
+        textDecorationStyle: 'dashed',
+        textDecorationColor: undefined,
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0][0]).toMatch(/text-decoration-style: dashed/);
+      expect(warnSpy.mock.calls[0][0]).toMatch(/Windows/);
+
+      warnSpy.mockClear();
+      resetWarningsForTest();
+      expect(transformDecl('text-decoration-color', '#0f0')).toEqual({
+        textDecorationColor: '#0f0',
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0][0]).toMatch(/ignored on Windows/);
+
+      warnSpy.mockClear();
+      resetWarningsForTest();
+      expect(transformDecl('text-decoration-style', 'dotted')).toEqual({
+        textDecorationStyle: 'dotted',
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0][0]).toMatch(/text-decoration-style: dotted/);
+    });
+
+    it('does not warn for solid underline without explicit color on Windows', () => {
+      expect(transformDecl('text-decoration', 'underline solid')).toEqual({
+        textDecorationLine: 'underline',
+        textDecorationStyle: 'solid',
+        textDecorationColor: undefined,
+      });
+      expect(transformDecl('text-decoration-style', 'solid')).toEqual({
+        textDecorationStyle: 'solid',
+      });
+      expect(warnSpy).not.toHaveBeenCalled();
+    });
+  });
 });
 
 // https://drafts.csswg.org/css-color-5/#relative-colors
 describe('relative-color spec compliance (CSS Color Module Level 5 §4)', () => {
   // The literal-base path folds at compile time via staticColorFunctionToHex.
-  // Sentinel-base form (var() / theme tokens) bails with the warn.
 
   beforeEach(() => {
     resetWarningsForTest();
@@ -3270,86 +3519,6 @@ describe('relative-color spec compliance (CSS Color Module Level 5 §4)', () => 
       } finally {
         warnSpy.mockRestore();
       }
-    });
-  });
-
-  describe('§4.1 sentinel-base (theme-token) defers to runtime resolver', () => {
-    // The static fold bails (returns null) so transformDecl's
-    // dispatch falls into buildResolver → colorFnResolver, which at
-    // render time substitutes the sentinel with the resolved theme
-    // value and re-enters the fold pipeline. No warning fires.
-    it('staticColorFunctionToHex returns null for sentinel-base values', () => {
-      const tok = tokenize('oklch(from \0sc:colors.brand:#f00 l c h)')[0];
-      const hex = staticColorFunctionToHex(tok);
-      expect(hex).toBeNull();
-    });
-
-    it('no warning fires; the runtime resolver handles substitution', () => {
-      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
-      try {
-        const tok = tokenize('oklch(from \0sc:colors.brand:#f00 l c h)')[0];
-        staticColorFunctionToHex(tok);
-        expect(warnSpy).not.toHaveBeenCalled();
-      } finally {
-        warnSpy.mockRestore();
-      }
-    });
-
-    it('buildResolver returns a resolver that substitutes + folds at render time', () => {
-      const r = buildResolver('oklch(from \0sc:colors.brand:#f00 l c h)');
-      expect(r).not.toBeNull();
-      // Theme path resolved at render time; the resolver substitutes
-      // the sentinel with the theme value, then folds the relative
-      // color against the resolved base.
-      const env = {
-        media: {
-          width: 0,
-          height: 0,
-          colorScheme: null,
-          reduceMotion: false,
-          fontScale: 1,
-          pixelRatio: 1,
-        },
-        container: null,
-        theme: { colors: { brand: '#00ff00' } },
-        insets: { top: 0, right: 0, bottom: 0, left: 0 },
-        rootFontSize: 16,
-        fontSize: 16,
-        lineHeight: 24,
-        direction: 'ltr' as const,
-      };
-      const out = r!(env);
-      expect(typeof out).toBe('string');
-      expect(out as string).toMatch(/^#[0-9a-f]{6}$/);
-      // The resolved hex should be the brand color (green) recomposed
-      // through OKLCh; bytes close to #00ff00.
-      const g = parseInt((out as string).slice(3, 5), 16);
-      expect(g).toBeGreaterThan(0xf0);
-    });
-
-    it('relative color with calc() against sentinel base resolves', () => {
-      const r = buildResolver('oklch(from \0sc:colors.brand:#0066cc calc(l - 0.15) c h)');
-      expect(r).not.toBeNull();
-      const env = {
-        media: {
-          width: 0,
-          height: 0,
-          colorScheme: null,
-          reduceMotion: false,
-          fontScale: 1,
-          pixelRatio: 1,
-        },
-        container: null,
-        theme: { colors: { brand: '#3399ff' } },
-        insets: { top: 0, right: 0, bottom: 0, left: 0 },
-        rootFontSize: 16,
-        fontSize: 16,
-        lineHeight: 24,
-        direction: 'ltr' as const,
-      };
-      const out = r!(env);
-      expect(typeof out).toBe('string');
-      expect(out as string).toMatch(/^#[0-9a-f]{6}$/);
     });
   });
 
@@ -3625,113 +3794,10 @@ describe('relative-color spec compliance (CSS Color Module Level 5 §4)', () => 
     });
   });
 
-  describe('§4.1 sentinel-base from-forms defer to runtime resolver', () => {
-    // Mirrors the oklch sentinel-base path: the static fold bails so
-    // buildResolver → colorFnResolver substitutes the theme value at
-    // render time, then re-enters the fold.
-    const env = {
-      media: {
-        width: 0,
-        height: 0,
-        colorScheme: null,
-        reduceMotion: false,
-        fontScale: 1,
-        pixelRatio: 1,
-      },
-      container: null,
-      theme: { colors: { brand: '#3399ff' } },
-      insets: { top: 0, right: 0, bottom: 0, left: 0 },
-      rootFontSize: 16,
-      fontSize: 16,
-      lineHeight: 24,
-      direction: 'ltr' as const,
-    };
-
-    it('static fold returns null for rgb(from <sentinel> r g b)', () => {
-      const tok = tokenize('rgb(from \0sc:colors.brand:#3399ff r g b)')[0];
-      expect(staticColorFunctionToHex(tok)).toBeNull();
-    });
-
-    it('no warning fires for the sentinel-base form', () => {
-      resetWarningsForTest();
-      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
-      try {
-        const tok = tokenize('rgb(from \0sc:colors.brand:#3399ff r g b)')[0];
-        staticColorFunctionToHex(tok);
-        expect(warnSpy).not.toHaveBeenCalled();
-      } finally {
-        warnSpy.mockRestore();
-      }
-    });
-
-    it('buildResolver folds rgb(from <sentinel> r g b) at render time', () => {
-      const r = buildResolver('rgb(from \0sc:colors.brand:#3399ff r g b)');
-      expect(r).not.toBeNull();
-      expect(r!(env)).toBe('#3399ff');
-    });
-
-    it('buildResolver folds hsl(from <sentinel> h s l) at render time', () => {
-      const r = buildResolver('hsl(from \0sc:colors.brand:#3399ff h s l)');
-      expect(r).not.toBeNull();
-      expect(r!(env)).toBe('#3399ff');
-    });
-
+  describe('§4.1 absolute rgb needs no resolver', () => {
     it('buildResolver leaves absolute rgb(255 0 0) un-resolved (RN handles it)', () => {
       // Absolute forms are RN-native; no resolver is produced.
       expect(buildResolver('rgb(255 0 0)')).toBeNull();
-    });
-  });
-
-  // rn-web parity: react-native-web's color normalization rejects the
-  // modern color forms (it only knows hex / rgb / hsl / hwb), and it
-  // cannot parse relative `from ...` syntax at all. So the from-forms of
-  // rgb / hsl / hwb / color() must fold to hex on rn-web exactly as on
-  // native (fold-everywhere); the runtime resolver still handles
-  // sentinel bases. Absolute rgb / hsl / hwb pass through for the
-  // browser. The static fold doesn't branch on __NATIVE_WEB__, so the
-  // toggle here documents the parity contract rather than a code branch.
-  describeOnRnWeb('relative from-forms fold for parity', () => {
-    it('rgb(from #102030 r g b) folds to hex (literal base)', () => {
-      expect(fold('rgb(from #102030 r g b)')).toBe('#102030');
-    });
-
-    it('hsl(from #00ff00 h s l) folds to hex (literal base)', () => {
-      expect(fold('hsl(from #00ff00 h s l)')).toBe('#00ff00');
-    });
-
-    it('color(from red srgb r g b) folds to hex (literal base)', () => {
-      expect(fold('color(from red srgb r g b)')).toBe('#ff0000');
-    });
-
-    it('transformDecl folds color: rgb(from red r g b) to hex', () => {
-      expect(transformDecl('color', 'rgb(from red r g b)').color).toBe('#ff0000');
-    });
-
-    it('sentinel base defers to the resolver (buildResolver non-null)', () => {
-      expect(buildResolver('rgb(from \0sc:colors.brand:#3399ff r g b)')).not.toBeNull();
-    });
-
-    it('absolute rgb(255 0 0) still passes through for the browser', () => {
-      expect(transformDecl('color', 'rgb(255 0 0)').color).toBe('rgb(255 0 0)');
-    });
-  });
-
-  describeOnRnWeb(() => {
-    it('parity: literal-base oklch(from #f00 l c h) still folds', () => {
-      const tok = tokenize('oklch(from #f00 l c h)')[0];
-      expect(staticColorFunctionToHex(tok)).toMatch(/^#[0-9a-f]{6}$/);
-    });
-
-    it('browser resolves currentColor branch; polyfill skips native warn', () => {
-      resetWarningsForTest();
-      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
-      try {
-        const tok = tokenize('oklch(from currentColor l c h)')[0];
-        expect(staticColorFunctionToHex(tok)).toBeNull();
-        expect(warnSpy).not.toHaveBeenCalled();
-      } finally {
-        warnSpy.mockRestore();
-      }
     });
   });
 });
@@ -3740,8 +3806,7 @@ describe('relative-color spec compliance (CSS Color Module Level 5 §4)', () => 
 describe('system color spec compliance (CSS Color Module Level 4 §6.2)', () => {
   // "Each system color value resolves to a UA / platform-defined
   // color appropriate to the platform." v7 folds the keyword to an
-  // opaque React Native PlatformColor object on iOS / Android and
-  // passes the keyword through on rn-web.
+  // opaque React Native PlatformColor object on iOS / Android.
 
   describe('§6.2 keyword set', () => {
     // "User agents must support the following keywords": Canvas,
@@ -3876,8 +3941,8 @@ describe('system color spec compliance (CSS Color Module Level 4 §6.2)', () => 
   describe('§6.2 currentColor is not eaten by the polyfill', () => {
     // `currentColor` is a <color> keyword, not a system color. The
     // polyfill must return null so the declaration passes through to
-    // the existing coerce path (where rn-web preserves the keyword and
-    // native lets it propagate to RN's color parser).
+    // the existing coerce path (where native lets it propagate to RN's
+    // color parser).
     it('color: currentColor passes through unchanged', () => {
       const out = transformDecl('color', 'currentColor');
       expect(out.color).toBe('currentColor');
@@ -3902,7 +3967,7 @@ describe('system color spec compliance (CSS Color Module Level 4 §6.2)', () => 
 
     it('caret-color: Highlight folds', () => {
       const out = transformDecl('caret-color', 'Highlight');
-      expect(out.caretColor).toEqual({
+      expect(out.cursorColor).toEqual({
         semantic: expect.arrayContaining(['quaternarySystemFill', '?attr/colorControlHighlight']),
       });
     });
@@ -3993,7 +4058,7 @@ describe('system color spec compliance (CSS Color Module Level 4 §6.2)', () => 
     // CSS Color 4 §6.2 system color keywords appearing as `linear-gradient`
     // color stops fail RN's string-form `processColor` probe. Native must
     // expand the gradient to RN's array form so each stop carries a folded
-    // PlatformColor object. rn-web keeps the string for the browser.
+    // PlatformColor object.
     it('background-image: linear-gradient with system-color stop expands to array form', () => {
       const out = transformDecl('background-image', 'linear-gradient(red, Canvas)');
       expect(Array.isArray(out.experimental_backgroundImage)).toBe(true);
@@ -4007,7 +4072,7 @@ describe('system color spec compliance (CSS Color Module Level 4 §6.2)', () => 
           semantic: expect.arrayContaining(['systemBackground']),
         })
       );
-      // The rn-web key keeps the raw string (browser handles natively).
+      // The standard key keeps the raw string.
       expect(out.backgroundImage).toBe('linear-gradient(red, Canvas)');
     });
 
@@ -4098,6 +4163,153 @@ describe('system color spec compliance (CSS Color Module Level 4 §6.2)', () => 
         });
       });
     });
+
+    describe('on Windows', () => {
+      const realOS = Platform.OS;
+      beforeAll(() => {
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'windows' });
+      });
+      afterAll(() => {
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: realOS });
+      });
+
+      // CSS Color 4, 6.2: "To maintain legibility, the <system-color>
+      // keywords also respond to the element color scheme." Windows maps
+      // every keyword to UIColorType / UIElementType tokens resolved by
+      // both RNW Theme.cpp and PlatformColorUtils.cpp.
+      it('maps CSS system colors to RNW UIColorType and UIElementType tokens', () => {
+        expect(transformDecl('background-color', 'AccentColor').backgroundColor).toEqual({
+          semantic: ['Accent'],
+        });
+        expect(transformDecl('color', 'AccentColorText').color).toEqual({
+          semantic: ['TextContrastWithHigh', 'HighlightText'],
+        });
+        expect(transformDecl('color', 'ActiveText').color).toEqual({
+          semantic: ['AccentDark1', 'Hotlight'],
+        });
+        expect(transformDecl('border-color', 'ButtonBorder').borderColor).toEqual({
+          semantic: ['NonTextMedium', 'Foreground'],
+        });
+        expect(transformDecl('background-color', 'ButtonFace').backgroundColor).toEqual({
+          semantic: ['Background', 'ButtonFace'],
+        });
+        expect(transformDecl('color', 'ButtonText').color).toEqual({
+          semantic: ['Foreground', 'ButtonText'],
+        });
+        expect(transformDecl('background-color', 'Canvas').backgroundColor).toEqual({
+          semantic: ['Background', 'Window'],
+        });
+        expect(transformDecl('color', 'CanvasText').color).toEqual({
+          semantic: ['Foreground', 'WindowText'],
+        });
+        expect(transformDecl('background-color', 'Field').backgroundColor).toEqual({
+          semantic: ['Background', 'PageBackground'],
+        });
+        expect(transformDecl('color', 'FieldText').color).toEqual({
+          semantic: ['Foreground', 'WindowText'],
+        });
+        expect(transformDecl('color', 'GrayText').color).toEqual({
+          semantic: ['GrayText', 'TextMedium'],
+        });
+        expect(transformDecl('background-color', 'Highlight').backgroundColor).toEqual({
+          semantic: ['Highlight', 'Accent'],
+        });
+        expect(transformDecl('color', 'HighlightText').color).toEqual({
+          semantic: ['HighlightText', 'TextContrastWithHigh'],
+        });
+        expect(transformDecl('color', 'LinkText').color).toEqual({
+          semantic: ['Hotlight', 'Accent'],
+        });
+        expect(transformDecl('background-color', 'Mark').backgroundColor).toEqual({
+          semantic: ['AccentLight2', 'Highlight'],
+        });
+        expect(transformDecl('color', 'MarkText').color).toEqual({
+          semantic: ['TextHigh', 'Foreground'],
+        });
+        expect(transformDecl('background-color', 'SelectedItem').backgroundColor).toEqual({
+          semantic: ['Highlight', 'Accent'],
+        });
+        expect(transformDecl('color', 'SelectedItemText').color).toEqual({
+          semantic: ['HighlightText', 'TextContrastWithHigh'],
+        });
+        expect(transformDecl('color', 'VisitedText').color).toEqual({
+          semantic: ['AccentDark2', 'Hotlight'],
+        });
+        expect(transformDecl('background-color', 'Window').backgroundColor).toEqual({
+          semantic: ['Background', 'Window'],
+        });
+      });
+    });
+
+    // CSS Color 4 §6.2 (https://drafts.csswg.org/css-color-4/#css-system-colors):
+    // "In general, the <system-color> keywords reflect default color choices made by the user,
+    // the browser, or the OS. ... To maintain legibility, the <system-color> keywords also
+    // respond to the element color scheme."
+    describe('on macOS', () => {
+      const realOS = Platform.OS;
+      beforeAll(() => {
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'macos' });
+      });
+      afterAll(() => {
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: realOS });
+      });
+
+      it('maps CSS system colors to AppKit NSColor PlatformColor tokens and legible literals', () => {
+        expect(transformDecl('background-color', 'Canvas').backgroundColor).toEqual({
+          semantic: ['windowBackgroundColor'],
+        });
+        expect(transformDecl('color', 'CanvasText').color).toEqual({
+          semantic: ['labelColor'],
+        });
+        expect(transformDecl('background-color', 'Field').backgroundColor).toEqual({
+          semantic: ['textBackgroundColor'],
+        });
+        expect(transformDecl('color', 'FieldText').color).toEqual({
+          semantic: ['textColor'],
+        });
+        expect(transformDecl('color', 'GrayText').color).toEqual({
+          semantic: ['disabledControlTextColor', 'secondaryLabelColor'],
+        });
+        expect(transformDecl('background-color', 'Highlight').backgroundColor).toEqual({
+          semantic: ['selectedTextBackgroundColor'],
+        });
+        expect(transformDecl('color', 'HighlightText').color).toEqual({
+          semantic: ['selectedTextColor'],
+        });
+        expect(transformDecl('color', 'LinkText').color).toEqual({
+          semantic: ['linkColor'],
+        });
+        expect(transformDecl('color', 'VisitedText').color).toEqual({
+          semantic: ['systemPurpleColor'],
+        });
+        expect(transformDecl('color', 'ActiveText').color).toEqual({
+          semantic: ['systemRedColor'],
+        });
+        expect(transformDecl('background-color', 'ButtonFace').backgroundColor).toEqual({
+          semantic: ['controlColor'],
+        });
+        expect(transformDecl('color', 'ButtonText').color).toEqual({
+          semantic: ['controlTextColor'],
+        });
+        expect(transformDecl('border-color', 'ButtonBorder').borderColor).toEqual({
+          semantic: ['separatorColor'],
+        });
+        expect(transformDecl('background-color', 'SelectedItem').backgroundColor).toEqual({
+          semantic: ['selectedContentBackgroundColor', 'controlAccentColor'],
+        });
+        expect(transformDecl('color', 'SelectedItemText').color).toEqual({
+          semantic: ['alternateSelectedControlTextColor'],
+        });
+        expect(transformDecl('background-color', 'Mark').backgroundColor).toEqual({
+          semantic: ['findHighlightColor', 'systemYellowColor'],
+        });
+        expect(transformDecl('color', 'MarkText').color).toBe('#000000');
+        expect(transformDecl('background-color', 'AccentColor').backgroundColor).toEqual({
+          semantic: ['controlAccentColor', 'systemBlueColor'],
+        });
+        expect(transformDecl('color', 'AccentColorText').color).toBe('#ffffff');
+      });
+    });
   });
 
   describe('§6.2 non-keyword passthrough (no regressions)', () => {
@@ -4116,69 +4328,6 @@ describe('system color spec compliance (CSS Color Module Level 4 §6.2)', () => 
       expect(out.color).toBe('red');
     });
   });
-
-  // Modern browsers track the user's actual system theme, forced-colors
-  // mode, and high-contrast settings when resolving CSS Color 4 system
-  // keywords (CSS Color 4 §6.2). On rn-web we wrap each keyword in
-  // `var(--sc-unset, <keyword>)` so rn-web's color pipeline (which drops
-  // bare keywords) accepts the value and the browser resolves the var()
-  // fallback to the actual system color.
-  describeOnRnWeb(() => {
-    it('wraps Canvas in var() so rn-web forwards it to the browser', () => {
-      expect(transformDecl('color', 'Canvas')).toEqual({ color: 'var(--sc-unset, Canvas)' });
-    });
-
-    it('wraps deprecated keywords too (browser handles the alias)', () => {
-      expect(transformDecl('color', 'WindowText')).toEqual({
-        color: 'var(--sc-unset, WindowText)',
-      });
-    });
-
-    it('composite shorthands wrap system keywords in var() too', () => {
-      expect(transformDecl('border', '1px solid Canvas')).toEqual({
-        borderWidth: 1,
-        borderStyle: 'solid',
-        borderColor: 'var(--sc-unset, Canvas)',
-      });
-      expect(transformDecl('outline', '2px solid Highlight')).toEqual({
-        outlineWidth: 2,
-        outlineStyle: 'solid',
-        outlineColor: 'var(--sc-unset, Highlight)',
-      });
-      expect(transformDecl('background', 'Canvas')).toEqual({
-        backgroundColor: 'var(--sc-unset, Canvas)',
-      });
-      expect(
-        transformDecl('background', 'linear-gradient(to right, red, blue) Canvas')
-      ).toMatchObject({
-        backgroundColor: 'var(--sc-unset, Canvas)',
-        backgroundImage: expect.stringContaining('linear-gradient'),
-      });
-      expect(transformDecl('text-decoration', 'underline Canvas')).toEqual({
-        textDecorationLine: 'underline',
-        textDecorationStyle: 'solid',
-        textDecorationColor: 'var(--sc-unset, Canvas)',
-      });
-      // text-shadow passes through raw on rn-web (the browser resolves
-      // Highlight itself); no var() indirection needed.
-      expect(transformDecl('text-shadow', '1px 2px Highlight')).toEqual({
-        textShadow: '1px 2px Highlight',
-      });
-      expect(transformDecl('border-color', 'red Highlight')).toEqual({
-        borderTopColor: 'red',
-        borderRightColor: 'var(--sc-unset, Highlight)',
-        borderBottomColor: 'red',
-        borderLeftColor: 'var(--sc-unset, Highlight)',
-      });
-    });
-
-    it('background-image with system-color gradient stop passes through unchanged', () => {
-      expect(transformDecl('background-image', 'linear-gradient(red, Canvas)')).toEqual({
-        experimental_backgroundImage: 'linear-gradient(red, Canvas)',
-        backgroundImage: 'linear-gradient(red, Canvas)',
-      });
-    });
-  });
 });
 
 describe('logical border spec compliance (CSS Logical Properties Level 1 §4.5)', () => {
@@ -4187,8 +4336,7 @@ describe('logical border spec compliance (CSS Logical Properties Level 1 §4.5)'
   //   inline-start → borderStart*, inline-end → borderEnd*
   //   block-start  → borderTop*,   block-end  → borderBottom*
   // RN 0.85 exposes no per-edge borderStyle, so per-edge style declarations
-  // drop on iOS / Android with a warnOnce. rn-web honors the per-edge form
-  // via the browser; the polyfill emits camelCase border*Style keys.
+  // drop on iOS / Android with a warnOnce.
 
   beforeEach(() => {
     resetWarningsForTest();
@@ -4422,7 +4570,7 @@ describe('logical border spec compliance (CSS Logical Properties Level 1 §4.5)'
   // CSS UI 4 §3.3: `outline-style: hidden` is invalid per spec (the
   // `hidden` keyword only applies to `border-style`, not outline). The
   // polyfill drops + warns. Other web-only outline styles pass through
-  // with a warning so rn-web still gets the value.
+  // with a warning.
   describe('CSS UI 4 §3.3 outline-style', () => {
     it('renderable styles pass through unchanged (solid / dotted / dashed)', () => {
       expect(transformDecl('outline-style', 'solid')).toEqual({ outlineStyle: 'solid' });
@@ -4434,7 +4582,7 @@ describe('logical border spec compliance (CSS Logical Properties Level 1 §4.5)'
       expect(transformDecl('outline-style', 'hidden')).toEqual({});
     });
 
-    it('web-only styles still emit so rn-web honors them', () => {
+    it('web-only styles still emit with a warning', () => {
       expect(transformDecl('outline-style', 'double')).toEqual({ outlineStyle: 'double' });
       expect(transformDecl('outline-style', 'groove')).toEqual({ outlineStyle: 'groove' });
       expect(transformDecl('outline-style', 'auto')).toEqual({ outlineStyle: 'auto' });
@@ -4449,59 +4597,6 @@ describe('logical border spec compliance (CSS Logical Properties Level 1 §4.5)'
 
     it('unknown keyword bails', () => {
       expect(transformDecl('outline-style', 'whatever')).toEqual({});
-    });
-  });
-
-  describeOnRnWeb(() => {
-    it('single-edge style emits border<Edge>Style for the browser', () => {
-      expect(transformDecl('border-inline-start-style', 'solid')).toEqual({
-        borderInlineStartStyle: 'solid',
-      });
-      expect(transformDecl('border-block-end-style', 'dashed')).toEqual({
-        borderBlockEndStyle: 'dashed',
-      });
-    });
-
-    it('single-edge style preserves valid browser-only line styles', () => {
-      expect(transformDecl('border-inline-start-style', 'double')).toEqual({
-        borderInlineStartStyle: 'double',
-      });
-      expect(transformDecl('border-block-end-style', 'hidden')).toEqual({
-        borderBlockEndStyle: 'hidden',
-      });
-    });
-
-    it('axis style emits both edges', () => {
-      expect(transformDecl('border-inline-style', 'solid dashed')).toEqual({
-        borderInlineStartStyle: 'solid',
-        borderInlineEndStyle: 'dashed',
-      });
-    });
-
-    it('axis style preserves valid browser-only line styles', () => {
-      expect(transformDecl('border-block-style', 'groove outset')).toEqual({
-        borderBlockStartStyle: 'groove',
-        borderBlockEndStyle: 'outset',
-      });
-    });
-
-    it('composite shorthand emits per-edge style', () => {
-      expect(transformDecl('border-inline-start', '2px solid red')).toEqual({
-        borderStartWidth: 2,
-        borderStartColor: 'red',
-        borderInlineStartStyle: 'solid',
-      });
-    });
-
-    it('mode-spanning shorthand emits per-edge style on both ends', () => {
-      expect(transformDecl('border-inline', '2px solid red')).toEqual({
-        borderStartWidth: 2,
-        borderEndWidth: 2,
-        borderStartColor: 'red',
-        borderEndColor: 'red',
-        borderInlineStartStyle: 'solid',
-        borderInlineEndStyle: 'solid',
-      });
     });
   });
 });
@@ -4590,20 +4685,140 @@ describe('generic font-family resolution (CSS Fonts 4 §3.1.1)', () => {
     it('returns the input unchanged for unknown keywords (defensive)', () => {
       expect(resolveGenericFamily('Helvetica')).toBe('Helvetica');
     });
-  });
 
-  describeOnRnWeb(() => {
-    // On rn-web the browser owns generic-family resolution; the native
-    // resolver short-circuits via `__NATIVE_WEB__` in font.ts so the
-    // keyword reaches the browser unchanged.
-    it('font-family: serif passes the keyword through to the browser', () => {
-      expect(transformDecl('font-family', 'serif')).toEqual({ fontFamily: 'serif' });
+    it('maps CSS generic families to installed Windows DirectWrite faces on windows', () => {
+      const { Platform } = require('react-native');
+      const prevOS = Platform.OS;
+      Platform.OS = 'windows';
+      __resetGenericFamilyCacheForTest();
+      try {
+        expect(resolveGenericFamily('system-ui')).toBe('Segoe UI');
+        expect(resolveGenericFamily('sans-serif')).toBe('Segoe UI');
+        expect(resolveGenericFamily('serif')).toBe('Times New Roman');
+        expect(resolveGenericFamily('ui-serif')).toBe('Times New Roman');
+        expect(resolveGenericFamily('monospace')).toBe('Consolas');
+        expect(resolveGenericFamily('ui-monospace')).toBe('Consolas');
+        expect(resolveGenericFamily('ui-rounded')).toBe('Segoe UI');
+        expect(resolveGenericFamily('cursive')).toBe('Segoe Script');
+        expect(resolveGenericFamily('fantasy')).toBe('Impact');
+        expect(resolveGenericFamily('emoji')).toBe('Segoe UI Emoji');
+        expect(resolveGenericFamily('math')).toBe('Cambria Math');
+      } finally {
+        Platform.OS = prevOS;
+        __resetGenericFamilyCacheForTest();
+      }
     });
 
-    it('comma-separated fallback list survives intact on rn-web', () => {
-      expect(transformDecl('font-family', 'serif, Helvetica, sans-serif')).toEqual({
-        fontFamily: 'serif, Helvetica, sans-serif',
+    // CSS Fonts 4 §2.1.5 (https://drafts.csswg.org/css-fonts-4/#generic-font-families):
+    // "A generic font family is a font family which has a standard name (as defined by CSS),
+    // but which is an alias for an existing installed font family present on the system."
+    it('maps CSS generic families to installed macOS CoreText faces on macos', () => {
+      const { Platform } = require('react-native');
+      const prevOS = Platform.OS;
+      Platform.OS = 'macos';
+      __resetGenericFamilyCacheForTest();
+      try {
+        expect(resolveGenericFamily('system-ui')).toBe('System');
+        expect(resolveGenericFamily('sans-serif')).toBe('System');
+        expect(resolveGenericFamily('serif')).toBe('Times New Roman');
+        expect(resolveGenericFamily('ui-serif')).toBe('Times New Roman');
+        expect(resolveGenericFamily('monospace')).toBe('Menlo');
+        expect(resolveGenericFamily('ui-monospace')).toBe('Menlo');
+        expect(resolveGenericFamily('ui-rounded')).toBe('SF Pro Rounded');
+        expect(resolveGenericFamily('cursive')).toBe('Snell Roundhand');
+        expect(resolveGenericFamily('fantasy')).toBe('Papyrus');
+        expect(resolveGenericFamily('emoji')).toBe('Apple Color Emoji');
+        expect(resolveGenericFamily('math')).toBe('System');
+        expect(resolveGenericFamily('fangsong')).toBe('PingFang SC');
+      } finally {
+        Platform.OS = prevOS;
+        __resetGenericFamilyCacheForTest();
+      }
+    });
+  });
+
+  describe('escapes in a quoted family', () => {
+    it.each([
+      ['font-family', '"A\\"B\\\nC\\44 "', { fontFamily: 'A"BCD' }],
+      ['font', '12px "A\\"B"', { fontFamily: 'A"B', fontSize: 12 }],
+    ])('%s hands React Native the decoded name', (property, value, expected) => {
+      expect(transformDecl(property, value)).toMatchObject(expected);
+    });
+
+    it('a family spelled by an escape stays a face name, not a generic keyword', () => {
+      expect(transformDecl('font-family', '"\\73 erif"')).toEqual({ fontFamily: 'serif' });
+    });
+  });
+
+  // CSS Fonts: "Font family names other than generic families or system font families must
+  // either be given quoted as <string>s, or unquoted as a sequence of one or more
+  // <custom-ident>." "Note: This means most punctuation characters and digits at the start of
+  // each token must be escaped in unquoted font family names." "If a sequence of identifiers
+  // is given as a <font-family-name>, the computed value is the name converted to a string by
+  // joining all the identifiers in the sequence by single spaces."
+  describe('escapes in an unquoted family', () => {
+    it.each([
+      ['font-family', 'A\\42 B', { fontFamily: 'ABB' }],
+      ['font-family', 'Foo\\ Bar', { fontFamily: 'Foo Bar' }],
+      ['font-family', 'New\\ Century Schoolbook', { fontFamily: 'New Century Schoolbook' }],
+      ['font-family', '\\32 1st', { fontFamily: '21st' }],
+      ['font-family', 'A\\2c B', { fontFamily: 'A,B' }],
+      ['font', '12px A\\42 B', { fontFamily: 'ABB', fontSize: 12 }],
+    ])('%s: %s hands React Native the decoded name', (property, value, expected) => {
+      expect(transformDecl(property, value)).toMatchObject(expected);
+    });
+
+    // CSS Values: "Keywords are identifiers and are interpreted ASCII case-insensitively".
+    // Tokenizing resolves the escape, so this identifier's value is the keyword.
+    it('an unquoted family spelled by an escape is the generic keyword', () => {
+      expect(transformDecl('font-family', '\\73 erif')).toEqual({
+        fontFamily: 'Times New Roman',
       });
+    });
+  });
+
+  describe('keywords spelled by an escape', () => {
+    it.each([['font', '\\62 old 12px Foo', { fontFamily: 'Foo', fontWeight: 'bold' }]])(
+      '%s: %s reads as the keyword',
+      (property, value, expected) => {
+        expect(transformDecl(property, value)).toMatchObject(expected);
+      }
+    );
+  });
+
+  // CSS Syntax, "Check if two code points are a valid escape" makes each delimiter below part
+  // of a name, so none of these values holds a url(), a second layer, or the color red. A
+  // browser rejects all three.
+  describe('escaped delimiters in a background', () => {
+    it.each([['url\\28 a.png\\29'], ['none\\2c red'], ['\\5c 72 ed']])(
+      'background: %s stays one unknown name',
+      value => {
+        expect(transformDecl('background', value)).toEqual({});
+      }
+    );
+  });
+
+  describe('an animation name holding an escape', () => {
+    it('decodes escapes to match the @keyframes prelude', () => {
+      expect(transformDecl('animation-name', 'f\\61 de')).toEqual({ animationName: 'fade' });
+    });
+  });
+
+  describe('a family with nothing left after stripping', () => {
+    it.each([['\\7 '], ['\\202e ']])('font-family: %s is dropped', value => {
+      expect(transformDecl('font-family', value)).toEqual({});
+    });
+  });
+
+  // CSS Syntax, "Check if three code points would start an ident sequence", U+002D HYPHEN-MINUS:
+  // "If the second code point is an ident-start code point [...] return true."
+  describe('a family starting with a hyphen', () => {
+    it.each([
+      ['font-family', '-apple-system', { fontFamily: '-apple-system' }],
+      ['font-family', '-apple-system, sans-serif', { fontFamily: '-apple-system' }],
+      ['font', '12px -apple-system', { fontFamily: '-apple-system', fontSize: 12 }],
+    ])('%s: %s keeps the name whole', (property, value, expected) => {
+      expect(transformDecl(property, value)).toMatchObject(expected);
     });
   });
 });
@@ -4695,35 +4910,6 @@ describe('text-overflow spec compliance (CSS Overflow 4 §4.1)', () => {
   it('rejects three values', () => {
     expect(transformDecl('text-overflow', 'clip ellipsis clip')).toEqual({});
   });
-
-  // The browser implements the full grammar; rn-web emits the raw value for
-  // every form (including clip / ellipsis) and never lifts ellipsizeMode or
-  // warns.
-  describeOnRnWeb(() => {
-    it('clip passes through raw', () => {
-      expect(transformDecl('text-overflow', 'clip')).toEqual({ textOverflow: 'clip' });
-    });
-    it('ellipsis passes through raw', () => {
-      expect(transformDecl('text-overflow', 'ellipsis')).toEqual({ textOverflow: 'ellipsis' });
-    });
-    it('string form passes through raw with no warning', () => {
-      const spy = jest.spyOn(console, 'warn').mockImplementation(() => {});
-      try {
-        expect(transformDecl('text-overflow', '"…"')).toEqual({ textOverflow: '"…"' });
-        expect(spy).not.toHaveBeenCalled();
-      } finally {
-        spy.mockRestore();
-      }
-    });
-    it('fade() form passes through raw', () => {
-      expect(transformDecl('text-overflow', 'fade(2em)')).toEqual({ textOverflow: 'fade(2em)' });
-    });
-    it('two-value form passes through raw', () => {
-      expect(transformDecl('text-overflow', 'clip ellipsis')).toEqual({
-        textOverflow: 'clip ellipsis',
-      });
-    });
-  });
 });
 
 // Spec source: https://drafts.csswg.org/css-overscroll-1/#propdef-overscroll-behavior
@@ -4771,24 +4957,6 @@ describe('overscroll-behavior spec compliance (CSS Overscroll Behavior 1 §4)', 
   it('overscroll-behavior: invalid keyword is rejected', () => {
     expect(transformDecl('overscroll-behavior', 'bounce')).toEqual({});
   });
-
-  describeOnRnWeb(() => {
-    it('contain passes through to the browser', () => {
-      expect(transformDecl('overscroll-behavior', 'contain')).toEqual({
-        overscrollBehavior: 'contain',
-      });
-    });
-
-    it('none passes through to the browser', () => {
-      expect(transformDecl('overscroll-behavior', 'none')).toEqual({
-        overscrollBehavior: 'none',
-      });
-    });
-
-    it('auto emits nothing (initial value; defer to ScrollView defaults)', () => {
-      expect(transformDecl('overscroll-behavior', 'auto')).toEqual({});
-    });
-  });
 });
 
 // Spec source: https://drafts.csswg.org/css-scrollbars-1/#scrollbar-width
@@ -4831,18 +4999,6 @@ describe('scrollbar-width spec compliance (CSS Scrollbars 1 §3)', () => {
 
   it('scrollbar-width: invalid keyword is rejected', () => {
     expect(transformDecl('scrollbar-width', 'medium')).toEqual({});
-  });
-
-  describeOnRnWeb(() => {
-    it('none passes through to the browser', () => {
-      expect(transformDecl('scrollbar-width', 'none')).toEqual({ scrollbarWidth: 'none' });
-    });
-    it('thin passes through to the browser', () => {
-      expect(transformDecl('scrollbar-width', 'thin')).toEqual({ scrollbarWidth: 'thin' });
-    });
-    it('auto emits nothing (initial value; defer to ScrollView defaults)', () => {
-      expect(transformDecl('scrollbar-width', 'auto')).toEqual({});
-    });
   });
 });
 
@@ -4976,32 +5132,6 @@ describe('scroll-snap-type spec compliance (CSS Scroll Snap 1 §4.1)', () => {
       expect(warnSpy).toHaveBeenCalledTimes(1);
     });
   });
-
-  // The browser implements CSS scroll snap natively; rn-web passes the raw
-  // shorthand through as a style key and never lifts ScrollView props or
-  // warns. The native paging / deceleration approximation is gated behind
-  // `if (!__NATIVE_WEB__)`.
-  describeOnRnWeb(() => {
-    it('none passes through raw', () => {
-      expect(transformDecl('scroll-snap-type', 'none')).toEqual({ scrollSnapType: 'none' });
-      expect(warnSpy).not.toHaveBeenCalled();
-    });
-    it('x mandatory passes through raw with no native prop lifts or warn', () => {
-      expect(transformDecl('scroll-snap-type', 'x mandatory')).toEqual({
-        scrollSnapType: 'x mandatory',
-      });
-      expect(warnSpy).not.toHaveBeenCalled();
-    });
-    it('y proximity passes through raw with no proximity warn', () => {
-      expect(transformDecl('scroll-snap-type', 'y proximity')).toEqual({
-        scrollSnapType: 'y proximity',
-      });
-      expect(warnSpy).not.toHaveBeenCalled();
-    });
-    it('invalid value still drops (grammar enforced before passthrough)', () => {
-      expect(transformDecl('scroll-snap-type', 'diagonal')).toEqual({});
-    });
-  });
 });
 
 // Spec source: https://drafts.csswg.org/css-scroll-snap-1/#scroll-snap-align
@@ -5011,8 +5141,7 @@ describe('scroll-snap-type spec compliance (CSS Scroll Snap 1 §4.1)', () => {
 // alignment of its snap area ... within its snap container's snapport."
 // RN's snap configuration lives on the scroller (snapToInterval /
 // snapToOffsets), not on individual children, so there is nothing for a
-// per-child alignment to lift onto. Native warns once and drops; rn-web
-// passes the raw value through to the browser.
+// per-child alignment to lift onto. Native warns once and drops.
 describe('scroll-snap-align spec compliance (CSS Scroll Snap 1 §5.2)', () => {
   let warnSpy: jest.SpyInstance;
   beforeEach(() => {
@@ -5048,25 +5177,6 @@ describe('scroll-snap-align spec compliance (CSS Scroll Snap 1 §5.2)', () => {
     expect(warnSpy).not.toHaveBeenCalled();
     // Unknown keywords fail the parse (standard could-not-parse warn).
     expect(transformDecl('scroll-snap-stop', 'bogus')).toEqual({});
-  });
-
-  describeOnRnWeb(() => {
-    it('start passes through raw with no warning', () => {
-      expect(transformDecl('scroll-snap-align', 'start')).toEqual({
-        scrollSnapAlign: 'start',
-      });
-      expect(warnSpy).not.toHaveBeenCalled();
-    });
-    it('center passes through raw', () => {
-      expect(transformDecl('scroll-snap-align', 'center')).toEqual({
-        scrollSnapAlign: 'center',
-      });
-      expect(warnSpy).not.toHaveBeenCalled();
-    });
-    it('scroll-snap-stop passes through raw (browser implements it)', () => {
-      expect(transformDecl('scroll-snap-stop', 'always')).toEqual({ scrollSnapStop: 'always' });
-      expect(transformDecl('scroll-snap-stop', 'normal')).toEqual({ scrollSnapStop: 'normal' });
-    });
   });
 });
 
@@ -5123,23 +5233,6 @@ describe('accent-color spec compliance (CSS UI 4 §7.1)', () => {
   it('accent-color: invalid value is rejected', () => {
     expect(transformDecl('accent-color', '1px solid red')).toEqual({});
   });
-
-  describeOnRnWeb(() => {
-    // rn-web's Switch overlays its visible track with custom Views
-    // instead of letting CSS `accent-color` tint the underlying
-    // checkbox, so the rn-web path also lifts `trackColor.true` for
-    // an explicit color. The CSS keyword stays in the bag for any
-    // wrapped real form control.
-    it('<color> lifts trackColor and forwards the CSS value', () => {
-      expect(transformDecl('accent-color', 'red')).toEqual({
-        accentColor: 'red',
-        trackColor: { true: 'red' },
-      });
-    });
-    it('auto passes through to the browser', () => {
-      expect(transformDecl('accent-color', 'auto')).toEqual({ accentColor: 'auto' });
-    });
-  });
 });
 
 describe('font-size standalone spec compliance (CSS Fonts 4 §2.5)', () => {
@@ -5152,8 +5245,8 @@ describe('font-size standalone spec compliance (CSS Fonts 4 §2.5)', () => {
   describe('<absolute-size> keywords', () => {
     // Spec: "An <absolute-size> keyword refers to an entry in a table of
     // font sizes computed and kept by the user agent." Native ships a
-    // fixed ramp [9, 10, 13, 16, 18, 24, 32, 48] so iOS / Android / rn-web
-    // resolve identically.
+    // fixed ramp [9, 10, 13, 16, 18, 24, 32, 48] so iOS / Android resolve
+    // identically.
     it('xx-small folds to 9px', () => {
       expect(transformDecl('font-size', 'xx-small')).toEqual({ fontSize: 9 });
     });
@@ -5236,8 +5329,8 @@ describe('font-size standalone spec compliance (CSS Fonts 4 §2.5)', () => {
   });
 
   // CSS Values 4 §5.2 absolute length conversion table. RN's `px` style
-  // unit IS a CSS logical pixel (== 1 dp on iOS/Android, == 1 CSS px on
-  // rn-web); the OS handles dp → physical pixel scaling per device DPR.
+  // unit IS a CSS logical pixel (== 1 dp on iOS/Android); the OS handles
+  // dp → physical pixel scaling per device DPR.
   // So absolute units convert via the spec's fixed ratios; no DPR
   // multiplication. Sub-dp fractional results are snapped to the nearest
   // physical pixel boundary on the consuming device via PixelRatio at
@@ -5316,18 +5409,6 @@ describe('font-size standalone spec compliance (CSS Fonts 4 §2.5)', () => {
       expect(transformDecl('font-size', '4rch')).toEqual({ fontSize: '4rch' });
     });
   });
-
-  describeOnRnWeb(() => {
-    it('absolute-size keyword passes through to the browser', () => {
-      expect(transformDecl('font-size', 'large')).toEqual({ fontSize: 'large' });
-    });
-    it('relative-size keyword passes through to the browser', () => {
-      expect(transformDecl('font-size', 'larger')).toEqual({ fontSize: 'larger' });
-    });
-    it('percentage passes through to the browser', () => {
-      expect(transformDecl('font-size', '80%')).toEqual({ fontSize: '80%' });
-    });
-  });
 });
 
 describe('line-height font-relative units (CSS Inline 3 §5.1)', () => {
@@ -5360,15 +5441,6 @@ describe('line-height font-relative units (CSS Inline 3 §5.1)', () => {
   });
   it('normal still resolves to {} (RN default)', () => {
     expect(transformDecl('line-height', 'normal')).toEqual({});
-  });
-
-  describeOnRnWeb(() => {
-    it('em passes through to the browser', () => {
-      expect(transformDecl('line-height', '1.5em')).toEqual({ lineHeight: '1.5em' });
-    });
-    it('percentage passes through to the browser', () => {
-      expect(transformDecl('line-height', '140%')).toEqual({ lineHeight: '140%' });
-    });
   });
 });
 
@@ -5542,7 +5614,7 @@ describe('corner-shape spec compliance (CSS Borders 4 §3.8)', () => {
   // (Unlike square, which is expressed as a radius and so composes freely.)
   it('mixed curves (round squircle) warn and drop', () => {
     expect(transformDecl('corner-shape', 'round squircle')).toEqual({});
-    expect(warnSpy.mock.calls[0][0]).toMatch(/applies one `borderCurve` to the whole view/);
+    expect(warnSpy.mock.calls[0][0]).toMatch(/applies one curve to the whole view/);
     expect(warnSpy.mock.calls[0][0]).toMatch(/one curve for every non-`square` corner/);
   });
 
@@ -5606,33 +5678,29 @@ describe('corner-shape spec compliance (CSS Borders 4 §3.8)', () => {
     });
   });
 
-  // Chrome 139+ ships corner-shape; rn-web passes the authored value through
-  // unchanged and never warns.
-  describeOnRnWeb(() => {
-    it('round passes through raw', () => {
-      expect(transformDecl('corner-shape', 'round')).toEqual({ cornerShape: 'round' });
+  describe('on Windows', () => {
+    beforeEach(() => {
+      Object.defineProperty(Platform, 'OS', { value: 'windows', configurable: true });
     });
 
-    it('squircle passes through raw', () => {
-      expect(transformDecl('corner-shape', 'squircle')).toEqual({ cornerShape: 'squircle' });
+    // CSS Borders 4, 3.7: "The corner-*-shape properties (and their
+    // shorthands) specify exactly what corner shapes a box will use for the
+    // region defined by its border-*-radius values." Windows ignores
+    // borderCurve: continuous, so squircle warns once in development.
+    it('squircle maps to continuous and warns about circular fallback on Windows', () => {
+      expect(transformDecl('corner-shape', 'squircle')).toEqual({ borderCurve: 'continuous' });
+      const winWarn = warnSpy.mock.calls.find(c =>
+        /renders as an ordinary circular corner on Windows/.test(c[0])
+      );
+      expect(winWarn).toBeDefined();
     });
 
-    it('superellipse(2.6) (native-unsupported) still passes through with no warning', () => {
-      const spy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
-      try {
-        expect(transformDecl('corner-shape', 'superellipse(2.6)')).toEqual({
-          cornerShape: 'superellipse(2.6)',
-        });
-        expect(spy).not.toHaveBeenCalled();
-      } finally {
-        spy.mockRestore();
-      }
-    });
-
-    it('bevel notch round square (native-unsupported keywords) passes through raw', () => {
-      expect(transformDecl('corner-shape', 'bevel notch round square')).toEqual({
-        cornerShape: 'bevel notch round square',
+    it('round and square do not warn on Windows', () => {
+      expect(transformDecl('corner-shape', 'round')).toEqual({ borderCurve: 'circular' });
+      expect(transformDecl('corner-shape', 'square')).toEqual({
+        [CORNER_SQUARE_SENTINEL_KEY]: 0b1111,
       });
+      expect(warnSpy).not.toHaveBeenCalled();
     });
   });
 });
@@ -5678,22 +5746,10 @@ describe('conic gradients (native warning)', () => {
     transformDecl('background-image', 'radial-gradient(red, blue)');
     expect(warnSpy).not.toHaveBeenCalled();
   });
-
-  describeOnRnWeb(() => {
-    it('conic-gradient passes through without warning on rn-web', () => {
-      const spy = jest.spyOn(console, 'warn').mockImplementation(() => {});
-      try {
-        transformDecl('background-image', 'conic-gradient(red, blue)');
-        expect(spy).not.toHaveBeenCalled();
-      } finally {
-        spy.mockRestore();
-      }
-    });
-  });
 });
 
 // `order`: browsers reorder flex / grid items; RN's Yoga renders children
-// in JSX order. Drop + warn on native; pass through on rn-web.
+// in JSX order. Drop + warn on native.
 describe('order property (native warning)', () => {
   let warnSpy: jest.SpyInstance;
   beforeEach(() => {
@@ -5716,17 +5772,11 @@ describe('order property (native warning)', () => {
     expect(transformDecl('order', '-1')).toEqual({});
     expect(warnSpy).toHaveBeenCalledTimes(1);
   });
-
-  describeOnRnWeb(() => {
-    it('order coerces to a number and passes through on rn-web', () => {
-      expect(transformDecl('order', '2')).toEqual({ order: 2 });
-    });
-  });
 });
 
 // text-decoration-thickness / text-underline-offset / text-underline-position:
 // RN draws a fixed-position, fixed-weight underline with no control surface.
-// Drop + warn on native; pass through on rn-web.
+// Drop + warn on native.
 describe('text-decoration thickness / offset / position (native warnings)', () => {
   let warnSpy: jest.SpyInstance;
   beforeEach(() => {
@@ -5769,32 +5819,6 @@ describe('text-decoration thickness / offset / position (native warnings)', () =
       /text-decoration-thickness: 2px` has no effect/.test(c[0])
     );
     expect(thicknessWarn).toBeDefined();
-  });
-
-  describeOnRnWeb(() => {
-    it('text-decoration-thickness passes through raw', () => {
-      expect(transformDecl('text-decoration-thickness', '2px')).toEqual({
-        textDecorationThickness: '2px',
-      });
-    });
-    it('text-underline-offset passes through raw', () => {
-      expect(transformDecl('text-underline-offset', '3px')).toEqual({
-        textUnderlineOffset: '3px',
-      });
-    });
-    it('text-underline-position passes through raw', () => {
-      expect(transformDecl('text-underline-position', 'under')).toEqual({
-        textUnderlinePosition: 'under',
-      });
-    });
-    it('text-decoration shorthand keeps the thickness on rn-web', () => {
-      expect(transformDecl('text-decoration', 'underline red 2px')).toEqual({
-        textDecorationLine: 'underline',
-        textDecorationStyle: 'solid',
-        textDecorationColor: 'red',
-        textDecorationThickness: '2px',
-      });
-    });
   });
 });
 
@@ -5869,32 +5893,6 @@ describe('text-shadow spec compliance (CSS Text Decoration 4 §4)', () => {
       })
     );
   });
-
-  // The browser ships text-shadow (multi-layer lists, system colors, the
-  // works); the rn-web branch passes the authored value through untouched
-  // instead of folding to react-native-web's deprecated textShadow*
-  // longhands. The native system-color var() indirection is waived here:
-  // the raw keyword reaches the browser, which resolves it natively.
-  describeOnRnWeb(() => {
-    it('a single shadow passes through raw', () => {
-      expect(transformDecl('text-shadow', '1px 2px 3px red')).toEqual({
-        textShadow: '1px 2px 3px red',
-      });
-    });
-
-    it('a multi-layer list passes through raw without warning', () => {
-      expect(transformDecl('text-shadow', '1px 2px 3px red, 4px 5px 6px blue')).toEqual({
-        textShadow: '1px 2px 3px red, 4px 5px 6px blue',
-      });
-      expect(warnSpy).not.toHaveBeenCalled();
-    });
-
-    it('system colors pass through raw for the browser to resolve', () => {
-      expect(transformDecl('text-shadow', '1px 2px Highlight')).toEqual({
-        textShadow: '1px 2px Highlight',
-      });
-    });
-  });
 });
 
 describe('z-index: auto (CSS Positioned Layout 3 §10)', () => {
@@ -5910,12 +5908,6 @@ describe('z-index: auto (CSS Positioned Layout 3 §10)', () => {
 
   it('numeric z-index still coerces', () => {
     expect(transformDecl('z-index', '3')).toEqual({ zIndex: 3 });
-  });
-
-  describeOnRnWeb(() => {
-    it('passes auto through to the browser', () => {
-      expect(transformDecl('z-index', 'auto')).toEqual({ zIndex: 'auto' });
-    });
   });
 });
 
@@ -5940,16 +5932,13 @@ describe('CSS-wide keywords (CSS Cascade 5 §7.3 Explicit Defaulting)', () => {
   // differ from CSS initial values (e.g. flex-direction: column), so a
   // silent drop in a merged ruleset would invert author intent. The
   // verdict is a loud drop: warn naming the keyword, emit nothing.
-  it.each(['initial', 'inherit', 'unset', 'revert', 'revert-layer'])(
-    '%s warns and drops on native',
-    kw => {
-      expect(transformDecl('color', kw)).toEqual({});
-      expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(warnSpy.mock.calls[0][0]).toMatch(new RegExp(`color: ${kw}`));
-      expect(warnSpy.mock.calls[0][0]).toMatch(/no cascade/);
-      expect(warnSpy.mock.calls[0][0]).toMatch(/explicit value/);
-    }
-  );
+  it.each(['revert', 'revert-layer'])('%s warns and drops on native', kw => {
+    expect(transformDecl('color', kw)).toEqual({});
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0][0]).toMatch(new RegExp(`color: ${kw}`));
+    expect(warnSpy.mock.calls[0][0]).toMatch(/no cascade/);
+    expect(warnSpy.mock.calls[0][0]).toMatch(/explicit value/);
+  });
 
   // Keywords are ASCII case-insensitive.
   it('matches case-insensitively', () => {
@@ -5984,17 +5973,6 @@ describe('CSS-wide keywords (CSS Cascade 5 §7.3 Explicit Defaulting)', () => {
       flexBasis: 'auto',
     });
     expect(warnSpy).not.toHaveBeenCalled();
-  });
-
-  // The browser implements explicit defaulting natively; pass through raw.
-  describeOnRnWeb(() => {
-    it.each(['initial', 'inherit', 'unset', 'revert', 'revert-layer'])(
-      '%s passes through raw without warning',
-      kw => {
-        expect(transformDecl('color', kw)).toEqual({ color: kw });
-        expect(warnSpy).not.toHaveBeenCalled();
-      }
-    );
   });
 });
 
@@ -6035,5 +6013,277 @@ describe('aspect-ratio spec compliance (CSS Box Sizing 4 §4.1)', () => {
   it('plain ratio still emits the number', () => {
     expect(transformDecl('aspect-ratio', '4/3')).toEqual({ aspectRatio: 4 / 3 });
     expect(transformDecl('aspect-ratio', '1.5')).toEqual({ aspectRatio: 1.5 });
+  });
+});
+
+describe('transform simplify correctness regressions', () => {
+  it('supports all 148 CSS named colors in color-mix()', () => {
+    expect(transformDecl('color', 'color-mix(in srgb, coral 100%, white)')).toEqual({
+      color: '#ff7f50',
+    });
+    expect(transformDecl('color', 'color-mix(in srgb, rebeccapurple 100%, black)')).toEqual({
+      color: '#663399',
+    });
+  });
+
+  it('drops unresolvable modern color functions instead of emitting raw strings', () => {
+    const { output, warnings } = transformWithWarnings(
+      'color',
+      'color-mix(in unknownspace, red, blue)'
+    );
+    expect(output).toEqual({});
+    expect(warnings.length).toBeGreaterThan(0);
+  });
+
+  it('does not emit false native-relative-color-currentcolor warning when buildResolver resolves oklch(from currentColor ...)', () => {
+    const { output, warnings } = transformWithWarnings('color', 'oklch(from currentColor l c h)');
+    expect(output).toEqual({ color: 'oklch(from currentColor l c h)' });
+    expect(warnings).toEqual([]);
+  });
+
+  it('preserves none carry-forward in color-mix() on relative oklch(from ...) operands', () => {
+    const plain = transformDecl(
+      'color',
+      'color-mix(in oklch, oklch(0.627955 0.257683 none), oklch(0.452 0.313 264.05))'
+    );
+    const relative = transformDecl(
+      'color',
+      'color-mix(in oklch, oklch(from #ff0000 l c none), oklch(0.452 0.313 264.05))'
+    );
+    expect(relative).toEqual(plain);
+  });
+
+  it('supports CSS absolute length units (in, pt, pc, cm, mm, q) in static math functions', () => {
+    expect(transformDecl('width', 'calc(1in + 10px)')).toEqual({ width: 106 });
+    expect(transformDecl('width', 'min(72pt, 100px)')).toEqual({ width: 96 });
+    expect(transformDecl('width', 'abs(-1pc)')).toEqual({ width: 16 });
+  });
+
+  it('converts pt using 96/72 in scroll-padding and rejects non-CSS dp unit', () => {
+    expect(transformDecl('scroll-padding-top', '12pt')).toEqual({
+      __scScrollPadding: { top: 16 },
+    });
+    expect(transformDecl('scroll-padding-top', '1in')).toEqual({
+      __scScrollPadding: { top: 96 },
+    });
+    expect(transformDecl('scroll-padding-top', '12dp')).toEqual({});
+  });
+
+  it('does not rewrite parentheses inside quoted strings in expandBareParens', () => {
+    expect(expandBareParens('attr(data-x, "(foo)")')).toBe('attr(data-x, "(foo)")');
+  });
+
+  it('omits maxWidth/maxHeight on initial and includes fontFamily/lineHeight/colorScheme in all: inherit', () => {
+    expect(transformDecl('max-width', 'initial')).toEqual({});
+    expect(transformDecl('max-height', 'initial')).toEqual({});
+    const allInherit = transformDecl('all', 'inherit');
+    expect(allInherit.fontFamily).toBe('\0inh:fontFamily');
+    expect(allInherit.lineHeight).toBe('\0inh:lineHeight');
+    expect(allInherit.colorScheme).toBe('\0inh:colorScheme');
+  });
+
+  it('does not coerce true/false/null custom idents in coerceRawValue', () => {
+    expect(coerceRawValue('animationName', 'true')).toBe('true');
+    expect(coerceRawValue('animationName', 'false')).toBe('false');
+    expect(coerceRawValue('animationName', 'null')).toBe('null');
+  });
+
+  it('does not substitute system color keywords inside unquoted url() in background-image', () => {
+    expect(transformDecl('background-image', 'url(https://example.com/MarkText.png)')).toEqual({
+      backgroundImage: 'url(https://example.com/MarkText.png)',
+      experimental_backgroundImage: 'url(https://example.com/MarkText.png)',
+    });
+  });
+
+  it('resolves light-dark() system color strings inside object-array gradients and box-shadows', () => {
+    const grad = transformDecl('background-image', 'linear-gradient(Highlight, HighlightText)');
+    expect(Array.isArray(grad.experimental_backgroundImage)).toBe(true);
+    const stops = (
+      grad.experimental_backgroundImage as Array<{ colorStops: Array<{ color: unknown }> }>
+    )[0].colorStops;
+    expect(stops[1].color).toBe('#000000');
+
+    const shadow = transformDecl('box-shadow', '0 2px 4px Canvas, 0 4px 8px HighlightText');
+    expect(Array.isArray(shadow.boxShadow)).toBe(true);
+    const layers = shadow.boxShadow as Array<{ color: unknown }>;
+    expect(layers[1].color).toBe('#000000');
+
+    const filtered = transformDecl(
+      'filter',
+      'drop-shadow(0 2px 4px Canvas) drop-shadow(0 4px 8px HighlightText)'
+    );
+    expect(Array.isArray(filtered.filter)).toBe(true);
+    const filterLayers = filtered.filter as Array<{ dropShadow?: { color: unknown } }>;
+    expect(filterLayers[1].dropShadow?.color).toBe('#000000');
+  });
+});
+
+describe('Linux (react-native-gtk and generic linux) platform parity', () => {
+  const realOS = Platform.OS;
+  let warnSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    resetWarningsForTest();
+    __resetGenericFamilyCacheForTest();
+    warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    warnSpy.mockRestore();
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: realOS });
+    __resetGenericFamilyCacheForTest();
+  });
+
+  function setOS(os: string): void {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: os });
+    __resetGenericFamilyCacheForTest();
+  }
+
+  it('maps all 19 CSS system colors to libadwaita kThemeColors tokens on gtk', () => {
+    setOS('gtk');
+    const { PlatformColor } = require('react-native') as {
+      PlatformColor: (...names: string[]) => unknown;
+    };
+    const expected: Record<string, string[]> = {
+      AccentColor: ['accent-bg-color'],
+      AccentColorText: ['accent-fg-color'],
+      ActiveText: ['error-color', 'destructive-color'],
+      ButtonBorder: ['headerbar-border-color', 'shade-color'],
+      ButtonFace: ['card-bg-color', 'window-bg-color'],
+      ButtonText: ['card-fg-color', 'window-fg-color'],
+      Canvas: ['window-bg-color'],
+      CanvasText: ['window-fg-color'],
+      Field: ['view-bg-color'],
+      FieldText: ['view-fg-color'],
+      Highlight: ['accent-bg-color'],
+      HighlightText: ['accent-fg-color'],
+      LinkText: ['accent-color'],
+      Mark: ['warning-bg-color', 'yellow-3'],
+      MarkText: ['warning-fg-color'],
+      SelectedItem: ['accent-bg-color'],
+      SelectedItemText: ['accent-fg-color'],
+    };
+
+    for (const [keyword, tokens] of Object.entries(expected)) {
+      const resolved = transformDecl('color', keyword).color;
+      expect(resolved).toEqual(PlatformColor(...tokens));
+    }
+
+    expect(transformDecl('color', 'GrayText').color).toBe('light-dark(#5e5c64, #9a9996)');
+    expect(transformDecl('color', 'VisitedText').color).toBe('light-dark(#613583, #dc8add)');
+  });
+
+  // CSS Fonts 4 §3.1 (generic-family): serif, sans-serif, cursive, fantasy,
+  // monospace, system-ui, emoji, math, fangsong, ui-serif, ui-sans-serif,
+  // ui-monospace, ui-rounded.
+  it('resolves all 13 CSS generic font families to Fontconfig/Pango families on gtk and linux', () => {
+    for (const os of ['gtk', 'linux']) {
+      setOS(os);
+      expect(resolveGenericFamily('sans-serif')).toBe('sans-serif');
+      expect(resolveGenericFamily('serif')).toBe('serif');
+      expect(resolveGenericFamily('monospace')).toBe('monospace');
+      expect(resolveGenericFamily('system-ui')).toBe('sans-serif');
+      expect(resolveGenericFamily('ui-sans-serif')).toBe('sans-serif');
+      expect(resolveGenericFamily('ui-serif')).toBe('serif');
+      expect(resolveGenericFamily('ui-monospace')).toBe('monospace');
+      expect(resolveGenericFamily('ui-rounded')).toBe('sans-serif');
+      expect(resolveGenericFamily('cursive')).toBe('cursive');
+      expect(resolveGenericFamily('fantasy')).toBe('fantasy');
+      expect(resolveGenericFamily('emoji')).toBe('emoji');
+      expect(resolveGenericFamily('math')).toBe('math');
+      expect(resolveGenericFamily('fangsong')).toBe('serif');
+    }
+  });
+
+  it('warns on unsupported corner-shape squircle on gtk and linux', () => {
+    setOS('gtk');
+    transformDecl('corner-shape', 'squircle');
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0][0]).toMatch(/on Linux \(GTK\)\./);
+
+    setOS('linux');
+    transformDecl('corner-shape', 'squircle');
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+    expect(warnSpy.mock.calls[1][0]).toMatch(/on Linux\./);
+  });
+
+  it('warns on hyphens: auto, text-wrap: balance/pretty, and interactivity: inert on gtk only (not speculative linux)', () => {
+    setOS('gtk');
+    transformDecl('hyphens', 'auto');
+    transformDecl('text-wrap', 'balance');
+    transformDecl('interactivity', 'inert');
+    expect(warnSpy).toHaveBeenCalledTimes(3);
+    expect(warnSpy.mock.calls[0][0]).toMatch(/Linux \(GTK\)/);
+    expect(warnSpy.mock.calls[1][0]).toMatch(/Linux \(GTK\)/);
+    expect(warnSpy.mock.calls[2][0]).toMatch(/Linux \(GTK\)/);
+
+    warnSpy.mockClear();
+    resetWarningsForTest();
+    setOS('linux');
+    transformDecl('hyphens', 'auto');
+    transformDecl('text-wrap', 'balance');
+    transformDecl('interactivity', 'inert');
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('warns on dotted/dashed text-decoration-style on gtk, but allows double and text-decoration-color', () => {
+    setOS('gtk');
+    transformDecl('text-decoration-style', 'double');
+    transformDecl('text-decoration-color', '#ec4899');
+    expect(warnSpy).not.toHaveBeenCalled();
+
+    transformDecl('text-decoration-style', 'dotted');
+    transformDecl('text-decoration-style', 'dashed');
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+    expect(warnSpy.mock.calls[0][0]).toMatch(/text-decoration-style: dotted/);
+    expect(warnSpy.mock.calls[1][0]).toMatch(/text-decoration-style: dashed/);
+  });
+});
+
+describe('oklab non-finite channel termination', () => {
+  it('terminates cleanly on non-finite oklch and oklab chroma channels', () => {
+    const infOklch = staticColorFunctionToHex(tokenize('oklch(0.5 calc(infinity) 120)')[0]);
+    const overflowOklab = staticColorFunctionToHex(tokenize('oklab(0.5 calc(1e308 * 2) 0)')[0]);
+    expect(infOklch).toMatch(/^#[0-9a-f]{6}$/);
+    expect(overflowOklab).toMatch(/^#[0-9a-f]{6}$/);
+  });
+
+  it('converges to the saturated gamut boundary for huge finite chroma', () => {
+    const hugeOklab = staticColorFunctionToHex(tokenize('oklab(0.6 1e12 0)')[0]);
+    const hugeOklch = staticColorFunctionToHex(tokenize('oklch(0.6 1e12 0)')[0]);
+    const refOklab = staticColorFunctionToHex(tokenize('oklab(0.6 0.5 0)')[0]);
+    const refOklch = staticColorFunctionToHex(tokenize('oklch(0.6 0.5 0)')[0]);
+    expect(hugeOklab).toBe(refOklab);
+    expect(hugeOklch).toBe(refOklch);
+  });
+
+  it('preserves lightness for non-finite lab, lch, and color(display-p3) channels', () => {
+    const infLab = staticColorFunctionToHex(tokenize('lab(50 calc(infinity) 0)')[0]);
+    const infLch = staticColorFunctionToHex(tokenize('lch(50 calc(infinity) 120)')[0]);
+    const infP3 = staticColorFunctionToHex(tokenize('color(display-p3 calc(infinity) 0 0)')[0]);
+    const negInfP3 = staticColorFunctionToHex(tokenize('color(display-p3 calc(-infinity) 0 0)')[0]);
+    expect(infLab).not.toBe('#000000');
+    expect(infLch).not.toBe('#000000');
+    expect(infP3).toBe('#ff0000');
+    expect(negInfP3).not.toBe(infP3);
+    expect(negInfP3).toBe('#00ffff');
+  });
+
+  it('validates color-mix percentages and operand token multiplicity', () => {
+    expect(
+      staticColorFunctionToHex(tokenize('color-mix(in srgb, red calc(NaN * 1%), blue)')[0])
+    ).toBeNull();
+    expect(staticColorFunctionToHex(tokenize('color-mix(in srgb, red 150%, blue)')[0])).toBeNull();
+    expect(staticColorFunctionToHex(tokenize('color-mix(in srgb, red -10%, blue)')[0])).toBeNull();
+    expect(staticColorFunctionToHex(tokenize('color-mix(in srgb, red calc(150%), blue)')[0])).toBe(
+      '#ff0000'
+    );
+    expect(staticColorFunctionToHex(tokenize('color-mix(in srgb, red calc(-10%), blue)')[0])).toBe(
+      '#0000ff'
+    );
+    expect(staticColorFunctionToHex(tokenize('color-mix(in srgb, red blue, green)')[0])).toBeNull();
+    expect(
+      staticColorFunctionToHex(tokenize('color-mix(in srgb, red 20% 30%, green)')[0])
+    ).toBeNull();
   });
 });

@@ -1,4 +1,15 @@
-const warned: Set<string> = new Set();
+const WARNED_KEY = 'styled-components.warnOnce.warned';
+
+function getWarned(): Set<string> {
+  const key = Symbol.for(WARNED_KEY);
+  const g = globalThis as Record<symbol, unknown>;
+  let set = g[key] as Set<string> | undefined;
+  if (!set) {
+    set = new Set<string>();
+    g[key] = set;
+  }
+  return set;
+}
 
 /** Compute the dedupe key from `code` + optional `dedupeSuffix`. */
 export function warnKey(code: string, dedupeSuffix?: string): string {
@@ -7,7 +18,7 @@ export function warnKey(code: string, dedupeSuffix?: string): string {
 
 /** True if a warning with this key has already fired this process. */
 export function hasWarned(key: string): boolean {
-  return warned.has(key);
+  return getWarned().has(key);
 }
 
 /**
@@ -17,6 +28,7 @@ export function hasWarned(key: string): boolean {
  */
 export function warnOnce(code: string, message: string, dedupeSuffix?: string): void {
   if (!__DEV__) return;
+  const warned = getWarned();
   const key = warnKey(code, dedupeSuffix);
   if (warned.has(key)) return;
   warned.add(key);
@@ -25,5 +37,5 @@ export function warnOnce(code: string, message: string, dedupeSuffix?: string): 
 
 /** Test-only: clear the dedupe set so repeated assertions can re-trigger warnings. */
 export function resetWarnOnce(): void {
-  warned.clear();
+  getWarned().clear();
 }

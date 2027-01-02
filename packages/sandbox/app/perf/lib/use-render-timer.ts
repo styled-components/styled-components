@@ -7,7 +7,12 @@ export interface RenderTiming {
   ms: number;
 }
 
-export function useRenderTimer(historySize = 50) {
+/**
+ * Measures commit latency from `markStart` until the next non-pending commit.
+ * Pass `isPending` when updates run inside transitions or deferred values so
+ * urgent intermediate commits do not stop the clock before the deferred tree lands.
+ */
+export function useRenderTimer(historySize = 50, isPending = false) {
   const startRef = useRef(0);
   const [timings, setTimings] = useState<RenderTiming[]>([]);
   const pendingLabelRef = useRef<string | null>(null);
@@ -18,16 +23,15 @@ export function useRenderTimer(historySize = 50) {
   }, []);
 
   useEffect(() => {
-    if (pendingLabelRef.current !== null && startRef.current > 0) {
-      const ms = performance.now() - startRef.current;
-      const label = pendingLabelRef.current;
-      pendingLabelRef.current = null;
-      startRef.current = 0;
-      setTimings(prev => {
-        const next = [...prev, { label, ms }];
-        return next.length > historySize ? next.slice(-historySize) : next;
-      });
-    }
+    if (isPending || pendingLabelRef.current === null || startRef.current <= 0) return;
+    const ms = performance.now() - startRef.current;
+    const label = pendingLabelRef.current;
+    pendingLabelRef.current = null;
+    startRef.current = 0;
+    setTimings(prev => {
+      const next = [...prev, { label, ms }];
+      return next.length > historySize ? next.slice(-historySize) : next;
+    });
   });
 
   const clear = useCallback(() => setTimings([]), []);

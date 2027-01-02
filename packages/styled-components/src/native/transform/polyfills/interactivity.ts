@@ -26,28 +26,25 @@ import { TokenStream } from '../tokenStream';
  * traverse the subtree at render time; for now the lift covers the
  * common case.
  */
-function interactivityHandler(tokens: Token[]): Dict<any> | null {
+function interactivityHandler(tokens: Token[]): Dict<unknown> | null {
   const stream = new TokenStream(tokens);
   const t = stream.consume();
   if (!t || t.kind !== TokenKind.Ident || !stream.eof()) return null;
   const value = t.name;
   if (value !== 'auto' && value !== 'inert') return null;
 
-  if (__NATIVE_WEB__) {
-    // A single HTML `inert` attribute covers every surface the native
-    // lift approximates; rn-web forwards the prop to the DOM verbatim.
-    return { inert: value === 'inert' };
-  }
-
   if (value === 'auto') return {};
 
   // inert: lift six top-level props via SPECIAL_CASE_PROPS.
   if (__DEV__) {
     const platform = getReactNativePlatformOS();
-    if (platform === 'android') {
+    if (platform === 'android' || platform === 'gtk') {
+      const label = platform === 'gtk' ? 'Linux (GTK)' : 'Android';
       warnOnce(
-        'native-interactivity-inert-focusable-leak',
-        '`interactivity: inert` cannot stop focus on every descendant on Android. A focusable child inside the inert subtree may still receive D-pad or keyboard focus; touch and screen-reader blocking still apply to the subtree.',
+        platform === 'gtk'
+          ? 'native-interactivity-inert-focusable-leak-gtk'
+          : 'native-interactivity-inert-focusable-leak',
+        `\`interactivity: inert\` cannot stop focus on every descendant on ${label}. A focusable child inside the inert subtree may still receive D-pad or keyboard focus; touch and screen-reader blocking still apply to the subtree. Keep focusable children out of the inert subtree.`,
         'inert'
       );
     }

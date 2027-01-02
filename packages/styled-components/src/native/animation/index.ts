@@ -19,8 +19,7 @@
  *   - The element is wrapped via cached `Animated.createAnimatedComponent`
  *     so it can consume the Animated.Value/interpolation refs.
  *
- * Native-driver eligibility tracks the verified RN 0.85 allowlist (see
- * `knowledge_rn_animated_native_driver_allowlist.md` in memory): opacity,
+ * Native-driver eligibility tracks the verified RN 0.85 allowlist: opacity,
  * all transform components, every color prop, all 12 borderRadius corners,
  * shadow/zIndex/filter, and the legacy single-axis transform shortcuts.
  *
@@ -35,8 +34,9 @@
  * `animation-play-state`, and `animation-iteration-count` values.
  */
 import * as React from 'react';
-import type { NativeTarget, Dict } from '../../types';
 import type { CompiledKeyframes } from '../../models/compileNative';
+import type { Dict, NativeTarget } from '../../types';
+import { fifoSet } from '../../utils/fifoMap';
 import {
   AnimatedStyleInput,
   AnimatedStyleOutput,
@@ -51,27 +51,29 @@ import {
   setAnimationAdapter,
 } from './types';
 import { applyResolvers, type ResolveEnv } from '../transform/polyfills/resolvers';
-import {
-  staticColorFunctionToRgb,
-  srgbToOklab,
-  oklabToRgb,
-  nibble,
-} from '../transform/polyfills/colorMath';
+import { getColorMathPack } from '../features/registry';
 import { tokenize } from '../transform/tokenize';
 import { TokenKind } from '../transform/tokens';
 import { getRN } from '../responsive';
-import { isWebPlatform } from '../polyfills';
+import { hexNibble, oklabToRgb, srgbToOklab } from '../oklab';
+import { NativeStyleContext } from '../NativeStyleContext';
 import {
   buildScrollProgressNode,
+  getAnimatedComponentCached,
   resolveTimelineEntry,
-  ScrollTimelineContext,
   scrollTimelineKey,
   type ScrollTimelineContextValue,
 } from '../scrollTimeline';
+import type {
+  AnimatedApi,
+  CompositeAnimation,
+  AnimatedValue,
+  InterpolatableNode,
+} from './animatedTypes';
 import { evaluateCubicBezier, evaluateEasing, evaluateSteps } from './css-keywords';
 import { setDebugEnabled } from './debug';
 
-type AnimatedNS = any;
+type AnimatedNS = AnimatedApi;
 
 /**
  * Debug toggle. Call sites short-circuit on the local read so expensive
@@ -89,22 +91,21 @@ function getAnimated(): AnimatedNS | null {
 }
 
 function dbg(tag: string, ...args: unknown[]): void {
-  // eslint-disable-next-line no-console
   console.log('[sc/anim]', tag, ...args);
 }
 
-function describeTransform(value: any): string {
+function describeTransform(value: unknown): string {
   if (typeof value === 'string') return value;
   if (!Array.isArray(value)) return String(value);
   return (
     '[' +
     value
-      .map(entry => {
+      .map((entry: unknown) => {
         if (!entry || typeof entry !== 'object') return String(entry);
-        for (const k in entry) {
-          const v = entry[k];
+        for (const [k, v] of Object.entries(entry)) {
           // Animated values / interpolations have characteristic methods.
-          const isAnim = v && typeof v === 'object' && typeof v.interpolate === 'function';
+          const isAnim =
+            v && typeof v === 'object' && 'interpolate' in v && typeof v.interpolate === 'function';
           return `${k}:${isAnim ? '<anim>' : JSON.stringify(v)}`;
         }
         return '?';
@@ -114,33 +115,19 @@ function describeTransform(value: any): string {
   );
 }
 
-const animatedComponentCache = new WeakMap<object, NativeTarget>();
-
 function wrapTarget(target: NativeTarget): NativeTarget {
-  const Animated = getAnimated();
-  if (!Animated) return target;
-  // String element types like 'View' aren't directly wrappable. Pass
-  // them through; current RN versions tolerate Animated.Values on host
-  // elements through the AnimatedComponent wrapper applied during
-  // reconciliation.
   if (typeof target === 'string') return target;
-  const cached = animatedComponentCache.get(target);
-  if (cached) return cached;
   try {
-    // RN's `Animated.createAnimatedComponent` argument type is narrower than
-    // our broad `AnyComponent`; widen to `any` at the boundary.
-    const wrapped = Animated.createAnimatedComponent(target as any) as NativeTarget;
-    animatedComponentCache.set(target, wrapped);
-    return wrapped;
+    return getAnimatedComponentCached(target) ?? target;
   } catch {
     return target;
   }
 }
 
 interface PropAnim {
-  prev: any;
-  next: any;
-  progress: any;
+  prev: unknown;
+  next: unknown;
+  progress: AnimatedValue;
   /**
    * Last `Animated.timing` handle started for this prop. `null` once the
    * timing settles (or no timing has run yet for the current `next`
@@ -170,7 +157,7 @@ interface PropAnim {
    */
   discrete?: {
     flipTimeout: ReturnType<typeof setTimeout> | null;
-    shown: any;
+    shown: unknown;
   };
   /**
    * Reversing-shortening-factor for the current transition. Carries
@@ -186,6 +173,25 @@ interface PropAnim {
    * the change moment) for the next transition's shortening factor.
    */
   activeEasing?: EasingDescriptor;
+  /** Monotonic wall-clock start timestamp (`nowMs()`) of the active timing. */
+  startedAt?: number;
+  /** Effective duration (ms) of the active timing for wall-clock progress. */
+  durationMs?: number;
+  /** Delay (ms) of the active timing for wall-clock progress. */
+  delayMs?: number;
+  /** Whether the active timing runs on RN's native driver. */
+  useNative?: boolean;
+  /** Cached AnimatedInterpolation / transform override reused across mid-flight renders. */
+  cachedOverride?: unknown;
+}
+
+/** Monotonic wall-clock timestamp in milliseconds (falls back to Date.now()). */
+function nowMs(): number {
+  if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+    const t = performance.now();
+    if (typeof t === 'number' && Number.isFinite(t)) return t;
+  }
+  return Date.now();
 }
 
 interface AnimationHandle {
@@ -198,89 +204,98 @@ interface AdapterScratch {
   running: Set<AnimationHandle>;
   mounted?: boolean;
   anims?: AnimScratch[];
-  /**
-   * Set when a scroll-driven animation (re)built its interpolations
-   * this render. The styled component's render cache must rebuild
-   * elementProps even on otherwise-stable inputs, because the scroll
-   * timeline context isn't part of its cache key. Cleared after read.
-   */
-  scrollRebuilt?: boolean;
 }
 
 interface NormalizedFrame {
   offset: number;
-  decls: Dict<any>;
+  decls: Dict<unknown>;
   easing?: EasingDescriptor;
 }
 
 interface AnimScratch {
-  name: string;
-  progress: any;
-  handle: AnimationHandle | null;
-  overrides: Record<string, any>;
-  drivenProps: Set<string>;
-  transformKinds?: string[];
-  fillMode: AnimationDescriptor['fillMode'];
-  finished: boolean;
-  prevPlayState?: string;
-  /**
-   * Identity of the scroll-timeline binding the current overrides were
-   * built against (extent + axis + range + iteration shape). A change
-   * rebuilds the interpolations; `undefined` for time-driven animations.
-   */
-  timelineKey?: string;
-  /**
-   * `animation-play-state: paused` captures the linear timing progress
-   * (0..1) at pause so `running` can resume with the remaining duration
-   * instead of re-timing the full cycle. Cleared on resume. Pausing
-   * freezes the current progress; resume must continue from there.
-   */
-  pausedAt?: number;
-  /**
-   * Wall-clock iteration index at pause time, derived from
-   * `Date.now() - startedAt - delayMs` divided by the per-iteration
-   * duration. Used to resume multi-iteration animations from the
-   * correct cycle rather than restarting iteration 0.
-   */
-  pausedIterIndex?: number;
-  /**
-   * `Date.now()` when the active timing started, plus the effective
-   * `animation-delay` in ms. Fill-mode semantics compare wall-clock
-   * time against these to decide whether the override layer should be
-   * visible during the delay window.
-   */
-  startedAt?: number;
+  delayDone?: boolean;
   delayMs?: number;
+  delayTimer?: ReturnType<typeof setTimeout> | null;
+  finished: boolean;
+  frames: NormalizedFrame[];
+  handle: AnimationHandle | null;
+  initialProgress?: number;
+  name: string;
+  overrides: Dict<unknown>;
+  pausedAt?: number;
+  pausedIterIndex?: number;
+  prevPlayState?: string;
+  priorElapsedMs?: number;
+  progress: AnimatedValue;
+  startedAt?: number;
+  timelineKey?: string;
+  transformKinds?: string[];
+  useNative?: boolean;
+}
+
+function createAnimScratch(Animated: AnimatedNS): AnimScratch {
+  return {
+    finished: false,
+    frames: [],
+    handle: null,
+    name: '',
+    overrides: {},
+    progress: new Animated.Value(0),
+  };
 }
 
 function createScratch(): AdapterScratch {
   return { props: new Map(), running: new Set() };
 }
 
+function stopAnimScratch(scratch: AdapterScratch, a: AnimScratch): void {
+  if (a.delayTimer !== undefined && a.delayTimer !== null) {
+    clearTimeout(a.delayTimer);
+    a.delayTimer = null;
+  }
+  if (a.handle) {
+    try {
+      a.handle.stop();
+    } catch {}
+    scratch.running.delete(a.handle);
+    a.handle = null;
+  }
+}
+
+function clearPropsScratch(scratch: AdapterScratch): void {
+  for (const [, p] of scratch.props) {
+    if (p.active) {
+      try {
+        p.active.stop();
+      } catch {}
+      scratch.running.delete(p.active);
+      p.active = null;
+    }
+    if (p.discrete && p.discrete.flipTimeout !== null) {
+      clearTimeout(p.discrete.flipTimeout);
+      p.discrete.flipTimeout = null;
+    }
+  }
+  scratch.props.clear();
+}
+
+function clearAnimsScratch(scratch: AdapterScratch): void {
+  if (!scratch.anims) return;
+  for (let i = 0; i < scratch.anims.length; i++) {
+    stopAnimScratch(scratch, scratch.anims[i]);
+  }
+  scratch.anims.length = 0;
+}
+
 function disposeScratch(scratch: AdapterScratch): void {
+  clearPropsScratch(scratch);
+  clearAnimsScratch(scratch);
   for (const r of scratch.running) {
     try {
       r.stop();
     } catch {}
   }
   scratch.running.clear();
-  for (const [, p] of scratch.props) {
-    if (p.discrete && p.discrete.flipTimeout !== null) {
-      clearTimeout(p.discrete.flipTimeout);
-      p.discrete.flipTimeout = null;
-    }
-  }
-  if (scratch.anims) {
-    for (let i = 0; i < scratch.anims.length; i++) {
-      const a = scratch.anims[i];
-      if (a.handle) {
-        try {
-          a.handle.stop();
-        } catch {}
-      }
-    }
-    scratch.anims.length = 0;
-  }
 }
 
 /** Native-driver allowlist;verified against RN 0.85 source. */
@@ -321,15 +336,21 @@ const NATIVE_DRIVER_PROPS = new Set<string>([
   'translateY',
 ]);
 
+function nativeDriverSupportedOnPlatform(): boolean {
+  const os = getRN().Platform?.OS;
+  return os !== 'windows' && os !== 'macos';
+}
+
 function canUseNativeDriver(prop: string): boolean {
+  if (!nativeDriverSupportedOnPlatform()) return false;
   return NATIVE_DRIVER_PROPS.has(prop);
 }
 
-/** Native-driver eligibility for a full keyframe set: every declared prop across every frame must qualify. */
 function framesAllowNativeDriver(frames: NormalizedFrame[]): boolean {
+  if (!nativeDriverSupportedOnPlatform()) return false;
   for (const p of frames) {
     for (const k in p.decls) {
-      if (!canUseNativeDriver(k)) return false;
+      if (!NATIVE_DRIVER_PROPS.has(k)) return false;
     }
   }
   return true;
@@ -371,11 +392,26 @@ function samplesForDuration(durationMs: number): number {
  * keep animations off-thread. The caller picks a sample count via
  * `samplesForDuration` so we always have ≥1 stop per displayed frame.
  */
+const EASING_CACHE_LIMIT = 64;
+const easingCurveCache = new Map<string, { input: number[]; output: number[] }>();
+const LINEAR_UNIT_CURVE = { input: [0, 1], output: [0, 1] };
+
+function easingCacheKey(easing: EasingDescriptor, samples: number): string {
+  if (easing.kind === 'cubic-bezier') {
+    const p = easing.p;
+    return `cb:${p[0]},${p[1]},${p[2]},${p[3]}:${samples}`;
+  }
+  if (easing.kind === 'steps') {
+    return `st:${easing.n}:${easing.jump}:${samples}`;
+  }
+  return '';
+}
+
 function easingToInterpolation(
   easing: EasingDescriptor,
   samples: number = MIN_SAMPLES
 ): { input: number[]; output: number[] } {
-  if (easing.kind === 'linear') return { input: [0, 1], output: [0, 1] };
+  if (easing.kind === 'linear') return LINEAR_UNIT_CURVE;
   if (easing.kind === 'linear-stops') {
     const input: number[] = [];
     const output: number[] = [];
@@ -385,6 +421,9 @@ function easingToInterpolation(
     }
     return { input, output };
   }
+  const key = easingCacheKey(easing, samples);
+  const hit = easingCurveCache.get(key);
+  if (hit !== undefined) return hit;
   const input: number[] = new Array(samples + 1);
   const output: number[] = new Array(samples + 1);
   for (let i = 0; i <= samples; i++) {
@@ -397,20 +436,19 @@ function easingToInterpolation(
       output[i] = evaluateSteps(easing.n, easing.jump, t);
     }
   }
-  return { input, output };
+  const entry = { input, output };
+  fifoSet(easingCurveCache, key, entry, EASING_CACHE_LIMIT);
+  return entry;
 }
 
 function buildInterpolation(
-  progress: any,
-  prev: any,
-  next: any,
+  progress: InterpolatableNode,
+  prev: unknown,
+  next: unknown,
   easing: EasingDescriptor,
   durationMs: number
-): any {
-  if (
-    (typeof prev === 'number' && typeof next === 'number') ||
-    (typeof prev === 'string' && typeof next === 'string')
-  ) {
+): unknown {
+  if (typeof prev === 'number' && typeof next === 'number') {
     const samples = easingToInterpolation(easing, samplesForDuration(durationMs));
     if (samples.input.length === 2) {
       return progress.interpolate({
@@ -420,21 +458,23 @@ function buildInterpolation(
     }
     // Multi-segment: resample the prev→next path through the easing curve.
     const input = samples.input;
-    const out = new Array(input.length);
+    const out: number[] = new Array(input.length);
     for (let i = 0; i < input.length; i++) {
-      const t = samples.output[i];
-      if (typeof prev === 'number') {
-        out[i] = (prev as number) + ((next as number) - (prev as number)) * t;
-      } else {
-        // For strings, we lean on RN's two-point interpolate cascaded
-        // through samples;the native side only natively interpolates
-        // numeric ranges. A faithful color/string ease therefore needs
-        // the JS driver; we approximate by applying the eased t at each
-        // sample input.
-        out[i] = t === 0 ? prev : t === 1 ? next : next;
-      }
+      out[i] = prev + (next - prev) * samples.output[i];
     }
     return progress.interpolate({ inputRange: input, outputRange: out });
+  }
+  if (typeof prev === 'string' && typeof next === 'string') {
+    return buildSegmentedInterpolation(
+      progress,
+      [
+        { offset: 0, value: prev },
+        { offset: 1, value: next },
+      ],
+      [easing],
+      easing,
+      durationMs
+    );
   }
   // Other compound shapes: fall back to the static next value.
   return next;
@@ -473,21 +513,22 @@ function finiteOr(n: number, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+function parseTranslateArg(raw: string | undefined): number | string {
+  if (raw === undefined) return 0;
+  const trimmed = raw.trim();
+  if (trimmed.endsWith('%') && Number.isFinite(parseFloat(trimmed))) return trimmed;
+  return finiteOr(parseFloat(trimmed), 0);
+}
+
 function pushTransformComponents(out: TransformComponent[], kind: string, raw: string): void {
   if (kind === 'translate' || kind === 'translate3d') {
     const args = raw.split(',');
-    out.push({ kind: 'translateX', value: finiteOr(parseFloat(args[0]), 0) });
-    out.push({ kind: 'translateY', value: finiteOr(parseFloat(args[1]), 0) });
-    if (kind === 'translate3d' && args.length > 2) {
-      out.push({ kind: 'translateZ', value: finiteOr(parseFloat(args[2]), 0) });
-    }
+    out.push({ kind: 'translateX', value: parseTranslateArg(args[0]) });
+    out.push({ kind: 'translateY', value: parseTranslateArg(args[1]) });
     return;
   }
   if (kind === 'scale' && raw.indexOf(',') !== -1) {
     const args = raw.split(',');
-    // A missing/malformed axis falls back to the other (uniform), matching
-    // CSS `scale(n)`; an empty `scale(1,)` would otherwise yield NaN and
-    // crash RN's Animated outputRange.
     const x = finiteOr(parseFloat(args[0]), 1);
     out.push({ kind: 'scaleX', value: x });
     out.push({ kind: 'scaleY', value: finiteOr(parseFloat(args[1]), x) });
@@ -497,10 +538,11 @@ function pushTransformComponents(out: TransformComponent[], kind: string, raw: s
 }
 
 function parseTransformValue(kind: string, raw: string): number | string {
-  // Translate/scale/perspective are numeric; strip unit and parse.
+  if (kind === 'translateX' || kind === 'translateY') {
+    if (raw.endsWith('%') && Number.isFinite(parseFloat(raw))) return raw;
+    return parseFloat(raw);
+  }
   if (
-    kind === 'translateX' ||
-    kind === 'translateY' ||
     kind === 'translateZ' ||
     kind === 'scale' ||
     kind === 'scaleX' ||
@@ -509,7 +551,6 @@ function parseTransformValue(kind: string, raw: string): number | string {
   ) {
     return parseFloat(raw);
   }
-  // Angle kinds keep their unit so RN can interpret them.
   return raw;
 }
 
@@ -614,24 +655,61 @@ function isSmoothlyInterpolable(prev: unknown, next: unknown, isTransform: boole
  * The caller falls back to `state.next` (= the prior end target),
  * which is the v6/v7-pre-fix behavior.
  */
+function readLinearProgress(state: PropAnim): number | undefined {
+  const read = (state.progress as { __getValue?: () => number } | null)?.__getValue;
+  let jsVal: number | undefined;
+  if (typeof read === 'function') {
+    try {
+      const v = read.call(state.progress);
+      if (Number.isFinite(v)) jsVal = v;
+    } catch {
+      /* ignore */
+    }
+  }
+  // Native-driver animations do not sync progress back to JS __getValue()
+  // mid-flight (it stays at 0 until completion). When wall-clock time has
+  // elapsed past the delay while jsVal is still 0, derive the true linear
+  // progress from monotonic wall-clock time so interruptions and reversals
+  // continue smoothly across all frame rates and device densities.
+  if (
+    state.active !== null &&
+    state.useNative &&
+    (jsVal === undefined || jsVal === 0) &&
+    state.startedAt !== undefined &&
+    state.durationMs !== undefined &&
+    state.durationMs > 0
+  ) {
+    const elapsed = nowMs() - state.startedAt - (state.delayMs ?? 0);
+    if (elapsed > 0) {
+      return Math.min(1, elapsed / state.durationMs);
+    }
+  }
+  return jsVal;
+}
+
 function captureCurrentValue(
   prev: unknown,
   next: unknown,
   progress: unknown,
-  easing: EasingDescriptor
+  easing: EasingDescriptor,
+  linearOverride?: number
 ): number | string | undefined {
-  if (
-    progress === null ||
-    progress === undefined ||
-    typeof (progress as { __getValue?: () => number }).__getValue !== 'function'
-  ) {
-    return undefined;
-  }
   let linear: number;
-  try {
-    linear = (progress as { __getValue: () => number }).__getValue();
-  } catch {
-    return undefined;
+  if (linearOverride !== undefined) {
+    linear = linearOverride;
+  } else {
+    if (
+      progress === null ||
+      progress === undefined ||
+      typeof (progress as { __getValue?: () => number }).__getValue !== 'function'
+    ) {
+      return undefined;
+    }
+    try {
+      linear = (progress as { __getValue: () => number }).__getValue();
+    } catch {
+      return undefined;
+    }
   }
   if (!Number.isFinite(linear)) return undefined;
   const eased = evaluateEasing(easing, Math.max(0, Math.min(1, linear)));
@@ -643,6 +721,11 @@ function captureCurrentValue(
     const n = parseUnitString(next);
     if (p && n && p.unit === n.unit) {
       return p.n + (n.n - p.n) * eased + p.unit;
+    }
+    const c1 = parseAnimColor(prev);
+    const c2 = parseAnimColor(next);
+    if (c1 !== null && c2 !== null) {
+      return rgbaToCss(interpolateColorOklab(c1, c2, eased));
     }
   }
   return undefined;
@@ -664,7 +747,7 @@ function transformIdentity(kind: string): number | string {
  * Returns the kinds in source order. Accepts both string and array
  * forms (RN supports either as `transform`).
  */
-function collectTransformKinds(value: any): string[] {
+function collectTransformKinds(value: unknown): string[] {
   const arr =
     typeof value === 'string'
       ? parseTransformString(value)
@@ -691,7 +774,7 @@ function collectTransformKinds(value: any): string[] {
  * order to keep its native graph connected; without that the second
  * render with a different transform shape resets and snaps.
  */
-function unionTransformKinds(existing: string[], value: any): void {
+function unionTransformKinds(existing: string[], value: unknown): void {
   const next = collectTransformKinds(value);
   for (let i = 0; i < next.length; i++) {
     if (existing.indexOf(next[i]) === -1) existing.push(next[i]);
@@ -714,13 +797,13 @@ function unionTransformKinds(existing: string[], value: any): void {
  * would render linear visually.
  */
 function interpolateTransform(
-  progress: any,
-  prev: any,
-  next: any,
+  progress: InterpolatableNode,
+  prev: unknown,
+  next: unknown,
   kinds: ReadonlyArray<string>,
   easing: EasingDescriptor,
   durationMs: number
-): any[] | null {
+): Array<Dict<unknown>> | null {
   const prevArr =
     typeof prev === 'string'
       ? parseTransformString(prev)
@@ -740,11 +823,11 @@ function interpolateTransform(
   const nextByKind = new Map<string, number | string>();
   for (let i = 0; i < nextArr.length; i++) nextByKind.set(nextArr[i].kind, nextArr[i].value);
 
-  const out: any[] = [];
+  const out: Array<Dict<unknown>> = [];
   for (let i = 0; i < kinds.length; i++) {
     const kind = kinds[i];
-    const prevVal = prevByKind.has(kind) ? prevByKind.get(kind)! : transformIdentity(kind);
-    const nextVal = nextByKind.has(kind) ? nextByKind.get(kind)! : transformIdentity(kind);
+    const prevVal = prevByKind.get(kind) ?? transformIdentity(kind);
+    const nextVal = nextByKind.get(kind) ?? transformIdentity(kind);
     out.push({
       [kind]: buildSegmentedInterpolation(
         progress,
@@ -762,14 +845,15 @@ function interpolateTransform(
 }
 
 /** Convert RN's `[{translateX: 10}, {rotate: '5deg'}]` array form into our component shape. */
-function normalizeTransformArray(arr: ReadonlyArray<any>): TransformComponent[] {
+function normalizeTransformArray(arr: ReadonlyArray<unknown>): TransformComponent[] {
   const out: TransformComponent[] = [];
   for (let i = 0; i < arr.length; i++) {
     const entry = arr[i];
     if (!entry || typeof entry !== 'object') continue;
-    for (const k in entry) {
-      out.push({ kind: k, value: entry[k] });
-      break; // RN entries are single-key objects
+    // RN entries are single-key objects
+    for (const [kind, value] of Object.entries(entry)) {
+      if (typeof value === 'number' || typeof value === 'string') out.push({ kind, value });
+      break;
     }
   }
   return out;
@@ -783,16 +867,14 @@ function startTiming(
   easing: EasingDescriptor,
   prop: string,
   useNative: boolean,
-  onTransitionEnd?: (event: NativeTransitionEvent) => void
+  onTransitionEnd?: (event: NativeTransitionEvent) => void,
+  options?: { initialProgress?: number; reportedDurationMs?: number }
 ): void {
   const Animated = getAnimated();
   if (!Animated) return;
-  state.progress.setValue(0);
-  // Native-driver path doesn't accept JS easing; we hand it a linear
-  // timeline and bake the curve into the interpolate() outputRange.
-  // The cycle-level decision is made by the caller (see autoNativeDriver):
-  // either every transitioning prop in this cycle uses native, or none do.
-  // Mixed-driver cycles paced unevenly on Android (JS rAF vs Choreographer).
+  const initialProgress = options?.initialProgress ?? 0;
+  const reportedDurationMs = options?.reportedDurationMs ?? duration;
+  state.progress.setValue(initialProgress);
   if (debugEnabled) {
     dbg(
       'timing',
@@ -803,38 +885,31 @@ function startTiming(
       `easing=${easing.kind}`
     );
   }
-  const useNativeDriverOnHost = useNative && !isWebPlatform();
   const handle = Animated.timing(state.progress, {
-    toValue: 1,
-    duration,
     delay,
-    easing: useNative ? LINEAR_EASING : (t: number) => evaluateEasing(easing, t),
-    useNativeDriver: useNativeDriverOnHost,
+    duration,
+    easing: LINEAR_EASING,
+    toValue: 1,
+    useNativeDriver: useNative,
   });
   scratch.running.add(handle);
   state.active = handle;
-  // Remember the easing so the next interruption can compute the
-  // reversing-shortening-factor against `old_timing(t)` per spec.
   state.activeEasing = easing;
+  state.startedAt = nowMs();
+  state.durationMs = duration;
+  state.delayMs = delay;
+  state.useNative = useNative;
   handle.start((result?: { finished: boolean }) => {
     scratch.running.delete(handle);
-    // A newer transition may have replaced state.active mid-flight; only
-    // clear it when this completion belongs to the still-current handle.
     const wasActive = state.active === handle;
     if (wasActive) {
       state.active = null;
-      // Settled transition resets the factor: the next change starts a
-      // fresh cycle from a rested state.
+      state.cachedOverride = undefined;
       state.reversingFactor = 1;
     }
     if (debugEnabled) dbg('timing-end', prop, `finished=${result?.finished ?? '?'}`);
-    // `transitionend` fires once per completing property after the
-    // timing reaches its endpoint. Interrupted transitions
-    // (`result.finished === false`, or a stale completion arriving
-    // after a newer timing took over the same prop) do not dispatch;
-    // the transition is "cancelled" instead.
     if (onTransitionEnd !== undefined && wasActive && result?.finished === true) {
-      onTransitionEnd({ propertyName: prop, elapsedTime: (duration + delay) / 1000 });
+      onTransitionEnd({ elapsedTime: reportedDurationMs / 1000, propertyName: prop });
     }
   });
 }
@@ -853,14 +928,14 @@ function startTiming(
 function applyTransitions(
   scratch: AdapterScratch,
   transitions: TransitionDescriptor[],
-  resolved: any,
-  baseValues: Record<string, any> | undefined,
+  resolved: unknown,
+  baseValues: Dict<unknown> | undefined,
   shouldReduce: boolean,
   firstMount: boolean,
-  startingStyle: Dict<any> | undefined,
+  startingStyle: Dict<unknown> | undefined,
   requestRerender: () => void,
   onTransitionEnd?: (event: NativeTransitionEvent) => void
-): any {
+): unknown {
   const Animated = getAnimated();
   if (!Animated || !baseValues) return resolved;
 
@@ -875,17 +950,29 @@ function applyTransitions(
     else transitionsByProp.set(t.property, t);
   }
 
-  // Per-component driver decision. RN's `AnimatedStyle.__makeNative`
-  // recursively converts every child node to native once any single
-  // sibling prop is native-driven; the validator at submission time
-  // then errors on each non-eligible key (`Style property 'width' is
-  // not supported by native animated module`). So mixed-eligibility
-  // styles can't actually run drivers per-prop -- the choice is
-  // all-native or all-JS for a single Animated style block. Pick
-  // native iff every prop starting a timing this render is in the
-  // allowlist; otherwise all fall back to JS.
+  for (const [k, p] of scratch.props) {
+    const matched = transitionsByProp.get(k) ?? hasAll;
+    const val = baseValues[k];
+    if (!matched || val === null || val === undefined) {
+      if (p.active) {
+        try {
+          p.active.stop();
+        } catch {}
+        scratch.running.delete(p.active);
+        p.active = null;
+      }
+      if (p.discrete && p.discrete.flipTimeout !== null) {
+        clearTimeout(p.discrete.flipTimeout);
+        p.discrete.flipTimeout = null;
+      }
+      scratch.props.delete(k);
+    }
+  }
+
+  // Driver eligibility is an invariant of the entire emitted `overrides` object:
+  // all starting and already-active props must agree on native vs. JS driver.
   let allEligible = true;
-  let anyStarting = false;
+  let anyAnimated = false;
   for (const k in baseValues) {
     const t = transitionsByProp.get(k) ?? hasAll;
     if (!t) continue;
@@ -894,23 +981,70 @@ function applyTransitions(
     const isTransform = k === 'transform';
     if (!isTransform && typeof next !== 'number' && typeof next !== 'string') continue;
     const existing = scratch.props.get(k);
-    const willStart = existing === undefined || existing.next !== next;
-    if (!willStart) continue;
-    if (shouldReduce || t.durationMs <= 0) continue;
-    // Discrete-flip props don't go through Animated.timing; they use a
-    // plain setTimeout to swap the value at 50%. They can't influence
-    // the cycle's driver choice for the props that DO start a timing.
-    const prevForCheck = existing === undefined ? next : existing.next;
-    if (!isSmoothlyInterpolable(prevForCheck, next, isTransform)) continue;
-    anyStarting = true;
-    if (!canUseNativeDriver(k)) {
-      allEligible = false;
-      break;
+    const willStart =
+      existing === undefined
+        ? firstMount &&
+          startingStyle !== undefined &&
+          startingStyle[k] !== undefined &&
+          startingStyle[k] !== next
+        : existing.next !== next;
+    if (willStart) {
+      if (shouldReduce || t.durationMs <= 0) continue;
+      const prevForCheck = existing === undefined ? startingStyle?.[k] : existing.next;
+      if (!isSmoothlyInterpolable(prevForCheck, next, isTransform)) continue;
+      anyAnimated = true;
+      if (!canUseNativeDriver(k)) {
+        allEligible = false;
+        break;
+      }
+    } else if (existing !== undefined && existing.active !== null) {
+      anyAnimated = true;
+      if (!canUseNativeDriver(k) || existing.useNative === false) {
+        allEligible = false;
+        break;
+      }
     }
   }
-  const cycleUseNative = anyStarting && allEligible;
+  const cycleUseNative = anyAnimated && allEligible;
 
-  let overrides: Record<string, any> | null = null;
+  if (!cycleUseNative) {
+    for (const [k, state] of scratch.props) {
+      if (state.active === null || state.useNative !== true) continue;
+      const t = transitionsByProp.get(k) ?? hasAll;
+      if (!t || baseValues[k] !== state.next) continue;
+      const linearNow = readLinearProgress(state) ?? 0;
+      const clampedLinear = Math.max(0, Math.min(1, linearNow));
+      const activeEasing = state.activeEasing ?? t.timingFunction;
+      const totalDur = state.durationMs ?? t.durationMs;
+      const remainingDur = Math.max(1, totalDur * (1 - clampedLinear));
+      const remainingDelay = Math.max(
+        0,
+        (state.delayMs ?? 0) - (nowMs() - (state.startedAt ?? nowMs()))
+      );
+      state.active.stop();
+      scratch.running.delete(state.active);
+      state.progress.stopAnimation?.();
+      state.active = null;
+      state.cachedOverride = undefined;
+      state.progress = new Animated.Value(clampedLinear);
+      startTiming(
+        scratch,
+        state,
+        remainingDur,
+        remainingDelay,
+        activeEasing,
+        k,
+        false,
+        onTransitionEnd,
+        {
+          initialProgress: clampedLinear,
+          reportedDurationMs: totalDur,
+        }
+      );
+    }
+  }
+
+  let overrides: Dict<unknown> | null = null;
   for (const k in baseValues) {
     const t = transitionsByProp.get(k) ?? hasAll;
     if (!t) continue;
@@ -936,8 +1070,9 @@ function applyTransitions(
           active: null,
         };
         if (isTransform) {
-          state.transformKinds = collectTransformKinds(next);
-          unionTransformKinds(state.transformKinds!, startVal);
+          const kinds = collectTransformKinds(next);
+          unionTransformKinds(kinds, startVal);
+          state.transformKinds = kinds;
         }
         scratch.props.set(k, state);
         const startingInterpolable = isSmoothlyInterpolable(startVal, next, isTransform);
@@ -970,14 +1105,15 @@ function applyTransitions(
           progress: new Animated.Value(1),
           active: null,
         };
-        if (isTransform) state.transformKinds = collectTransformKinds(next);
+        const initialKinds = isTransform ? collectTransformKinds(next) : undefined;
+        if (initialKinds !== undefined) state.transformKinds = initialKinds;
         scratch.props.set(k, state);
         if (debugEnabled) {
           dbg(
             'init',
             k,
             `value=${describeTransform(next)}`,
-            isTransform ? `kinds=${state.transformKinds!.join(',')}` : ''
+            initialKinds !== undefined ? `kinds=${initialKinds.join(',')}` : ''
           );
         }
         continue;
@@ -991,50 +1127,47 @@ function applyTransitions(
       // factor 1.
       const wasPrev = state.prev;
       let reverseFactor = 1;
+      const activeEasing = state.activeEasing;
       const isReversal =
-        state.active !== null && state.activeEasing !== undefined && Object.is(next, wasPrev);
-      if (isReversal) {
-        const readProgress = (state.progress as { __getValue?: () => number } | null)?.__getValue;
-        if (typeof readProgress === 'function') {
-          try {
-            const linear = readProgress.call(state.progress);
-            if (Number.isFinite(linear)) {
-              const eased = evaluateEasing(state.activeEasing!, Math.max(0, Math.min(1, linear)));
-              const oldFactor = state.reversingFactor ?? 1;
-              const sum = eased * oldFactor + (1 - oldFactor);
-              reverseFactor = Math.max(0, Math.min(1, Math.abs(sum)));
-            }
-          } catch {
-            /* fall through; use 1 */
-          }
-        }
+        state.active !== null && activeEasing !== undefined && Object.is(next, wasPrev);
+      const linearNow = readLinearProgress(state);
+      if (isReversal && linearNow !== undefined) {
+        const eased = evaluateEasing(activeEasing, Math.max(0, Math.min(1, linearNow)));
+        const oldFactor = state.reversingFactor ?? 1;
+        const sum = eased * oldFactor + (1 - oldFactor);
+        reverseFactor = Math.max(0, Math.min(1, Math.abs(sum)));
       }
       // An interrupted transition's new round starts from the
       // currently animated value, not from the prior end target. Try
       // to capture the mid-flight value; fall back to the prior end
       // target for shapes the helper can't reconstruct (transforms,
-      // color strings, unit-mismatched strings).
+      // unit-mismatched strings).
       const wasNext = state.next;
       let newPrev: unknown = state.next;
-      if (!isTransform) {
+      if (!isTransform && !Object.is(state.prev, state.next)) {
         const captured = captureCurrentValue(
           state.prev,
           state.next,
           state.progress,
-          t.timingFunction
+          activeEasing ?? t.timingFunction,
+          linearNow
         );
         if (captured !== undefined) newPrev = captured;
       }
       state.prev = newPrev;
       state.next = next;
       if (isTransform) {
-        unionTransformKinds(state.transformKinds!, next);
+        // Created with the state for every transform prop; the fallback
+        // only covers a state that predates its first transform value.
+        const kinds = state.transformKinds ?? [];
+        unionTransformKinds(kinds, next);
+        state.transformKinds = kinds;
         if (debugEnabled) {
           dbg(
             'change',
             k,
             `${describeTransform(wasNext)} → ${describeTransform(next)}`,
-            `kinds=${state.transformKinds!.join(',')}`
+            `kinds=${kinds.join(',')}`
           );
         }
       } else if (debugEnabled) {
@@ -1054,6 +1187,7 @@ function applyTransitions(
       // doesn't keep ticking into the void on the JS thread.
       state.progress.stopAnimation?.();
       state.active = null;
+      state.cachedOverride = undefined;
       state.progress = new Animated.Value(0);
       state.reversingFactor = reverseFactor;
       // Cancel any pending discrete-flip; the new round restarts the clock.
@@ -1110,23 +1244,30 @@ function applyTransitions(
     // for length-percentage props that resolve to an `AnimatedInterpolation`,
     // even when the value would compute to the static `next`.
     const inDiscreteFlip = state.discrete !== undefined && state.discrete.flipTimeout !== null;
-    if (!changeStarted && state.active === null && !inDiscreteFlip) continue;
+    if (state.active === null && !inDiscreteFlip) continue;
     if (state.discrete !== undefined) {
       if (overrides === null) overrides = {};
       overrides[k] = state.discrete.shown;
       if (debugEnabled) dbg('emit-discrete', k, `shown=${state.discrete.shown}`);
       continue;
     }
+    if (!changeStarted && state.cachedOverride !== undefined) {
+      if (overrides === null) overrides = {};
+      overrides[k] = state.cachedOverride;
+      continue;
+    }
     if (isTransform) {
+      const emitKinds = state.transformKinds ?? [];
       const animatedTransform = interpolateTransform(
         state.progress,
         state.prev,
         state.next,
-        state.transformKinds!,
+        emitKinds,
         t.timingFunction,
         t.durationMs
       );
       if (animatedTransform === null) continue;
+      state.cachedOverride = animatedTransform;
       if (overrides === null) overrides = {};
       overrides[k] = animatedTransform;
       if (debugEnabled) {
@@ -1137,14 +1278,16 @@ function applyTransitions(
         );
       }
     } else {
-      if (overrides === null) overrides = {};
-      overrides[k] = buildInterpolation(
+      const interp = buildInterpolation(
         state.progress,
         state.prev,
         state.next,
         t.timingFunction,
         t.durationMs
       );
+      state.cachedOverride = interp;
+      if (overrides === null) overrides = {};
+      overrides[k] = interp;
       if (debugEnabled) dbg('emit', k, `${state.prev}→${state.next}`);
     }
   }
@@ -1171,7 +1314,7 @@ function applyTransitions(
  * (their internal payload can't be edited and they're an in-prod
  * concern handled separately).
  */
-function stripOverriddenKeys(style: any, overrides: Record<string, unknown>): any {
+function stripOverriddenKeys(style: unknown, overrides: Dict<unknown>): unknown {
   if (style === null || style === undefined) return style;
   if (typeof style === 'number') return style; // StyleSheet id; opaque
   if (Array.isArray(style)) {
@@ -1182,14 +1325,14 @@ function stripOverriddenKeys(style: any, overrides: Record<string, unknown>): an
   if (typeof style === 'function') {
     // Pseudo-state callbacks: wrap so the override keys are stripped
     // from whatever the callback returns at render time.
-    return (state: any) => stripOverriddenKeys(style(state), overrides);
+    return (state: unknown) => stripOverriddenKeys(style(state), overrides);
   }
   if (typeof style !== 'object') return style;
-  let cloned: Record<string, any> | null = null;
+  let cloned: Dict<unknown> | null = null;
   for (const k in overrides) {
     if (k in style) {
       if (cloned === null) cloned = { ...style };
-      delete (cloned as Record<string, any>)[k];
+      delete cloned[k];
     }
   }
   return cloned ?? style;
@@ -1229,8 +1372,30 @@ function resolveKeyframes(
   return out.length > 0 ? out : null;
 }
 
+/** Frames match when every stop sits at the same offset with the same declaration values. */
+function sameFrames(a: NormalizedFrame[], b: NormalizedFrame[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+
+  for (let i = 0; i < a.length; i++) {
+    const declsA = a[i].decls;
+    const declsB = b[i].decls;
+    if (a[i].offset !== b[i].offset) return false;
+    if (declsA === declsB) continue;
+
+    for (const key in declsA) {
+      if (declsA[key] !== declsB[key]) return false;
+    }
+    for (const key in declsB) {
+      if (!(key in declsA)) return false;
+    }
+  }
+
+  return true;
+}
+
 function parseUnitString(v: string): { n: number; unit: string } | undefined {
-  const m = /^(-?[\d.]+)([a-z]+)$/i.exec(v);
+  const m = /^(-?(?:\d+(?:\.\d*)?|\.\d+))([a-z]+|%)$/i.exec(v);
   return m ? { n: parseFloat(m[1]), unit: m[2] } : undefined;
 }
 
@@ -1243,33 +1408,19 @@ interface RGBA255 {
 }
 
 /**
- * Cached resolver for `@react-native/normalize-colors`. Used for the
- * named-color / `hsl()` / `hwb()` fallback path. The module is a transitive
- * dep of `react-native` (peer floor 0.85), so requiring it lazily mirrors
- * the {@link getRN} pattern: no DOM-side resolution, no hard import edge.
+ * Resolve a named keyword / `hsl()` / `hwb()` string through react-native's
+ * public `processColor`, so the library never reaches for a package it does
+ * not declare (`@react-native/normalize-colors` is react-native's own
+ * dependency and is invisible to third parties under strict installs).
+ * `processColor` returns `0xAARRGGBB`: unsigned on iOS, a signed 32-bit int
+ * on Android. `undefined` means the string is not a color; an object means a
+ * platform color, which has no channels to read.
  */
-type NormalizeColorFn = (s: string) => number | null;
-let cachedNormalizeColor: NormalizeColorFn | null | undefined;
-function getNormalizeColor(): NormalizeColorFn | null {
-  if (cachedNormalizeColor !== undefined) return cachedNormalizeColor;
-  let resolved: NormalizeColorFn | null;
-  try {
-    const mod = require('@react-native/normalize-colors');
-    resolved = typeof mod === 'function' ? mod : (mod.default ?? null);
-  } catch {
-    resolved = null;
-  }
-  cachedNormalizeColor = resolved;
-  return resolved;
-}
-
-/**
- * Test seam used by `animated-adapter.test.tsx` to verify the lazy require
- * path. Resets the cache so a fresh `getNormalizeColor()` call hits the
- * `require` branch again.
- */
-function __resetNormalizeColorCacheForTests(): void {
-  cachedNormalizeColor = undefined;
+function processNativeColor(s: string): number | null {
+  const { processColor } = getRN();
+  if (typeof processColor !== 'function') return null;
+  const argb = processColor(s);
+  return typeof argb === 'number' ? argb : null;
 }
 
 /**
@@ -1281,79 +1432,94 @@ function __resetNormalizeColorCacheForTests(): void {
  *  2. Modern color functions (`oklch`, `oklab`, `lab`, `lch`, `hsl`,
  *     `hwb`, `color-mix`) via the static color-math polyfill. Falls
  *     through when an operand is a sentinel / `var()` / otherwise dynamic.
- *  3. RN's `@react-native/normalize-colors` for named keywords. Same
- *     table RN's StyleSheet pipeline consults at apply time.
+ *  3. RN's `processColor` for named keywords. Same table RN's
+ *     StyleSheet pipeline consults at apply time.
  *
  * Returns null when none of the paths match; the caller snaps at 50%
  * (discrete interpolation) as the documented fallback for genuinely
  * unparseable colors.
  */
+function parseHexColor(t: string): RGBA255 | null {
+  const len = t.length;
+  if (len === 4 || len === 5) {
+    const nr = hexNibble(t.charCodeAt(1));
+    const ng = hexNibble(t.charCodeAt(2));
+    const nb = hexNibble(t.charCodeAt(3));
+    const na = len === 5 ? hexNibble(t.charCodeAt(4)) : 15;
+    if (nr < 0 || ng < 0 || nb < 0 || na < 0) return null;
+    return { r: nr * 17, g: ng * 17, b: nb * 17, a: len === 5 ? (na * 17) / 255 : 1 };
+  }
+  if (len === 7 || len === 9) {
+    const r1 = hexNibble(t.charCodeAt(1));
+    const r2 = hexNibble(t.charCodeAt(2));
+    const g1 = hexNibble(t.charCodeAt(3));
+    const g2 = hexNibble(t.charCodeAt(4));
+    const b1 = hexNibble(t.charCodeAt(5));
+    const b2 = hexNibble(t.charCodeAt(6));
+    if (r1 < 0 || r2 < 0 || g1 < 0 || g2 < 0 || b1 < 0 || b2 < 0) return null;
+    let a = 1;
+    if (len === 9) {
+      const a1 = hexNibble(t.charCodeAt(7));
+      const a2 = hexNibble(t.charCodeAt(8));
+      if (a1 < 0 || a2 < 0) return null;
+      a = ((a1 << 4) | a2) / 255;
+    }
+    return { r: (r1 << 4) | r2, g: (g1 << 4) | g2, b: (b1 << 4) | b2, a };
+  }
+  return null;
+}
+
+const RGB_COLOR_RE =
+  /^rgba?\(\s*(\d+(?:\.\d+)?|\.\d+)(%?)(?:\s*,\s*|\s+)(\d+(?:\.\d+)?|\.\d+)(%?)(?:\s*,\s*|\s+)(\d+(?:\.\d+)?|\.\d+)(%?)(?:\s*[,/]\s*(\d+(?:\.\d+)?|\.\d+)(%?))?\s*\)$/i;
+
 function parseAnimColor(s: string): RGBA255 | null {
   const t = s.trim();
-  const len = t.length;
 
-  // Fast path: hex. Uses bit-math + a charCode→nibble lookup so the
-  // short-form (3/4) and long-form (6/8) share one code path with zero
-  // intermediate string allocations.
   if (t.charCodeAt(0) === 0x23) {
-    if (len === 4 || len === 5) {
-      // 3 / 4 nibble shorthand: expand each nibble to a byte (×17).
-      const r = nibble(t.charCodeAt(1)) * 17;
-      const g = nibble(t.charCodeAt(2)) * 17;
-      const b = nibble(t.charCodeAt(3)) * 17;
-      const a = len === 5 ? (nibble(t.charCodeAt(4)) * 17) / 255 : 1;
-      return { r, g, b, a };
-    }
-    if (len === 7 || len === 9) {
-      const r = (nibble(t.charCodeAt(1)) << 4) | nibble(t.charCodeAt(2));
-      const g = (nibble(t.charCodeAt(3)) << 4) | nibble(t.charCodeAt(4));
-      const b = (nibble(t.charCodeAt(5)) << 4) | nibble(t.charCodeAt(6));
-      const a = len === 9 ? ((nibble(t.charCodeAt(7)) << 4) | nibble(t.charCodeAt(8))) / 255 : 1;
-      return { r, g, b, a };
-    }
-    return null;
+    return parseHexColor(t);
   }
-  const m =
-    /^rgba?\(\s*([0-9.]+)\s*,?\s*([0-9.]+)\s*,?\s*([0-9.]+)(?:\s*[,/]\s*([0-9.]+)(%?))?\s*\)$/i.exec(
-      t
-    );
+  const m = RGB_COLOR_RE.exec(t);
   if (m !== null) {
     let alpha = 1;
-    if (m[4] !== undefined) {
-      const a = parseFloat(m[4]);
-      alpha = m[5] === '%' ? a / 100 : a;
+    if (m[7] !== undefined) {
+      const a = parseFloat(m[7]);
+      alpha = m[8] === '%' ? a / 100 : a;
     }
+    const r = parseFloat(m[1]);
+    const g = parseFloat(m[3]);
+    const b = parseFloat(m[5]);
     return {
-      r: parseFloat(m[1]),
-      g: parseFloat(m[2]),
-      b: parseFloat(m[3]),
+      r: m[2] === '%' ? (r / 100) * 255 : r,
+      g: m[4] === '%' ? (g / 100) * 255 : g,
+      b: m[6] === '%' ? (b / 100) * 255 : b,
       a: alpha,
     };
   }
 
-  // Slow path: modern function forms via the colorMath polyfill. Goes
-  // RGB → RGB directly (no hex string round-trip).
-  if (t.indexOf('(') !== -1) {
+  const colorMath = getColorMathPack();
+  if (colorMath !== undefined && t.indexOf('(') !== -1) {
     const tokens = tokenize(t);
     if (tokens.length === 1 && tokens[0].kind === TokenKind.Function) {
-      const rgb = staticColorFunctionToRgb(tokens[0]);
-      if (rgb !== null) {
-        return { r: rgb.r * 255, g: rgb.g * 255, b: rgb.b * 255, a: rgb.a };
+      const hex = colorMath.staticColorFunctionToHex(tokens[0]);
+      if (hex !== null) {
+        return parseHexColor(hex);
       }
     }
   }
 
-  // Final path: named keywords via RN's normalize-colors.
-  const normalizeColor = getNormalizeColor();
-  if (normalizeColor === null) return null;
-  const packed = normalizeColor(t);
-  if (packed === null || typeof packed !== 'number') return null;
-  // RN packs into 0xRRGGBBAA unsigned. Unpack as 8-bit + alpha 0..1.
+  // Malformed rgb()/rgba() must not fall through to RN's normalize-colors,
+  // whose permissive regex accepts `rgb(255)` as `rgb(2, 5, 5)`.
+  if (/^rgba?\(/i.test(t)) return null;
+
+  // Final path: named keywords via RN's `processColor`.
+  const argb = processNativeColor(t);
+  if (argb === null) return null;
+  // `>>>` reads the high byte unsigned, so Android's signed form unpacks too.
   return {
-    r: (packed >>> 24) & 0xff,
-    g: (packed >>> 16) & 0xff,
-    b: (packed >>> 8) & 0xff,
-    a: (packed & 0xff) / 255,
+    r: (argb >>> 16) & 0xff,
+    g: (argb >>> 8) & 0xff,
+    b: argb & 0xff,
+    a: (argb >>> 24) / 255,
   };
 }
 
@@ -1378,43 +1544,9 @@ function rgbaToCssRaw(r: number, g: number, b: number, alpha: number): string {
   return 'rgba(' + rc + ',' + gc + ',' + bc + ',' + alpha.toFixed(4) + ')';
 }
 
-/**
- * Fused `oklab → display sRGB → rgba()` for the per-sample interpolation
- * inner; the rgba() string is the only allocation per sample.
- *
- * MUST mirror the matrix + transfer in `oklabToRgb`/`finalizeSrgb`/
- * `linearToSrgb` in `colorMath.ts`. Update both together.
- */
 function oklabToRgbaCss(L: number, a: number, b: number, alpha: number): string {
-  let r: number;
-  let g: number;
-  let bl: number;
-  if (L >= 1) {
-    r = 1;
-    g = 1;
-    bl = 1;
-  } else if (L <= 0) {
-    r = 0;
-    g = 0;
-    bl = 0;
-  } else {
-    const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
-    const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
-    const s_ = L - 0.0894841775 * a - 1.291485548 * b;
-    const l = l_ * l_ * l_;
-    const m = m_ * m_ * m_;
-    const s = s_ * s_ * s_;
-    let lr = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
-    let lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
-    let lb = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
-    lr = lr < 0 ? 0 : lr > 1 ? 1 : lr;
-    lg = lg < 0 ? 0 : lg > 1 ? 1 : lg;
-    lb = lb < 0 ? 0 : lb > 1 ? 1 : lb;
-    r = lr <= 0.0031308 ? 12.92 * lr : 1.055 * Math.pow(lr, 1 / 2.4) - 0.055;
-    g = lg <= 0.0031308 ? 12.92 * lg : 1.055 * Math.pow(lg, 1 / 2.4) - 0.055;
-    bl = lb <= 0.0031308 ? 12.92 * lb : 1.055 * Math.pow(lb, 1 / 2.4) - 0.055;
-  }
-  return rgbaToCssRaw(r * 255, g * 255, bl * 255, alpha);
+  const out = oklabToRgb(L, a, b, alpha);
+  return rgbaToCssRaw(out.r * 255, out.g * 255, out.b * 255, out.a);
 }
 
 /**
@@ -1431,31 +1563,50 @@ function interpolateColorOklab(from: RGBA255, to: RGBA255, t: number): RGBA255 {
   return { r: out.r * 255, g: out.g * 255, b: out.b * 255, a: out.a };
 }
 
+interface FrameValue {
+  offset: number;
+  value: unknown;
+}
+
 function buildSegmentedInterpolation(
-  progress: any,
-  values: Array<{ offset: number; value: any }>,
+  progress: InterpolatableNode,
+  values: FrameValue[],
   easings: Array<EasingDescriptor | undefined>,
   topEasing: EasingDescriptor,
   totalDurationMs: number
-): any {
+): unknown {
   if (values.length < 2) return values.length === 1 ? values[0].value : undefined;
 
   const inputRange: number[] = [];
-  const outputRange: any[] = [];
-  const isNumeric = typeof values[0].value === 'number';
+  const numberRange: number[] = [];
+  const stringRange: string[] = [];
+  const isNumeric = values.every(v => typeof v.value === 'number');
 
-  // Detect unit-bearing strings (e.g. '0deg', '180deg') that can be
-  // interpolated numerically. All values must share the same unit.
   let sharedUnit: string | undefined;
-  if (!isNumeric && typeof values[0].value === 'string') {
-    const first = parseUnitString(values[0].value);
-    if (
-      first &&
-      values.every(
-        v => typeof v.value === 'string' && parseUnitString(v.value)?.unit === first.unit
-      )
-    ) {
-      sharedUnit = first.unit;
+  if (!isNumeric) {
+    let detectedUnit: string | undefined;
+    let allMatch = true;
+    for (let i = 0; i < values.length; i++) {
+      const val = values[i].value;
+      if (val === 0) continue;
+      if (typeof val !== 'string') {
+        allMatch = false;
+        break;
+      }
+      const parsed = parseUnitString(val);
+      if (!parsed) {
+        allMatch = false;
+        break;
+      }
+      if (detectedUnit === undefined) {
+        detectedUnit = parsed.unit;
+      } else if (detectedUnit !== parsed.unit) {
+        allMatch = false;
+        break;
+      }
+    }
+    if (allMatch && detectedUnit !== undefined) {
+      sharedUnit = detectedUnit;
     }
   }
 
@@ -1469,7 +1620,7 @@ function buildSegmentedInterpolation(
     // Per-segment color parse (hoisted out of the sample loop). Accepts
     // anything `parseAnimColor` recognizes: hex, `rgb()`/`rgba()`,
     // `hsl()`, `hwb()`, modern function forms (`oklch`, `lab`,
-    // `color-mix`), and named keywords via `@react-native/normalize-colors`.
+    // `color-mix`), and named keywords via RN's `processColor`.
     // Falls through to the snap only when one side genuinely can't be
     // parsed (e.g. `currentColor`, mixed shapes).
     let segFromColor: RGBA255 | null = null;
@@ -1504,12 +1655,21 @@ function buildSegmentedInterpolation(
       const t = samples.input[j];
       const eased = samples.output[j];
       const inp = from.offset + t * segLen;
-      let v: any;
+      const replaceLast = inputRange.length > 0 && inputRange[inputRange.length - 1] === inp;
+      if (!replaceLast) inputRange.push(inp);
       if (isNumeric) {
-        v = (from.value as number) + ((to.value as number) - (from.value as number)) * eased;
-      } else if (sharedUnit) {
-        const fromN = parseFloat(from.value);
-        const toN = parseFloat(to.value);
+        const fromN = typeof from.value === 'number' ? from.value : NaN;
+        const toN = typeof to.value === 'number' ? to.value : NaN;
+        const v = fromN + (toN - fromN) * eased;
+        if (replaceLast) numberRange[numberRange.length - 1] = v;
+        else numberRange.push(v);
+        continue;
+      }
+      let v: string;
+      if (sharedUnit !== undefined) {
+        const fromN =
+          typeof from.value === 'number' ? from.value : parseFloat(from.value as string);
+        const toN = typeof to.value === 'number' ? to.value : parseFloat(to.value as string);
         v = fromN + (toN - fromN) * eased + sharedUnit;
       } else if (segFromOklab !== null && segToOklab !== null) {
         const L = segFromOklab.L + (segToOklab.L - segFromOklab.L) * eased;
@@ -1520,18 +1680,24 @@ function buildSegmentedInterpolation(
       } else {
         // Genuinely discrete pair (e.g. `display: block` → `none`,
         // mixed shapes): discrete interpolation, 50% swap point.
-        v = eased < 0.5 ? from.value : to.value;
+        v = String(eased < 0.5 ? from.value : to.value);
       }
-      if (inputRange.length > 0 && inputRange[inputRange.length - 1] === inp) {
-        outputRange[outputRange.length - 1] = v;
-      } else {
-        inputRange.push(inp);
-        outputRange.push(v);
-      }
+      if (replaceLast) stringRange[stringRange.length - 1] = v;
+      else stringRange.push(v);
     }
   }
 
   // Ensure endpoints exist
+  if (isNumeric) {
+    padRangeEndpoints(inputRange, numberRange);
+    return progress.interpolate({ inputRange, outputRange: numberRange, extrapolate: 'clamp' });
+  }
+  padRangeEndpoints(inputRange, stringRange);
+  return progress.interpolate({ inputRange, outputRange: stringRange, extrapolate: 'clamp' });
+}
+
+/** Extend an interpolation range to cover 0 and 1, holding the nearest output. */
+function padRangeEndpoints<T>(inputRange: number[], outputRange: T[]): void {
   if (inputRange[0] !== 0) {
     inputRange.unshift(0);
     outputRange.unshift(outputRange[0]);
@@ -1540,8 +1706,6 @@ function buildSegmentedInterpolation(
     inputRange.push(1);
     outputRange.push(outputRange[outputRange.length - 1]);
   }
-
-  return progress.interpolate({ inputRange, outputRange, extrapolate: 'clamp' });
 }
 
 /** Add two parsed sRGB colors as Oklab component sums; alpha summed and clamped. */
@@ -1561,7 +1725,7 @@ function additiveCombineColor(base: RGBA255, frame: RGBA255): string {
  * else oklab color sum when both parse as colors. Falls back to the
  * frame value otherwise (e.g. `currentColor`).
  */
-function additiveCombine(base: any, frame: any): any {
+function additiveCombine(base: unknown, frame: unknown): unknown {
   if (typeof base === 'number' && typeof frame === 'number') return base + frame;
   if (typeof base === 'string' && typeof frame === 'string') {
     const b = parseUnitString(base);
@@ -1584,7 +1748,7 @@ function additiveCombine(base: any, frame: any): any {
  * with the base contributing its identity (an absent transform
  * function contributes its identity).
  */
-function additiveCombineTransform(base: any, frame: any): any {
+function additiveCombineTransform(base: unknown, frame: unknown): unknown {
   const baseComps =
     typeof base === 'string'
       ? parseTransformString(base)
@@ -1601,7 +1765,7 @@ function additiveCombineTransform(base: any, frame: any): any {
   const baseByKind = new Map<string, number | string>();
   for (let i = 0; i < baseComps.length; i++) baseByKind.set(baseComps[i].kind, baseComps[i].value);
   const seen = new Set<string>();
-  const out: Array<Record<string, number | string>> = [];
+  const out: Array<Dict<unknown>> = [];
   for (let i = 0; i < frameComps.length; i++) {
     const c = frameComps[i];
     const bv = baseByKind.get(c.kind);
@@ -1622,19 +1786,23 @@ function additiveCombineTransform(base: any, frame: any): any {
  * the `transform` and scalar branches of `buildKeyframeInterpolations`,
  * which differ only in their `combine` function.
  */
+interface FrameEntry extends FrameValue {
+  easing?: EasingDescriptor;
+}
+
 function collectFrameEntries(
   frames: NormalizedFrame[],
   prop: string,
-  baseVal: any,
+  baseVal: unknown,
   isAdditive: boolean,
-  combine: (base: any, frame: any) => any
-): Array<{ offset: number; value: any; easing?: EasingDescriptor }> {
-  const out: Array<{ offset: number; value: any; easing?: EasingDescriptor }> = [];
+  combine: (base: unknown, frame: unknown) => unknown
+): FrameEntry[] {
+  const out: FrameEntry[] = [];
   for (let i = 0; i < frames.length; i++) {
     if (frames[i].decls[prop] !== undefined) {
       const raw = frames[i].decls[prop];
       const value = isAdditive && baseVal !== undefined ? combine(baseVal, raw) : raw;
-      const entry: { offset: number; value: any; easing?: EasingDescriptor } = {
+      const entry: FrameEntry = {
         offset: frames[i].offset,
         value,
       };
@@ -1653,29 +1821,26 @@ function collectFrameEntries(
   return out;
 }
 
+interface KeyframeInterpolations {
+  overrides: Dict<unknown>;
+  transformKinds?: string[];
+}
+
 function buildKeyframeInterpolations(
-  progress: any,
+  progress: InterpolatableNode,
   frames: NormalizedFrame[],
   topEasing: EasingDescriptor,
-  baseValues: Record<string, any> | undefined,
-  useNative: boolean,
+  baseValues: Dict<unknown> | undefined,
   durationMs: number,
   composition: AnimationDescriptor['composition'] = 'replace'
-): { overrides: Record<string, any>; drivenProps: Set<string>; transformKinds?: string[] } {
-  // `add` and `accumulate` are spec-distinguished only for list-valued
-  // properties: addition extends the list (concatenation), accumulation
-  // pads to equal length and combines componentwise. For everything the
-  // adapter currently animates (numbers, lengths/angles/percentages,
-  // colors, and per-kind transform components) the two operations
-  // produce identical results, so both flow through the same combiner.
+): KeyframeInterpolations {
   const isAdditive = composition === 'add' || composition === 'accumulate';
   const allProps = new Set<string>();
   for (let i = 0; i < frames.length; i++) {
     for (const k in frames[i].decls) allProps.add(k);
   }
 
-  const overrides: Record<string, any> = {};
-  const drivenProps = new Set<string>();
+  const overrides: Dict<unknown> = {};
   let transformKinds: string[] | undefined;
 
   for (const prop of allProps) {
@@ -1703,10 +1868,10 @@ function buildKeyframeInterpolations(
       transformKinds = allKinds;
 
       // Build per-kind interpolation
-      const transformArr: any[] = [];
+      const transformArr: Array<Dict<unknown>> = [];
       for (let ki = 0; ki < allKinds.length; ki++) {
         const kind = allKinds[ki];
-        const values: Array<{ offset: number; value: any }> = [];
+        const values: FrameValue[] = [];
         const easings: Array<EasingDescriptor | undefined> = [];
 
         for (let fi = 0; fi < framesByOffset.length; fi++) {
@@ -1741,9 +1906,8 @@ function buildKeyframeInterpolations(
       }
 
       overrides[prop] = transformArr;
-      drivenProps.add(prop);
     } else {
-      const values: Array<{ offset: number; value: any }> = [];
+      const values: FrameValue[] = [];
       const easings: Array<EasingDescriptor | undefined> = [];
 
       // Additive composition adds explicit keyframe values on top of
@@ -1764,15 +1928,10 @@ function buildKeyframeInterpolations(
 
       const interp = buildSegmentedInterpolation(progress, values, easings, topEasing, durationMs);
       overrides[prop] = interp;
-      drivenProps.add(prop);
     }
   }
 
-  const result: {
-    overrides: Record<string, any>;
-    drivenProps: Set<string>;
-    transformKinds?: string[];
-  } = { overrides, drivenProps };
+  const result: KeyframeInterpolations = { overrides };
   if (transformKinds) result.transformKinds = transformKinds;
   return result;
 }
@@ -1782,25 +1941,67 @@ function startKeyframeAnimation(
   animS: AnimScratch,
   desc: AnimationDescriptor,
   useNative: boolean,
+  requestRerender: () => void,
   onAnimationEnd?: (event: NativeAnimationEvent) => void
 ): void {
   const Animated = getAnimated();
   if (!Animated) return;
 
-  const useNativeDriverOnHost = useNative && !isWebPlatform();
   let duration = desc.durationMs;
   let delay = desc.delayMs;
   const isReverse = desc.direction === 'reverse' || desc.direction === 'alternate-reverse';
   const isAlternate = desc.direction === 'alternate' || desc.direction === 'alternate-reverse';
-  const iterCount = desc.iterationCount;
+  const origIterCount = desc.iterationCount;
+  let iterCount = origIterCount;
 
-  // Negative delay: skip ahead
+  // Negative delay: skip completed iterations and shorten the active one.
+  // Skip this when resuming from pause, since pausedAt already captures the
+  // position within the running animation.
+  const rawResumeAt = animS.pausedAt;
   let initialProgress = isReverse ? 1 : 0;
+  let negDelaySkipFrac = 0;
+  let negDelayActiveIsReverse: boolean | undefined;
+  let completedInDelay = false;
   if (delay < 0) {
     const skipMs = Math.abs(delay);
-    const skipFrac = Math.min(skipMs / duration, 1);
-    initialProgress = isReverse ? 1 - skipFrac : skipFrac;
     delay = 0;
+    if (rawResumeAt === undefined && duration > 0) {
+      const skippedTotal = skipMs / duration;
+      if (iterCount !== Infinity && skippedTotal >= iterCount) {
+        if (iterCount === 0) {
+          initialProgress = isReverse ? 1 : 0;
+        } else {
+          const lastIter = Number.isInteger(iterCount) ? iterCount - 1 : Math.floor(iterCount);
+          const iterFrac = Number.isInteger(iterCount) ? 1 : iterCount - lastIter;
+          const lastIterIsReverse = isAlternate
+            ? isReverse
+              ? lastIter % 2 === 0
+              : lastIter % 2 === 1
+            : isReverse;
+          initialProgress = lastIterIsReverse ? 1 - iterFrac : iterFrac;
+        }
+        iterCount = 1;
+        duration = 0;
+        completedInDelay = true;
+      } else {
+        const skippedFull = Math.floor(skippedTotal);
+        negDelaySkipFrac = skippedTotal - skippedFull;
+        if (iterCount !== Infinity) {
+          iterCount = Math.max(0, iterCount - skippedFull);
+        }
+        const activeIterIsReverse = isAlternate
+          ? isReverse
+            ? skippedFull % 2 === 0
+            : skippedFull % 2 === 1
+          : isReverse;
+        negDelayActiveIsReverse = activeIterIsReverse;
+        initialProgress = activeIterIsReverse ? 1 - negDelaySkipFrac : negDelaySkipFrac;
+        if (iterCount === 1) {
+          duration = Math.max(0, duration * (1 - negDelaySkipFrac));
+          negDelaySkipFrac = 0;
+        }
+      }
+    }
   }
 
   // Resuming from `animation-play-state: paused`. Resume must
@@ -1830,20 +2031,19 @@ function startKeyframeAnimation(
   //  Infinite alternate is the one remaining shape on the restart
   //  fallback; loop-of-pairs with parity-aware first-pair direction
   //  needs another reset wrapper that this round doesn't tackle.
-  const resumeAt = animS.pausedAt;
-  const pausedIter = animS.pausedIterIndex ?? 0;
+  const resumeAt =
+    rawResumeAt !== undefined ? rawResumeAt : negDelaySkipFrac > 0 ? initialProgress : undefined;
+  const pausedIter = rawResumeAt !== undefined ? (animS.pausedIterIndex ?? 0) : 0;
   const canResumeMultiIter =
     resumeAt !== undefined &&
     duration > 0 &&
     !isAlternate &&
-    (iterCount === Infinity || Number.isInteger(iterCount)) &&
     iterCount > 1 &&
     pausedIter < iterCount;
   const canResumeAlternate =
     resumeAt !== undefined &&
     duration > 0 &&
     isAlternate &&
-    (iterCount === Infinity || Number.isInteger(iterCount)) &&
     iterCount > 1 &&
     pausedIter < iterCount;
 
@@ -1851,26 +2051,29 @@ function startKeyframeAnimation(
   // `alternate`: even iter forward (0→1), odd iter reverse (1→0).
   // `alternate-reverse`: even iter reverse (1→0), odd iter forward.
   const currentIterIsReverseSense = canResumeAlternate
-    ? isReverse
-      ? pausedIter % 2 === 0
-      : pausedIter % 2 === 1
+    ? rawResumeAt === undefined && negDelayActiveIsReverse !== undefined
+      ? negDelayActiveIsReverse
+      : isReverse
+        ? pausedIter % 2 === 0
+        : pausedIter % 2 === 1
     : false;
 
-  if (resumeAt !== undefined && iterCount === 1 && !isAlternate && duration > 0) {
+  if (rawResumeAt !== undefined && iterCount === 1 && duration > 0) {
     if (isReverse) {
-      initialProgress = resumeAt;
-      duration = Math.max(0, duration * resumeAt);
+      initialProgress = rawResumeAt;
+      duration = Math.max(0, duration * rawResumeAt);
     } else {
-      initialProgress = resumeAt;
-      duration = Math.max(0, duration * (1 - resumeAt));
+      initialProgress = rawResumeAt;
+      duration = Math.max(0, duration * (1 - rawResumeAt));
     }
     delay = 0;
   } else if (canResumeMultiIter || canResumeAlternate) {
-    initialProgress = resumeAt!;
+    initialProgress = resumeAt;
   }
   delete animS.pausedAt;
   delete animS.pausedIterIndex;
 
+  animS.initialProgress = initialProgress;
   animS.progress.setValue(initialProgress);
 
   const makeForward = (dur: number, dl: number) =>
@@ -1879,7 +2082,7 @@ function startKeyframeAnimation(
       duration: dur,
       delay: dl,
       easing: LINEAR_EASING,
-      useNativeDriver: useNativeDriverOnHost,
+      useNativeDriver: useNative,
     });
 
   const makeReverse = (dur: number, dl: number) =>
@@ -1888,7 +2091,7 @@ function startKeyframeAnimation(
       duration: dur,
       delay: dl,
       easing: LINEAR_EASING,
-      useNativeDriver: useNativeDriverOnHost,
+      useNativeDriver: useNative,
     });
 
   /** Zero-duration timing that snaps `animS.progress` straight to `toValue`, optionally after `delay`. */
@@ -1898,7 +2101,7 @@ function startKeyframeAnimation(
       duration: 0,
       delay,
       easing: LINEAR_EASING,
-      useNativeDriver: useNativeDriverOnHost,
+      useNativeDriver: useNative,
     });
 
   /**
@@ -1910,7 +2113,7 @@ function startKeyframeAnimation(
    * the value to the construction-time starting value (0 here). Without
    * the snap, reverse loops animate 0→0 from iteration 2 onward.
    */
-  const loopableIter = (dur: number): any => {
+  const loopableIter = (dur: number): CompositeAnimation => {
     const timing = isReverse ? makeReverse(dur, 0) : makeForward(dur, 0);
     if (!isReverse) return timing;
     return Animated.sequence([snap(1), timing]);
@@ -1926,53 +2129,51 @@ function startKeyframeAnimation(
    * step inside the pair restores progress=1 before the reverse leg
    * runs. Without the snap the leg would animate 0→0.
    */
-  const alternatePair = (dur: number, firstIsReverseSense: boolean): any => {
+  const alternatePair = (dur: number, firstIsReverseSense: boolean): CompositeAnimation => {
     if (!firstIsReverseSense) {
       return Animated.sequence([makeForward(dur, 0), makeReverse(dur, 0)]);
     }
     return Animated.sequence([snap(1), makeReverse(dur, 0), makeForward(dur, 0)]);
   };
 
-  let body: any;
+  let body: CompositeAnimation;
 
-  if (canResumeMultiIter) {
+  if (completedInDelay) {
+    body = snap(initialProgress);
+  } else if (canResumeMultiIter) {
     // Multi-iter resume path. Emit one partial timing for the current
     // iteration's remainder, then loop the remaining full iterations.
     // `loopableIter` wraps reverse iterations in a snap-to-1 reset so
     // they survive `Animated.loop`'s between-iteration reset.
-    const ra = resumeAt!;
+    const ra = resumeAt;
     const partialDuration = isReverse
       ? Math.max(0, duration * ra)
       : Math.max(0, duration * (1 - ra));
     const partial = isReverse ? makeReverse(partialDuration, 0) : makeForward(partialDuration, 0);
     const remaining = iterCount === Infinity ? Infinity : iterCount - pausedIter - 1;
-    if (remaining <= 0) {
+    const fullRemaining = remaining === Infinity ? Infinity : Math.floor(remaining);
+    const fracRemaining = remaining === Infinity ? 0 : remaining - fullRemaining;
+    if (fullRemaining <= 0 && fracRemaining <= 0) {
       body = partial;
     } else {
-      // Always go through `Animated.loop` for the remainder. Its
-      // between-iteration `reset()` snaps value back to 0, which
-      // forward iters can start from directly; reverse iters carry
-      // their own snap-to-1 inside `loopableIter`. Skipping the loop
-      // wrapper for `remaining === 1` would mean the post-partial
-      // timing starts from the partial's end value (1 for forward,
-      // 0 for reverse) and animate to the same value (no motion).
-      const loopBody = Animated.loop(loopableIter(duration), {
-        iterations: remaining === Infinity ? -1 : remaining,
-      });
-      // Native `Animated.loop` calls `_startNativeLoop` (single native
-      // timing with `iterations`). Android/iOS `FrameBasedAnimation`
-      // samples `fromValue` from the node only on the first loop
-      // (`currentLoop == 1`). The resume partial ends at progress=1
-      // for forward keyframes, so the next native loop would see
-      // `fromValue === toValue === 1` (zero delta) and appear frozen
-      // after the partial. JS-driven loops still run `reset()` between
-      // iterations; insert a 0-duration snap back to the cycle start
-      // only for the native forward case.
-      const needsNativeLoopRestartSnap = useNativeDriverOnHost && !isReverse;
-      const snapToLoopStart = snap(0);
-      body = needsNativeLoopRestartSnap
-        ? Animated.sequence([partial, snapToLoopStart, loopBody])
-        : Animated.sequence([partial, loopBody]);
+      const parts: CompositeAnimation[] = [partial];
+      if (fullRemaining > 0) {
+        const loopBody = Animated.loop(loopableIter(duration), {
+          iterations: fullRemaining === Infinity ? -1 : fullRemaining,
+        });
+        const needsNativeLoopRestartSnap = useNative && !isReverse;
+        if (needsNativeLoopRestartSnap) parts.push(snap(0));
+        parts.push(loopBody);
+      }
+      if (fracRemaining > 0) {
+        parts.push(snap(isReverse ? 1 : 0));
+        parts.push(
+          isReverse
+            ? makeReverse(duration * fracRemaining, 0)
+            : makeForward(duration * fracRemaining, 0)
+        );
+      }
+      body = parts.length === 1 ? parts[0] : Animated.sequence(parts);
     }
   } else if (canResumeAlternate) {
     // Alternate resume path. The current iteration's direction is
@@ -1990,7 +2191,7 @@ function startKeyframeAnimation(
     // after the partial. `alternatePair` handles the reset-aware
     // construction so the pair survives `Animated.loop`'s between-
     // iteration reset.
-    const ra = resumeAt!;
+    const ra = resumeAt;
     const partial = currentIterIsReverseSense
       ? makeReverse(duration * ra, 0)
       : makeForward(duration * (1 - ra), 0);
@@ -2000,11 +2201,20 @@ function startKeyframeAnimation(
       body = Animated.sequence([partial, Animated.loop(pair)]);
     } else {
       const remaining = iterCount - pausedIter - 1;
-      const parts: any[] = [partial];
+      const fullRemaining = Math.floor(remaining);
+      const fracRemaining = remaining - fullRemaining;
+      const parts: CompositeAnimation[] = [partial];
       let curIsReverse = nextIsReverseSense;
-      for (let i = 0; i < remaining; i++) {
+      for (let i = 0; i < fullRemaining; i++) {
         parts.push(curIsReverse ? makeReverse(duration, 0) : makeForward(duration, 0));
         curIsReverse = !curIsReverse;
+      }
+      if (fracRemaining > 0) {
+        parts.push(
+          curIsReverse
+            ? makeReverse(duration * fracRemaining, 0)
+            : makeForward(duration * fracRemaining, 0)
+        );
       }
       body = parts.length === 1 ? parts[0] : Animated.sequence(parts);
     }
@@ -2015,19 +2225,19 @@ function startKeyframeAnimation(
     // which prepends a snap-to-1 step when the pair leads with reverse.
     // `Animated.loop` otherwise resets value to 0 between pair iters
     // and would break the reverse leg.
-    const pairLeadsReverse = isReverse;
-    const pair = alternatePair(duration, pairLeadsReverse);
+    const pairLeadsReverse = negDelayActiveIsReverse ?? isReverse;
 
     if (iterCount === Infinity) {
-      const looped = Animated.loop(pair);
+      const looped = Animated.loop(alternatePair(duration, pairLeadsReverse));
       body = delay > 0 ? Animated.sequence([snap(initialProgress, delay), looped]) : looped;
     } else {
       const fullPairs = Math.floor(iterCount / 2);
       const remainder = iterCount - fullPairs * 2;
-      const parts: any[] = [];
+      const parts: CompositeAnimation[] = [];
       let delayConsumed = false;
 
       if (fullPairs > 0) {
+        const pair = alternatePair(duration, pairLeadsReverse);
         if (delay > 0) {
           parts.push(snap(initialProgress, delay));
           delayConsumed = true;
@@ -2039,23 +2249,26 @@ function startKeyframeAnimation(
         const firstDelay = !delayConsumed ? delay : 0;
         if (remainder >= 1) {
           parts.push(
-            isReverse ? makeReverse(duration, firstDelay) : makeForward(duration, firstDelay)
+            pairLeadsReverse ? makeReverse(duration, firstDelay) : makeForward(duration, firstDelay)
           );
           const frac = remainder - 1;
           if (frac > 0) {
             parts.push(
-              isReverse ? makeForward(duration * frac, 0) : makeReverse(duration * frac, 0)
+              pairLeadsReverse ? makeForward(duration * frac, 0) : makeReverse(duration * frac, 0)
             );
           }
         } else {
           parts.push(
-            isReverse
+            pairLeadsReverse
               ? makeReverse(duration * remainder, firstDelay)
               : makeForward(duration * remainder, firstDelay)
           );
         }
       }
 
+      if (parts.length === 0 && delay > 0) {
+        parts.push(snap(initialProgress, delay));
+      }
       body = parts.length === 1 ? parts[0] : Animated.sequence(parts);
     }
   } else {
@@ -2091,7 +2304,7 @@ function startKeyframeAnimation(
     } else {
       const fullIters = Math.floor(iterCount);
       const remainder = iterCount - fullIters;
-      const parts: any[] = [];
+      const parts: CompositeAnimation[] = [];
       // Apply delay once at the start of the sequence rather than per
       // iteration. The first concrete timing (full iter or remainder)
       // carries the delay; routing through a synthetic 0-duration
@@ -2128,41 +2341,50 @@ function startKeyframeAnimation(
   };
   scratch.running.add(handle);
   animS.handle = handle;
+  animS.useNative = useNative;
+
+  if (animS.delayTimer !== undefined && animS.delayTimer !== null) {
+    clearTimeout(animS.delayTimer);
+    animS.delayTimer = null;
+  }
+  animS.delayDone = delay <= 0;
 
   const totalElapsedSec =
-    (desc.delayMs + duration * (iterCount === Infinity ? 1 : iterCount)) / 1000;
-  // Track when the timing began so the override-merge can distinguish
-  // the delay window (animS.startedAt + delayMs > now) from the actual
-  // animation phase. Fill-mode `backwards` / `both` apply the 0%
-  // keyframe during delay; `none` / `forwards` apply nothing.
-  animS.startedAt = Date.now();
+    (desc.durationMs * (origIterCount === Infinity ? 1 : origIterCount)) / 1000;
+  animS.startedAt = nowMs();
   animS.delayMs = delay;
+
+  if (delay > 0 && (desc.fillMode === 'none' || desc.fillMode === 'forwards')) {
+    animS.delayTimer = setTimeout(() => {
+      animS.delayTimer = null;
+      if (animS.handle === handle) {
+        animS.delayDone = true;
+        requestRerender();
+      }
+    }, delay);
+  }
+
   body.start((result?: { finished: boolean }) => {
     scratch.running.delete(handle);
     const wasActive = animS.handle === handle;
-    if (wasActive) animS.handle = null;
-    // `CompositeAnimation.stop()` (pause) unwinds synchronously with
-    // `{ finished: false }`. That callback must not mark the slot
-    // `finished` or the next `animation-play-state: running` pass can
-    // never restart (`!animS.finished` guard). Stale completions after a
-    // superseding `startKeyframeAnimation` see `wasActive === false` and
-    // are ignored here too. Only `{ finished: true }` while this handle
-    // was still current ends a finite iteration chain.
+    if (wasActive) {
+      animS.handle = null;
+      if (animS.delayTimer !== undefined && animS.delayTimer !== null) {
+        clearTimeout(animS.delayTimer);
+        animS.delayTimer = null;
+      }
+    }
     if (wasActive && result && result.finished === true) {
       animS.finished = true;
-      // Fill-mode `none` and `backwards` drop overrides after the
-      // animation ends; `forwards` and `both` keep the final values.
       if (desc.fillMode === 'none' || desc.fillMode === 'backwards') {
         animS.overrides = {};
+        requestRerender();
       }
-      // `animationend` fires once when the animation completes
-      // successfully. Interrupted animations
-      // (`result.finished === false`, or a stale completion arriving
-      // after a newer animation took over the same slot) do not
-      // dispatch; that is "cancel" / `animationcancel`, which we don't
-      // yet surface.
       if (onAnimationEnd !== undefined) {
-        onAnimationEnd({ animationName: desc.name, elapsedTime: totalElapsedSec });
+        onAnimationEnd({
+          animationName: desc.name === '\0none' ? 'none' : desc.name,
+          elapsedTime: totalElapsedSec,
+        });
       }
     }
     if (debugEnabled) dbg('anim-end', animS.name, `finished=${result?.finished ?? '?'}`);
@@ -2186,80 +2408,89 @@ function applyAnimations(
   scratch: AdapterScratch,
   animations: AnimationDescriptor[],
   keyframesDefs: CompiledKeyframes[],
-  resolved: any,
-  baseValues: Record<string, any> | undefined,
+  resolved: unknown,
+  baseValues: Dict<unknown> | undefined,
   env: ResolveEnv,
   shouldReduce: boolean,
   scrollTimelines: ScrollTimelineContextValue,
   viewSubject: ViewSubjectLayout | null,
+  requestRerender: () => void,
   onAnimationEnd?: (event: NativeAnimationEvent) => void
-): any {
+): unknown {
   const Animated = getAnimated();
   if (!Animated || !baseValues) return resolved;
 
   if (!scratch.anims) scratch.anims = [];
 
-  let mergedOverrides: Record<string, any> | null = null;
+  const resolvedFrames: Array<NormalizedFrame[] | null> = new Array(animations.length);
+  let allAnimationsNative = nativeDriverSupportedOnPlatform();
+  for (let idx = 0; idx < animations.length; idx++) {
+    const desc = animations[idx];
+    const tlKind = desc.timeline !== undefined ? desc.timeline.kind : 'auto';
+    const keyframeName = desc.name === '\0none' ? 'none' : desc.name;
+    if (tlKind === 'none' || desc.name === 'none' || shouldReduce) {
+      resolvedFrames[idx] = null;
+      continue;
+    }
+    if (tlKind === 'auto' && desc.durationMs <= 0) {
+      resolvedFrames[idx] = null;
+      continue;
+    }
+    const frames = resolveKeyframes(keyframesDefs, keyframeName, env);
+    resolvedFrames[idx] = frames;
+    if (frames !== null && !framesAllowNativeDriver(frames)) {
+      allAnimationsNative = false;
+    }
+  }
+
+  let mergedOverrides: Dict<unknown> | null = null;
 
   for (let idx = 0; idx < animations.length; idx++) {
     const desc = animations[idx];
-
-    // Scroll-driven (and timeline-less) animations bypass the timing
-    // engine entirely: progress comes from the scroller's offset, so
-    // duration, delay, fill-mode wall-clock gates, and completion events
-    // don't apply. The interpolations are rebuilt whenever the timeline
-    // binding (extent / axis / range / iterations) changes. Defensive
-    // read: descriptors built outside the parser may omit the field.
+    const frames = resolvedFrames[idx];
     const tlKind = desc.timeline !== undefined ? desc.timeline.kind : 'auto';
+
     if (tlKind !== 'auto') {
       let animS: AnimScratch;
       if (idx < scratch.anims.length) {
         animS = scratch.anims[idx];
       } else {
-        animS = {
-          name: '',
-          progress: new Animated.Value(0),
-          handle: null,
-          overrides: {},
-          drivenProps: new Set(),
-          fillMode: desc.fillMode,
-          finished: false,
-        };
+        animS = createAnimScratch(Animated);
         scratch.anims.push(animS);
       }
-      if (animS.handle) {
-        animS.handle.stop();
-        scratch.running.delete(animS.handle);
-        animS.handle = null;
-      }
-      const frames =
-        tlKind !== 'none' && desc.name !== 'none' && !shouldReduce
-          ? resolveKeyframes(keyframesDefs, desc.name, env)
-          : null;
+      stopAnimScratch(scratch, animS);
       const target = frames !== null ? resolveTimelineEntry(desc, scrollTimelines) : null;
-      // Native-driver eligibility decides which offset pair drives the
-      // progress node, so compute it before building (see the
-      // ScrollTimelineEntry dual-pair note).
-      const canNative = frames !== null ? framesAllowNativeDriver(frames) : true;
       const node =
         target !== null
-          ? buildScrollProgressNode(desc, target.entry, target.axis, viewSubject, canNative)
+          ? buildScrollProgressNode(
+              desc,
+              target.entry,
+              target.axis,
+              viewSubject,
+              allAnimationsNative
+            )
           : null;
-      if (node === null || frames === null) {
-        // Inactive timeline: the animation applies no effect.
+      if (target === null || node === null || frames === null) {
         animS.overrides = {};
-        animS.drivenProps.clear();
         animS.name = '';
         delete animS.timelineKey;
         animS.finished = false;
         continue;
       }
-      const key = scrollTimelineKey(desc, target!.entry, target!.axis, viewSubject, canNative);
-      if (animS.name !== desc.name || animS.timelineKey !== key) {
-        scratch.scrollRebuilt = true;
+      const key = scrollTimelineKey(
+        desc,
+        target.entry,
+        target.axis,
+        viewSubject,
+        allAnimationsNative
+      );
+      if (
+        animS.name !== desc.name ||
+        animS.timelineKey !== key ||
+        !sameFrames(animS.frames, frames)
+      ) {
         animS.name = desc.name;
         animS.timelineKey = key;
-        animS.progress = node;
         animS.finished = false;
         delete animS.startedAt;
         delete animS.delayMs;
@@ -2268,12 +2499,11 @@ function applyAnimations(
           frames,
           desc.timingFunction,
           baseValues,
-          canNative,
           desc.durationMs > 0 ? desc.durationMs : 1000,
           desc.composition
         );
         animS.overrides = result.overrides;
-        animS.drivenProps = result.drivenProps;
+        animS.frames = frames;
         if (result.transformKinds) animS.transformKinds = result.transformKinds;
       }
       if (Object.keys(animS.overrides).length > 0) {
@@ -2286,135 +2516,144 @@ function applyAnimations(
     }
 
     if (desc.name === 'none' || desc.durationMs <= 0 || shouldReduce) {
-      // Clean up scratch if it existed
       if (idx < scratch.anims.length) {
         const old = scratch.anims[idx];
-        if (old.handle) {
-          old.handle.stop();
-          scratch.running.delete(old.handle);
-        }
+        stopAnimScratch(scratch, old);
         old.overrides = {};
-        old.drivenProps.clear();
         old.finished = true;
         old.name = '';
       }
       continue;
     }
 
-    const frames = resolveKeyframes(keyframesDefs, desc.name, env);
     if (!frames) continue;
 
     let animS: AnimScratch;
     if (idx < scratch.anims.length) {
       animS = scratch.anims[idx];
     } else {
-      animS = {
-        name: '',
-        progress: new Animated.Value(0),
-        handle: null,
-        overrides: {},
-        drivenProps: new Set(),
-        fillMode: desc.fillMode,
-        finished: false,
-      };
+      animS = createAnimScratch(Animated);
       scratch.anims.push(animS);
     }
 
-    // Detect name change or first appearance
-    if (animS.name !== desc.name) {
-      // Stop previous animation
-      if (animS.handle) {
-        animS.handle.stop();
-        scratch.running.delete(animS.handle);
-      }
+    const driverChanged =
+      animS.name === desc.name &&
+      animS.timelineKey === undefined &&
+      animS.handle !== null &&
+      animS.useNative !== undefined &&
+      animS.useNative !== allAnimationsNative;
+
+    if (animS.name !== desc.name || animS.timelineKey !== undefined || driverChanged) {
+      stopAnimScratch(scratch, animS);
+      delete animS.timelineKey;
       animS.progress.stopAnimation?.();
       animS.progress = new Animated.Value(0);
       animS.name = desc.name;
-      animS.fillMode = desc.fillMode;
       animS.finished = false;
       animS.prevPlayState = desc.playState;
-
-      // Determine native driver eligibility
-      const canNative = framesAllowNativeDriver(frames);
+      animS.priorElapsedMs = desc.delayMs < 0 ? -desc.delayMs : 0;
 
       const result = buildKeyframeInterpolations(
         animS.progress,
         frames,
         desc.timingFunction,
         baseValues,
-        canNative,
         desc.durationMs,
         desc.composition
       );
       animS.overrides = result.overrides;
-      animS.drivenProps = result.drivenProps;
+      animS.frames = frames;
       if (result.transformKinds) animS.transformKinds = result.transformKinds;
 
       if (desc.playState === 'running') {
-        startKeyframeAnimation(scratch, animS, desc, canNative, onAnimationEnd);
+        startKeyframeAnimation(
+          scratch,
+          animS,
+          desc,
+          allAnimationsNative,
+          requestRerender,
+          onAnimationEnd
+        );
       }
     } else {
-      // Same animation name: check play-state changes
+      if (!sameFrames(animS.frames, frames)) {
+        const result = buildKeyframeInterpolations(
+          animS.progress,
+          frames,
+          desc.timingFunction,
+          baseValues,
+          desc.durationMs,
+          desc.composition
+        );
+        animS.overrides = result.overrides;
+        animS.frames = frames;
+        if (result.transformKinds) animS.transformKinds = result.transformKinds;
+      }
+
       if (animS.prevPlayState !== desc.playState) {
         if (desc.playState === 'paused' && animS.handle) {
-          // Derive the current iteration from wall-clock elapsed time
-          // so multi-iteration animations resume from the right cycle.
-          // Alternate directions pair two iterations into one round
-          // trip; we divide by the round-trip duration to keep parity
-          // information implicit in the index.
+          let wallProgress: number | undefined;
           if (animS.startedAt !== undefined && desc.durationMs > 0) {
-            const elapsedMs = Date.now() - animS.startedAt - (animS.delayMs ?? 0);
-            if (elapsedMs > 0) {
-              animS.pausedIterIndex = Math.floor(elapsedMs / desc.durationMs);
-            } else {
-              animS.pausedIterIndex = 0;
-            }
+            const runElapsed = Math.max(0, nowMs() - animS.startedAt - (animS.delayMs ?? 0));
+            const totalElapsed = (animS.priorElapsedMs ?? 0) + runElapsed;
+            animS.priorElapsedMs = totalElapsed;
+            const iterIdx = Math.floor(totalElapsed / desc.durationMs);
+            animS.pausedIterIndex = iterIdx;
+            const frac = (totalElapsed - iterIdx * desc.durationMs) / desc.durationMs;
+            const isRev = desc.direction === 'reverse' || desc.direction === 'alternate-reverse';
+            const isAlt = desc.direction === 'alternate' || desc.direction === 'alternate-reverse';
+            const iterIsRev = isAlt ? (isRev ? iterIdx % 2 === 0 : iterIdx % 2 === 1) : isRev;
+            wallProgress = Math.min(1, Math.max(0, iterIsRev ? 1 - frac : frac));
           }
-          // Stop the composite timing first so native-driven progress
-          // is quiescent. Reading `__getValue()` before stop (or
-          // without a native flush) leaves the JS mirror stale while
-          // the native driver runs; resume then restarts from the
-          // wrong phase (pause must freeze actual progress).
-          animS.handle.stop();
-          scratch.running.delete(animS.handle);
-          animS.handle = null;
+          const wasNative = animS.useNative === true;
+          stopAnimScratch(scratch, animS);
           const pv = animS.progress as {
-            stopAnimation?: (cb?: (value: number) => void) => void;
             __getValue?: () => number;
+            stopAnimation?: (cb?: (value: number) => void) => void;
           };
+          let captured: number | undefined;
           if (typeof pv.stopAnimation === 'function') {
             pv.stopAnimation((value: number) => {
-              if (Number.isFinite(value)) animS.pausedAt = Math.min(1, Math.max(0, value));
+              if (Number.isFinite(value)) captured = Math.min(1, Math.max(0, value));
             });
           } else if (typeof pv.__getValue === 'function') {
             try {
               const v = pv.__getValue();
-              if (Number.isFinite(v)) animS.pausedAt = Math.min(1, Math.max(0, v));
-            } catch {
-              /* resume restarts fresh if we can't read */
-            }
+              if (Number.isFinite(v)) captured = Math.min(1, Math.max(0, v));
+            } catch {}
+          }
+          if (
+            wasNative &&
+            wallProgress !== undefined &&
+            (captured === undefined || captured === animS.initialProgress)
+          ) {
+            animS.pausedAt = wallProgress;
+            animS.progress.setValue(wallProgress);
+          } else if (captured !== undefined) {
+            animS.pausedAt = captured;
           }
         } else if (desc.playState === 'running' && !animS.handle && !animS.finished) {
-          // Resume from current progress
-          const canNative = framesAllowNativeDriver(frames);
-          startKeyframeAnimation(scratch, animS, desc, canNative, onAnimationEnd);
+          startKeyframeAnimation(
+            scratch,
+            animS,
+            desc,
+            allAnimationsNative,
+            requestRerender,
+            onAnimationEnd
+          );
         }
         animS.prevPlayState = desc.playState;
       }
     }
 
-    // Merge overrides per fill-mode rules.
-    //  - `none`: no override before start or after end.
-    //  - `forwards`: override after end; nothing during delay.
-    //  - `backwards`: override during delay; cleared after end.
-    //  - `both`: override during delay AND after end.
     if (animS.finished && (desc.fillMode === 'none' || desc.fillMode === 'backwards')) continue;
     const inDelay =
+      !animS.delayDone &&
       animS.startedAt !== undefined &&
       animS.delayMs !== undefined &&
       animS.delayMs > 0 &&
       !animS.finished &&
-      Date.now() - animS.startedAt < animS.delayMs;
+      nowMs() - animS.startedAt < animS.delayMs;
     if (inDelay && (desc.fillMode === 'none' || desc.fillMode === 'forwards')) continue;
     if (Object.keys(animS.overrides).length > 0) {
       if (mergedOverrides === null) mergedOverrides = {};
@@ -2424,12 +2663,9 @@ function applyAnimations(
     }
   }
 
-  // Trim excess scratch entries
-  while (scratch.anims.length > animations.length) {
-    const removed = scratch.anims.pop()!;
-    if (removed.handle) {
-      removed.handle.stop();
-      scratch.running.delete(removed.handle);
+  if (scratch.anims.length > animations.length) {
+    for (const removed of scratch.anims.splice(animations.length)) {
+      stopAnimScratch(scratch, removed);
     }
   }
 
@@ -2456,7 +2692,7 @@ const animatedAdapter: AnimationAdapter = {
 
     // Scroll progress timelines in scope (published by styled scroll
     // containers). Read unconditionally for stable hook order.
-    const scrollTimelines = React.useContext(ScrollTimelineContext);
+    const scrollTimelines = React.useContext(NativeStyleContext).scrollTimeline;
 
     // Tick counter: bumped from setTimeout callbacks (e.g. allow-discrete
     // 50%-flip) so the hook re-runs and the override picks up the new
@@ -2469,7 +2705,18 @@ const animatedAdapter: AnimationAdapter = {
     // scratchRef.current is component-scoped and never reassigned, so
     // the cleanup runs exactly once on unmount with stable deps.
     // biome-ignore lint/plugin/no-effects: carve-out. Unmount-only teardown of the adapter's Animated scratch (listeners and running animations). An adapter returns a style object rather than props, so there is no element to hang a ref callback on, but growing the contract a ref would not retire this: the scratch is armed during render because the style depends on it, so the arm half cannot be gated on the ref the way anchor-name and scroll-snap-align gate theirs. A composed target that dropped the ref would then leak listeners and running animations past unmount, which is worse than the effect. An effect is the only teardown that runs whatever the target does with `ref`.
-    React.useEffect(() => () => disposeScratch(scratchRef.current!), []);
+    React.useEffect(() => () => disposeScratch(scratch), []);
+
+    if (!hasTransition && scratch.props.size > 0) {
+      clearPropsScratch(scratch);
+    }
+    if (
+      (!hasAnimation || !compiled.animations || compiled.keyframes.length === 0) &&
+      scratch.anims &&
+      scratch.anims.length > 0
+    ) {
+      clearAnimsScratch(scratch);
+    }
 
     if (!hasTransition && !hasAnimation && !hasStarting) {
       return passthroughOutput(input);
@@ -2499,7 +2746,7 @@ const animatedAdapter: AnimationAdapter = {
 
     const firstMount = !scratch.mounted;
     if (firstMount) scratch.mounted = true;
-    let resolvedStartingStyle: Dict<any> | undefined;
+    let resolvedStartingStyle: Dict<unknown> | undefined;
     if (firstMount && hasStarting && compiled.startingStyle) {
       resolvedStartingStyle = compiled.startingStyleResolvers
         ? applyResolvers(compiled.startingStyle, compiled.startingStyleResolvers, env)
@@ -2532,6 +2779,7 @@ const animatedAdapter: AnimationAdapter = {
         env.media.reduceMotion,
         scrollTimelines,
         input.viewSubject ?? null,
+        () => requestRerenderRef.current(),
         input.onAnimationEnd
       );
     }
@@ -2567,26 +2815,11 @@ const animatedAdapter: AnimationAdapter = {
       }
     }
 
-    let invalidateCache = false;
-    if (hasTransition) {
-      for (const [, p] of scratch.props) {
-        if (p.discrete !== undefined) {
-          invalidateCache = true;
-          break;
-        }
-      }
-    }
-    if (scratch.scrollRebuilt) {
-      invalidateCache = true;
-      scratch.scrollRebuilt = false;
-    }
-
     const out: AnimatedStyleOutput = {
       style: outStyle,
       elementType: isAnimating ? wrapTarget(target) : target,
       isolate3d,
     };
-    if (invalidateCache) out.invalidateCache = true;
     return out;
   },
 };
@@ -2613,18 +2846,24 @@ export function setAnimationDebug(on: boolean | 'timeline'): void {
 
 export {
   animatedAdapter,
-  // Internal helpers;not part of the public API; consumed by tests
-  // via deep imports. Names retain the `__*ForTests` prefix so an
-  // accidental top-level re-export doesn't surface them.
+  /** @internal */
   interpolateTransform as __interpolateTransformForTests,
+  /** @internal */
   parseTransformString as __parseTransformStringForTests,
+  /** @internal */
   transformIdentity as __transformIdentityForTests,
+  /** @internal */
   captureCurrentValue as __captureCurrentValueForTests,
+  /** @internal */
   parseAnimColor as __parseAnimColorForTests,
+  /** @internal */
   rgbaToCss as __rgbaToCssForTests,
+  /** @internal */
   buildSegmentedInterpolation as __buildSegmentedInterpolationForTests,
+  /** @internal */
   interpolateColorOklab as __interpolateColorOklabForTests,
+  /** @internal */
   additiveCombine as __additiveCombineForTests,
+  /** @internal */
   additiveCombineTransform as __additiveCombineTransformForTests,
-  __resetNormalizeColorCacheForTests,
 };

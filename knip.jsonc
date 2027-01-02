@@ -17,14 +17,16 @@
       // referenced by path from workspace babel configs.
       "entry": ["scripts/**/*.ts", "babel.config.cjs", "babel-preset.cjs"],
       // Referenced by string from babel-preset.cjs but declared by
-      // packages/styled-components (hoisted node_modules resolution).
-      "ignoreDependencies": ["@babel/preset-env"]
+      // packages/styled-components, the workspace that runs the preset.
+      // `styled-components` (workspace link) serves resolution of the package's own name from
+      // its build output, not an import.
+      "ignoreDependencies": ["@babel/preset-env", "styled-components"]
     },
     "packages/benchmarks": {
       // Headless runners are executed directly.
       "entry": ["headless/**/*.mjs"],
-      // Referenced only as a webpack/babel alias target for `react-native`.
-      "ignoreDependencies": ["react-native-web"]
+      // Webpack aliases `react-native$` to react-native-web (webpack.config.js).
+      "ignoreDependencies": ["react-native"]
     },
     "packages/ios-benchmark": {
       // Bench orchestration scripts are executed directly.
@@ -33,17 +35,20 @@
       "ignoreDependencies": ["@babel/runtime"]
     },
     "packages/native-showcase": {
-      // Expo config plugins are referenced from app.json.
-      "entry": ["plugins/**/*.js"],
+      // Expo config plugins are referenced from app.json; desktop entries & shims are resolved by metro.config.js.
+      "entry": [
+        "plugins/**/*.js",
+        "index.macos.js",
+        "index.windows.js",
+        "src/desktop/shims/**/*.{ts,tsx}"
+      ],
       "ignoreDependencies": [
         // Babel engine, resolved by Metro/expo tooling rather than imported.
         "@babel/core",
+        // Resolved from react-native-windows / react-native-macos store slots by metro.config.js.
+        "@react-native/assets-registry",
         // Not referenced anywhere in the app; knip infers it from expo config.
-        "expo-updates",
-        // metro.config.js resolves it from the workspace root on purpose, to
-        // pin Metro to the CJS build; declaring it here would claim the app
-        // owns a copy it deliberately does not.
-        "pretty-format"
+        "expo-updates"
       ]
     },
     "packages/sandbox": {
@@ -52,12 +57,19 @@
     },
     "packages/styled-components": {
       "entry": [
-        // Published subpath (styled-components/test-utils).
-        "test-utils/index.ts",
         // Entries of the type-surface project (tsconfig.test-types.json).
         "src/test/types.tsx",
         "src/test/types.native.tsx",
-        // Bun CPU-profiling harnesses, run directly (see AGENTS.md "Profiling").
+        "src/test/types.web-bridge-parity.tsx",
+        // Entry of the template-index augmentation project (tsconfig.test-template-index.json).
+        "test-types/template-index-signature.tsx",
+        // Entry of the Attributes data-* augmentation project (tsconfig.test-attributes-index.json).
+        "test-types/attributes-index-signature.tsx",
+        // Entry of the IntrinsicElements index-signature project (tsconfig.test-intrinsic-index-signature.json).
+        "test-types/intrinsic-elements-index-signature.tsx",
+        // Consumer fixture compiled against the built dist by scripts/typeCheckDist.mjs.
+        "test-types/published-types-consumer.tsx",
+        // Bun CPU-profiling harnesses, run directly (see docs/profiling.md).
         "src/parser/profile-harness.ts",
         "src/native/profile*.ts",
         "src/native/bunProfileGlobals.ts"
@@ -73,11 +85,9 @@
         "@react-native/babel-preset",
         "babel-jest",
         "babel-plugin-add-module-exports",
-        // Guarded optional require; ships transitively with react-native.
-        "@react-native/normalize-colors",
-        // Type-only import in the published test-utils; consumers of
-        // enzymeFind bring their own enzyme.
-        "enzyme"
+        // The two-graph test harness loads the copy that jest-environment-jsdom resolves
+        // (src/test/rscStream.ts), so the package declares no dependency of its own on it.
+        "jsdom"
       ]
     },
     "packages/styled-components/native": {

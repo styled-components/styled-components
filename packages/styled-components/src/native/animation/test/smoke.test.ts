@@ -1,5 +1,6 @@
 import { resetNativeStyleCache, toNativeStyles } from '../../../models/compileNative';
 import { resetWarningsForTest } from '../../transform/dev';
+import { isDebugEnabled, setDebugEnabled } from '../debug';
 
 const stubStyleSheet = {
   create: <T extends object>(styles: T) => styles,
@@ -164,9 +165,15 @@ describe('animation/transition shorthand parsing', () => {
   // and the calc() form so authors using v7's modern math context don't
   // hit a wall at the iteration-count slot.
   describe('infinity → infinite alias (CSS Values 4 §10.7.2)', () => {
-    it('accepts the bare `infinity` keyword', () => {
-      const r = toNativeStyles('animation: bar 1s infinity;', stubStyleSheet);
-      expect(r.animations![0].iterationCount).toBe(Infinity);
+    it('treats bare `infinity` as a custom-ident keyframe name', () => {
+      const r = toNativeStyles('animation: 1s infinity;', stubStyleSheet);
+      expect(r.animations![0].name).toBe('infinity');
+      expect(r.animations![0].iterationCount).toBe(1);
+    });
+
+    it('accepts finite calc() iteration counts', () => {
+      const r = toNativeStyles('animation: bar 1s calc(2);', stubStyleSheet);
+      expect(r.animations![0].iterationCount).toBe(2);
     });
 
     it('accepts calc(infinity)', () => {
@@ -188,9 +195,23 @@ describe('animation/transition shorthand parsing', () => {
       expect(r.animations).toBeUndefined();
     });
 
-    it('rejects calc(NaN)', () => {
-      const r = toNativeStyles('animation: foo 1s calc(NaN);', stubStyleSheet);
-      expect(r.animations).toBeUndefined();
+    it('rejects calc(NaN) and calc(0 * infinity)', () => {
+      expect(
+        toNativeStyles('animation: foo 1s calc(NaN);', stubStyleSheet).animations
+      ).toBeUndefined();
+      expect(
+        toNativeStyles('animation: foo 1s calc(0 * infinity);', stubStyleSheet).animations
+      ).toBeUndefined();
+    });
+
+    it('unquotes string animation names consistently in shorthand and longhand', () => {
+      const shorthand = toNativeStyles('animation: 1s "fade";', stubStyleSheet);
+      expect(shorthand.animations![0].name).toBe('fade');
+      const longhand = toNativeStyles(
+        'animation-name: "fade"; animation-duration: 1s;',
+        stubStyleSheet
+      );
+      expect(longhand.animations![0].name).toBe('fade');
     });
   });
 
@@ -570,7 +591,6 @@ describe('animation/transition shorthand parsing', () => {
     // "<single-animation-iteration-count> = infinite | <number [0,∞]>"
     it.each([
       ['infinite', Infinity],
-      ['infinity', Infinity],
       ['3', 3],
       ['2.5', 2.5],
     ] as const)('§4.4: shorthand accepts %s for iteration count', (text, expected) => {
@@ -701,6 +721,99 @@ describe('animation/transition shorthand parsing', () => {
       );
       expect(running.animations![0].playState).toBe('running');
       expect(paused.animations![0].playState).toBe('paused');
+    });
+  });
+
+  describe('animation debug cross-bundle singleton', () => {
+    afterEach(() => {
+      setDebugEnabled(false);
+    });
+
+    it('shares debug state via globalThis Symbol.for across bundles', () => {
+      const key = Symbol.for('styled-components.native.animDebug');
+      setDebugEnabled(true);
+      expect((globalThis as Record<symbol, unknown>)[key]).toBe(true);
+      (globalThis as Record<symbol, unknown>)[key] = false;
+      expect(isDebugEnabled()).toBe(false);
+    });
+  });
+
+  describe('shorthand and longhand grammar validation', () => {
+    it('later animation shorthand resets animation-composition to replace', () => {
+      const r = toNativeStyles('animation-composition: add; animation: pulse 1s;', stubStyleSheet);
+      expect(r.animations![0].composition).toBe('replace');
+    });
+
+    it('rejects unitless numbers in time longhands', () => {
+      expect(
+        toNativeStyles('animation-name: a; animation-duration: 200;', stubStyleSheet).animations![0]
+          .durationMs
+      ).toBe(0);
+      expect(
+        toNativeStyles('animation-name: a; animation-delay: 100;', stubStyleSheet).animations![0]
+          .delayMs
+      ).toBe(0);
+      expect(
+        toNativeStyles('transition-duration: 200;', stubStyleSheet).transitions
+      ).toBeUndefined();
+      expect(
+        toNativeStyles('transition-property: opacity; transition-delay: 50;', stubStyleSheet)
+          .transitions![0].delayMs
+      ).toBe(0);
+    });
+
+    it('rejects negative durations', () => {
+      expect(toNativeStyles('animation: foo -200ms;', stubStyleSheet).animations).toBeUndefined();
+      expect(
+        toNativeStyles('animation-name: foo; animation-duration: -100ms;', stubStyleSheet)
+          .animations![0].durationMs
+      ).toBe(0);
+      expect(
+        toNativeStyles('transition: opacity -200ms;', stubStyleSheet).transitions
+      ).toBeUndefined();
+      expect(
+        toNativeStyles('transition-duration: -100ms;', stubStyleSheet).transitions
+      ).toBeUndefined();
+    });
+
+    it('rejects negative iteration counts', () => {
+      expect(toNativeStyles('animation: foo 1s -2;', stubStyleSheet).animations).toBeUndefined();
+      expect(
+        toNativeStyles('animation-name: foo; animation-iteration-count: -1;', stubStyleSheet)
+          .animations![0].iterationCount
+      ).toBe(1);
+    });
+
+    it('rejects duplicate || tokens in animation and transition shorthands', () => {
+      expect(
+        toNativeStyles('animation: foo 1s ease linear;', stubStyleSheet).animations
+      ).toBeUndefined();
+      expect(
+        toNativeStyles('animation: foo 1s normal reverse;', stubStyleSheet).animations
+      ).toBeUndefined();
+      expect(
+        toNativeStyles('animation: foo 1s forwards both;', stubStyleSheet).animations
+      ).toBeUndefined();
+      expect(
+        toNativeStyles('animation: foo 1s running paused;', stubStyleSheet).animations
+      ).toBeUndefined();
+      expect(toNativeStyles('animation: foo 1s 2 3;', stubStyleSheet).animations).toBeUndefined();
+      expect(
+        toNativeStyles('transition: opacity 1s ease linear;', stubStyleSheet).transitions
+      ).toBeUndefined();
+      expect(
+        toNativeStyles('transition: opacity 1s normal allow-discrete;', stubStyleSheet).transitions
+      ).toBeUndefined();
+    });
+
+    it('rejects empty comma segments', () => {
+      expect(toNativeStyles('animation: , a 1s;', stubStyleSheet).animations).toBeUndefined();
+      expect(toNativeStyles('animation: a 1s,;', stubStyleSheet).animations).toBeUndefined();
+      expect(toNativeStyles('animation: a 1s,, b 2s;', stubStyleSheet).animations).toBeUndefined();
+      expect(
+        toNativeStyles('transition: , opacity 1s;', stubStyleSheet).transitions
+      ).toBeUndefined();
+      expect(toNativeStyles('animation-name: a, , b;', stubStyleSheet).animations).toBeUndefined();
     });
   });
 });

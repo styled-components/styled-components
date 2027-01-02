@@ -48,6 +48,58 @@ describe('basic', () => {
     `);
   });
 
+  it.each([
+    ['a static value', '1px)'],
+    ['a function value', () => '1px)'],
+  ])('drops a statement whose template leaves a paren open for %s to close', (_label, value) => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const Comp = styled.div`
+      color: blue;
+      width: calc(${value};
+      top: 0;
+    `;
+    render(<Comp />);
+    expect(getRenderedCSS()).toMatchInlineSnapshot(`
+      ".b {
+        color: blue;
+      }"
+    `);
+    warn.mockRestore();
+  });
+
+  it('drops only the declaration whose interpolated value opens a paren nothing closes', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const Comp = styled.div`
+      color: blue;
+      width: ${'calc(1px'};
+      top: 0;
+    `;
+    render(<Comp />);
+    expect(getRenderedCSS()).toMatchInlineSnapshot(`
+      ".b {
+        color: blue;
+        top: 0;
+      }"
+    `);
+    warn.mockRestore();
+  });
+
+  it('drops a statement whose template leaves its paren open around a value', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const Comp = styled.div`
+      color: blue;
+      width: calc(${'1px'};
+      top: 0;
+    `;
+    render(<Comp />);
+    expect(getRenderedCSS()).toMatchInlineSnapshot(`
+      ".b {
+        color: blue;
+      }"
+    `);
+    warn.mockRestore();
+  });
+
   it("should inject only once for a styled component, no matter how often it's mounted", () => {
     const Comp = styled.div`
       color: blue;
@@ -113,6 +165,18 @@ describe('basic', () => {
     expect(getRenderedCSS()).toMatchInlineSnapshot(`
       ".b {
         color: blue;
+      }"
+    `);
+  });
+
+  it('keeps unitless numbers unitless for hyphenated keys in style objects', () => {
+    const Comp = styled.div({ 'z-index': 5, 'flex-grow': 1, 'margin-top': 4 });
+    render(<Comp />);
+    expect(getRenderedCSS()).toMatchInlineSnapshot(`
+      ".b {
+        z-index: 5;
+        flex-grow: 1;
+        margin-top: 4px;
       }"
     `);
   });

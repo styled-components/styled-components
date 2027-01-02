@@ -16,12 +16,14 @@ class ReportCard extends React.PureComponent {
       mean,
       meanLayout,
       meanScripting,
+      median,
       stdDev,
       libraryVersion,
     } = this.props;
 
     const sampleCountText = sampleCount != null ? ` (${sampleCount})` : '';
-    const isInProgress = !mean;
+    const headline = median != null ? median : mean;
+    const isInProgress = headline == null || Number.isNaN(headline);
 
     return (
       <div style={styles.root}>
@@ -45,11 +47,12 @@ class ReportCard extends React.PureComponent {
           ) : (
             <div data-testid={benchmarkName + ' results'}>
               <div style={styles.meanTime}>
-                {fmt(mean)} <span style={styles.plusMinus}>±</span>
-                {fmt(stdDev)} ms
+                {fmt(headline)}{' '}
+                <span style={styles.plusMinus}>{median != null ? 'median' : 'mean'}</span> ms
               </div>
               <div style={styles.breakdown}>
-                scripting {fmt(meanScripting)} / layout {fmt(meanLayout)} ms
+                mean {fmt(mean)} <span style={styles.plusMinus}>±</span> {fmt(stdDev)} · scripting{' '}
+                {fmt(meanScripting)} / layout {fmt(meanLayout)} ms
               </div>
             </div>
           )}

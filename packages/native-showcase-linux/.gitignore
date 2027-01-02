@@ -1,0 +1,6 @@
+node_modules/
+build/
+.rngtk/
+*.png
+*.mp4
+*.webm

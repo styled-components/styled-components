@@ -1,6 +1,17 @@
+import {
+  type LinearRGB,
+  hexNibble,
+  linearRgbToOklab,
+  linearToSrgb,
+  oklabToRgb,
+  srgbToLinear,
+  srgbToOklab,
+} from '../../oklab';
 import { warnOnce } from '../dev';
+import { NAMED_COLOR_HEX } from '../shorthandHelpers';
 import { numberToken, Token, TokenKind } from '../tokens';
 import { tokenizeFunctionArgs } from '../tokenize';
+import { angleToDeg as sharedAngleToDeg } from '../units';
 import { resolveStaticMathFunction } from './mathFns';
 
 /**
@@ -47,9 +58,43 @@ export function staticColorFunctionToRgb(tok: Token): RGB | null {
       return parseColorMix(tok);
     case 'color':
       return parseColorFn(tok);
+    case 'contrast-color':
+      return parseContrastColor(tok);
     default:
       return null;
   }
+}
+
+/** True when `tok` is a statically recognized CSS color literal or color function. */
+export function isStaticColorToken(tok: Token): boolean {
+  return resolveSingleColorToken(tok) !== null;
+}
+
+function resolveSingleColorToken(tok: Token): RGB | null {
+  if (tok.kind === TokenKind.Hash) {
+    const len = tok.name.length;
+    return len === 3 || len === 4 || len === 6 || len === 8 ? parseHex(tok.name) : null;
+  }
+  if (tok.kind === TokenKind.Ident) {
+    const named = NAMED_TO_RGB[tok.name];
+    return named !== undefined ? named : null;
+  }
+  if (tok.kind === TokenKind.Function) {
+    return staticColorFunctionToRgb(tok);
+  }
+  return null;
+}
+
+function parseContrastColor(tok: Token): RGB | null {
+  const args = tokenizeFunctionArgs(tok);
+  if (args.length !== 1) return null;
+  const rgb = resolveSingleColorToken(args[0]);
+  if (rgb === null) return null;
+  const luminance =
+    0.2126 * srgbToLinear(rgb.r) + 0.7152 * srgbToLinear(rgb.g) + 0.0722 * srgbToLinear(rgb.b);
+  const contrastWhite = 1.05 / (luminance + 0.05);
+  const contrastBlack = (luminance + 0.05) / 0.05;
+  return contrastWhite >= contrastBlack ? { a: 1, b: 1, g: 1, r: 1 } : { a: 1, b: 0, g: 0, r: 0 };
 }
 
 /** Precomputed 0..255 → "00".."ff" lookup; replaces per-byte `padStart` allocations. */
@@ -107,86 +152,11 @@ const OKLCH_SCALES: [number, number, number] = [1, 0.4, NaN];
 const LAB_SCALES: [number, number, number] = [100, 125, 125];
 const LCH_SCALES: [number, number, number] = [100, 150, NaN];
 
-interface LinearRGB {
-  r: number;
-  g: number;
-  b: number;
-}
-
-/** Pure Oklab → linear sRGB conversion (Bottosson's matrices). No clipping. */
-function oklabToLinearRgb(L: number, a: number, b: number): LinearRGB {
-  const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
-  const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
-  const s_ = L - 0.0894841775 * a - 1.291485548 * b;
-  const l = l_ * l_ * l_;
-  const m = m_ * m_ * m_;
-  const s = s_ * s_ * s_;
-  return {
-    r: 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
-    g: -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
-    b: -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
-  };
-}
-
-/** Linear sRGB → Oklab. Inverse of {@link oklabToLinearRgb}. */
-function linearRgbToOklab(r: number, g: number, b: number): { L: number; a: number; b: number } {
-  const l = 0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b;
-  const m = 0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b;
-  const s = 0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b;
-  const l_ = Math.cbrt(l);
-  const m_ = Math.cbrt(m);
-  const s_ = Math.cbrt(s);
-  return {
-    L: 0.2104542553 * l_ + 0.793617785 * m_ - 0.0040720468 * s_,
-    a: 1.9779984951 * l_ - 2.428592205 * m_ + 0.4505937099 * s_,
-    b: 0.0259040371 * l_ + 0.7827717662 * m_ - 0.808675766 * s_,
-  };
-}
-
 function inSrgbGamut(c: LinearRGB): boolean {
   // Tiny epsilon absorbs the float noise that linear-light conversion
   // accumulates after roundtripping through OKLab and back.
   const E = 1e-6;
   return c.r >= -E && c.r <= 1 + E && c.g >= -E && c.g <= 1 + E && c.b >= -E && c.b <= 1 + E;
-}
-
-/**
- * OKLab → sRGB. In-gamut input goes straight through {@link finalizeSrgb}.
- * Out-of-gamut input runs OKLCh chroma bisection (see {@link mapOklchToSrgb}).
- *
- * Exported so the animation runtime can interpolate keyframe colors in oklab
- * without duplicating Bottosson's matrices.
- */
-export function oklabToRgb(L: number, a: number, b: number, alpha: number): RGB {
-  if (L >= 1) return { r: 1, g: 1, b: 1, a: alpha };
-  if (L <= 0) return { r: 0, g: 0, b: 0, a: alpha };
-  const lin = oklabToLinearRgb(L, a, b);
-  if (inSrgbGamut(lin)) return finalizeSrgb(lin, alpha);
-  return mapOklchToSrgb(L, a, b, alpha);
-}
-
-/**
- * OKLCh chroma-reduction toward sRGB. Holds L and hue direction constant,
- * bisects C on [0, |chroma|] for the largest C whose linear sRGB conversion
- * fits in gamut. {@link linearToSrgb} clamps any sub-epsilon residual.
- */
-function mapOklchToSrgb(L: number, a: number, b: number, alpha: number): RGB {
-  const cHi = Math.hypot(a, b);
-  // hue as unit vector so we can rebuild oklab(L, a, b) from any C
-  const ax = cHi === 0 ? 0 : a / cHi;
-  const ay = cHi === 0 ? 0 : b / cHi;
-  let lo = 0;
-  let hi = cHi;
-  // ε in chroma. 0.0001 ≈ JND/30 in OKLab units; ~14 iterations on a
-  // typical OOG input. Cheaper than the spec's ΔE-OK early termination
-  // (which is asymptotically the same shape but requires a per-step Lab
-  // back-conversion).
-  while (hi - lo > 0.0001) {
-    const mid = (lo + hi) * 0.5;
-    if (inSrgbGamut(oklabToLinearRgb(L, ax * mid, ay * mid))) lo = mid;
-    else hi = mid;
-  }
-  return finalizeSrgb(oklabToLinearRgb(L, ax * lo, ay * lo), alpha);
 }
 
 /** Linear sRGB → display-space sRGB with gamma correction; final 8-bit-ready. */
@@ -197,11 +167,6 @@ function finalizeSrgb(c: LinearRGB, alpha: number): RGB {
     b: linearToSrgb(c.b),
     a: alpha,
   };
-}
-
-function linearToSrgb(v: number): number {
-  const x = v < 0 ? 0 : v > 1 ? 1 : v;
-  return x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055;
 }
 
 function parseLch(tok: Token): RGB | null {
@@ -342,6 +307,12 @@ function colorSpaceToRgb(
  *  triples through the OKLCh bisection mapper (chroma reduction; see
  *  {@link mapOklchToSrgb}); in-gamut goes straight to display gamma. */
 function finalizeOrMap(c: LinearRGB, alpha: number): RGB {
+  if (!Number.isFinite(c.r) || !Number.isFinite(c.g) || !Number.isFinite(c.b)) {
+    const r = Number.isFinite(c.r) ? c.r : c.r === Infinity ? 1 : 0;
+    const g = Number.isFinite(c.g) ? c.g : c.g === Infinity ? 1 : 0;
+    const b = Number.isFinite(c.b) ? c.b : c.b === Infinity ? 1 : 0;
+    return finalizeSrgb({ r, g, b }, alpha);
+  }
   if (inSrgbGamut(c)) return finalizeSrgb(c, alpha);
   const ok = linearRgbToOklab(c.r, c.g, c.b);
   return oklabToRgb(ok.L, ok.a, ok.b, alpha);
@@ -549,7 +520,6 @@ function readHsParts(tok: Token): [number, number, number, number] | null {
   const fnName = tok.name === 'hwb' ? 'hwb' : 'hsl';
   const from = parseRelativeFrom(args, 0, tok.name || fnName);
   if (from !== null) {
-    if ('sentinelBail' in from) return null;
     const bindings = rgbToTargetBindings(from.rgb, fnName);
     substituteRelativeBindings(args, from.consumed, RELATIVE_CHANNEL_KEYWORDS[fnName], bindings);
     // Omitted alpha defaults to the origin's alpha (not 100%).
@@ -574,15 +544,15 @@ function readHsParts(tok: Token): [number, number, number, number] | null {
     // filled (legacy `hsla(h, s, l, a)` / `hwb(h, w, b, a)`).
     const inAlpha = sawSlash || (h !== null && sb.length === 2);
     if (t.kind === TokenKind.Number) {
-      const v = t.value!;
+      const v = t.value;
       if (inAlpha) alpha = v;
       else if (h === null) h = v;
       else sb.push(v);
     } else if (t.kind === TokenKind.Angle) {
       if (h !== null) return null;
-      h = angleToDeg(t.value!, t.unit);
+      h = angleToDeg(t.value, t.unit);
     } else if (t.kind === TokenKind.Percent) {
-      const v = t.value!;
+      const v = t.value;
       if (inAlpha) alpha = v / 100;
       else if (h === null) return null;
       else sb.push(v);
@@ -628,11 +598,7 @@ function readHsParts(tok: Token): [number, number, number, number] | null {
 }
 
 function angleToDeg(value: number, unit: string | undefined): number {
-  if (unit === 'deg' || unit === '' || unit === undefined) return value;
-  if (unit === 'rad') return (value * 180) / Math.PI;
-  if (unit === 'grad') return value * 0.9;
-  if (unit === 'turn') return value * 360;
-  return NaN;
+  return sharedAngleToDeg(value, unit || 'deg') ?? NaN;
 }
 
 function hslToRgb(h: number, sPct: number, lPct: number): { r: number; g: number; b: number } {
@@ -790,6 +756,13 @@ function hsFromRGBForMix(opTokens: Token[], rgb: RGB, isHsl: boolean): HsTriple 
 }
 
 function labToRgb(L: number, a: number, b: number, alpha: number): RGB {
+  if (!Number.isFinite(L)) {
+    const g = L > 0 ? 1 : 0;
+    return { a: alpha, b: g, g, r: g };
+  }
+  if (!Number.isFinite(a) || !Number.isFinite(b)) {
+    return labToRgb(L, 0, 0, alpha);
+  }
   // CIE Lab → XYZ (D50) → linear sRGB
   const fy = (L + 16) / 116;
   const fx = a / 500 + fy;
@@ -840,16 +813,6 @@ interface LchTriple {
   C: number;
   h: number;
   alpha: number;
-}
-
-/**
- * sRGB display-space → Oklab. Inputs are 0..1 channels; alpha passes through
- * unchanged. Exported alongside {@link oklabToRgb} for the animation runtime as
- * the conversion pair for the modern keyframe color interpolation space.
- */
-export function srgbToOklab(r: number, g: number, b: number, alpha: number): LabTriple {
-  const ok = linearRgbToOklab(srgbToLinear(r), srgbToLinear(g), srgbToLinear(b));
-  return { L: ok.L, a: ok.a, b: ok.b, alpha };
 }
 
 function srgbToCieLab(r: number, g: number, b: number, alpha: number): LabTriple {
@@ -964,40 +927,11 @@ function carryPair(a: number, b: number): [number, number] {
  * defers). RN's own `@react-native/normalize-colors` has the full
  * list but it's a runtime facility; we need static strings here.
  */
-const NAMED_TO_HEX: Record<string, string> = {
-  black: '000000',
-  white: 'ffffff',
-  red: 'ff0000',
-  green: '008000',
-  blue: '0000ff',
-  yellow: 'ffff00',
-  cyan: '00ffff',
-  magenta: 'ff00ff',
-  orange: 'ffa500',
-  purple: '800080',
-  pink: 'ffc0cb',
-  brown: 'a52a2a',
-  gray: '808080',
-  grey: '808080',
-  silver: 'c0c0c0',
-  gold: 'ffd700',
-  maroon: '800000',
-  olive: '808000',
-  lime: '00ff00',
-  aqua: '00ffff',
-  teal: '008080',
-  navy: '000080',
-  fuchsia: 'ff00ff',
-  transparent: '00000000',
-};
-
-/** Precomputed RGB tuples for {@link NAMED_TO_HEX}. The mix path consults
- *  this directly instead of re-parsing the hex string on every operand,
- *  which was profiled at ~13% of total polyfill time. RGB objects are
- *  read-only by convention; mix helpers always construct new RGBs. */
 const NAMED_TO_RGB: Record<string, RGB> = (() => {
-  const out: Record<string, RGB> = {};
-  for (const k in NAMED_TO_HEX) out[k] = parseHex(NAMED_TO_HEX[k]);
+  const out: Record<string, RGB> = {
+    transparent: { a: 0, b: 0, g: 0, r: 0 },
+  };
+  for (const k in NAMED_COLOR_HEX) out[k] = parseHex(NAMED_COLOR_HEX[k]);
   return out;
 })();
 
@@ -1040,7 +974,6 @@ function readColorFn(
   // space ident is read in the loop (the keyword set depends on it).
   const from = parseRelativeFrom(args, 0, tok.name || 'color');
   if (from !== null) {
-    if ('sentinelBail' in from) return null;
     relativeRgb = from.rgb;
     startIdx = from.consumed;
     // Omitted alpha defaults to the origin's alpha (not 100%).
@@ -1080,11 +1013,11 @@ function readColorFn(
       continue;
     }
     if (t.kind === TokenKind.Number) {
-      if (sawSlash) alpha = t.value!;
-      else vals.push(t.value!);
+      if (sawSlash) alpha = t.value;
+      else vals.push(t.value);
     } else if (t.kind === TokenKind.Percent) {
-      if (sawSlash) alpha = t.value! / 100;
-      else vals.push(t.value! / 100);
+      if (sawSlash) alpha = t.value / 100;
+      else vals.push(t.value / 100);
     } else if (t.kind === TokenKind.Ident && t.name === 'none') {
       if (sawSlash) alpha = NaN;
       else vals.push(NaN);
@@ -1124,7 +1057,6 @@ function readRgbFn(tok: Token): [number, number, number, number] | null {
   // unconditional: `from` is unreachable in valid absolute rgb().
   const from = parseRelativeFrom(args, 0, tok.name || 'rgb');
   if (from !== null) {
-    if ('sentinelBail' in from) return null;
     const bindings = rgbToTargetBindings(from.rgb, 'rgb');
     substituteRelativeBindings(args, from.consumed, RELATIVE_CHANNEL_KEYWORDS.rgb, bindings);
     // Omitted alpha defaults to the origin's alpha (not 100%).
@@ -1147,11 +1079,11 @@ function readRgbFn(tok: Token): [number, number, number, number] | null {
     }
     const inAlpha = sawSlash || channels.length === 3;
     if (t.kind === TokenKind.Number) {
-      if (inAlpha) alpha = t.value!;
-      else channels.push(t.value! / 255);
+      if (inAlpha) alpha = t.value;
+      else channels.push(t.value / 255);
     } else if (t.kind === TokenKind.Percent) {
-      if (inAlpha) alpha = t.value! / 100;
-      else channels.push(t.value! / 100);
+      if (inAlpha) alpha = t.value / 100;
+      else channels.push(t.value / 100);
     } else if (t.kind === TokenKind.Ident && t.name === 'none') {
       if (inAlpha) alpha = NaN;
       else channels.push(NaN);
@@ -1456,7 +1388,7 @@ function parseColorMix(tok: Token): RGB | null {
     const head = parts[0];
     if (head.length < 2) return null;
     if (head[1].kind !== TokenKind.Ident) return null;
-    const sp = head[1].name!;
+    const sp = head[1].name;
     if (!SUPPORTED_MIX_SPACES.has(sp)) return null;
     space = sp;
     if (head.length === 4) {
@@ -1464,7 +1396,7 @@ function parseColorMix(tok: Token): RGB | null {
       // rectangular spaces accept and silently ignore the method.
       if (head[2].kind !== TokenKind.Ident) return null;
       if (head[3].kind !== TokenKind.Ident || head[3].name !== 'hue') return null;
-      const m = head[2].name!;
+      const m = head[2].name;
       if (m !== 'shorter' && m !== 'longer' && m !== 'increasing' && m !== 'decreasing') {
         return null;
       }
@@ -1482,9 +1414,8 @@ function parseColorMix(tok: Token): RGB | null {
   for (let i = 0; i < colorParts.length; i++) {
     const [c, p] = parseColorPct(colorParts[i]);
     if (c === null) return null;
-    if (p !== null && p < 0) return null; // negative % is disallowed
-    // Clamp percentages > 100.
-    items.push({ color: c, pct: p === null ? null : Math.min(p, 100) });
+    if (p !== null && !(p >= 0 && p <= 100)) return null;
+    items.push({ color: c, pct: p });
   }
 
   // color-mix uses non-forced normalization: sums > 100 still scale, sums < 100
@@ -1531,17 +1462,15 @@ function parseColorMix(tok: Token): RGB | null {
       const rgb = useOklab ? oklabToRgb(t.L, t.a, t.b, t.alpha) : labToRgb(t.L, t.a, t.b, t.alpha);
       return { r: rgb.r, g: rgb.g, b: rgb.b, a: rgb.a * alphaMult };
     }
-    const stack = triples.slice().reverse();
-    while (stack.length >= 2) {
-      const a = stack.pop()!;
-      const b = stack.pop()!;
-      const sum = a.pct + b.pct;
-      const wA = sum === 0 ? 0.5 : a.pct / sum;
+    let acc = triples[0];
+    for (let i = 1; i < triples.length; i++) {
+      const b = triples[i];
+      const sum = acc.pct + b.pct;
+      const wA = sum === 0 ? 0.5 : acc.pct / sum;
       const wB = sum === 0 ? 0.5 : b.pct / sum;
-      const mixed = mixLab(a.triple, b.triple, wA, wB);
-      stack.push({ triple: mixed, pct: sum });
+      acc = { triple: mixLab(acc.triple, b.triple, wA, wB), pct: sum };
     }
-    const t = stack[0].triple;
+    const t = acc.triple;
     const rgb = useOklab ? oklabToRgb(t.L, t.a, t.b, t.alpha) : labToRgb(t.L, t.a, t.b, t.alpha);
     return { r: rgb.r, g: rgb.g, b: rgb.b, a: rgb.a * alphaMult };
   }
@@ -1562,17 +1491,15 @@ function parseColorMix(tok: Token): RGB | null {
       const rgb = lchToRgb(t, useOklch);
       return { r: rgb.r, g: rgb.g, b: rgb.b, a: rgb.a * alphaMult };
     }
-    const stack = triples.slice().reverse();
-    while (stack.length >= 2) {
-      const a = stack.pop()!;
-      const b = stack.pop()!;
-      const sum = a.pct + b.pct;
-      const wA = sum === 0 ? 0.5 : a.pct / sum;
+    let acc = triples[0];
+    for (let i = 1; i < triples.length; i++) {
+      const b = triples[i];
+      const sum = acc.pct + b.pct;
+      const wA = sum === 0 ? 0.5 : acc.pct / sum;
       const wB = sum === 0 ? 0.5 : b.pct / sum;
-      const mixed = mixLch(a.triple, b.triple, wA, wB, hueMethod);
-      stack.push({ triple: mixed, pct: sum });
+      acc = { triple: mixLch(acc.triple, b.triple, wA, wB, hueMethod), pct: sum };
     }
-    const t = stack[0].triple;
+    const t = acc.triple;
     const rgb = lchToRgb(t, useOklch);
     return { r: rgb.r, g: rgb.g, b: rgb.b, a: rgb.a * alphaMult };
   }
@@ -1592,17 +1519,15 @@ function parseColorMix(tok: Token): RGB | null {
       const rgb = space === 'hsl' ? hslToRgb(t.h, t.s, t.l) : hwbToRgb(t.h, t.s, t.l);
       return { r: rgb.r, g: rgb.g, b: rgb.b, a: t.alpha * alphaMult };
     }
-    const stack = triples.slice().reverse();
-    while (stack.length >= 2) {
-      const a = stack.pop()!;
-      const b = stack.pop()!;
-      const sum = a.pct + b.pct;
-      const wA = sum === 0 ? 0.5 : a.pct / sum;
+    let acc = triples[0];
+    for (let i = 1; i < triples.length; i++) {
+      const b = triples[i];
+      const sum = acc.pct + b.pct;
+      const wA = sum === 0 ? 0.5 : acc.pct / sum;
       const wB = sum === 0 ? 0.5 : b.pct / sum;
-      const mixed = mixHs(a.triple, b.triple, wA, wB, hueMethod, space === 'hsl');
-      stack.push({ triple: mixed, pct: sum });
+      acc = { triple: mixHs(acc.triple, b.triple, wA, wB, hueMethod, space === 'hsl'), pct: sum };
     }
-    const t = stack[0].triple;
+    const t = acc.triple;
     const rgb = space === 'hsl' ? hslToRgb(t.h, t.s, t.l) : hwbToRgb(t.h, t.s, t.l);
     return { r: rgb.r, g: rgb.g, b: rgb.b, a: t.alpha * alphaMult };
   }
@@ -1630,17 +1555,15 @@ function parseColorMix(tok: Token): RGB | null {
       if (rgb === null) return null;
       return { r: rgb.r, g: rgb.g, b: rgb.b, a: rgb.a * alphaMult };
     }
-    const stack = triples.slice().reverse();
-    while (stack.length >= 2) {
-      const a = stack.pop()!;
-      const b = stack.pop()!;
-      const sum = a.pct + b.pct;
-      const wA = sum === 0 ? 0.5 : a.pct / sum;
+    let acc = triples[0];
+    for (let i = 1; i < triples.length; i++) {
+      const b = triples[i];
+      const sum = acc.pct + b.pct;
+      const wA = sum === 0 ? 0.5 : acc.pct / sum;
       const wB = sum === 0 ? 0.5 : b.pct / sum;
-      const mixed = mixRgbSpace(a.triple, b.triple, wA, wB);
-      stack.push({ triple: mixed, pct: sum });
+      acc = { triple: mixRgbSpace(acc.triple, b.triple, wA, wB), pct: sum };
     }
-    const t = stack[0].triple;
+    const t = acc.triple;
     const rgb = colorSpaceToRgb(
       space,
       usedValue(t.c1),
@@ -1668,7 +1591,7 @@ function labFromRGBForMix(opTokens: Token[], rgb: RGB, useOklab: boolean): LabTr
   if (func !== null) {
     const name = func.name;
     if (useOklab && (name === 'oklab' || name === 'oklch')) {
-      const args = readChannels(func, name === 'oklab' ? OKLAB_SCALES : OKLCH_SCALES);
+      const args = readChannels(func, name === 'oklab' ? OKLAB_SCALES : OKLCH_SCALES, name);
       if (args !== null) {
         const [l, x, y, alpha] = args;
         if (name === 'oklab') return { L: l, a: x, b: y, alpha };
@@ -1676,7 +1599,7 @@ function labFromRGBForMix(opTokens: Token[], rgb: RGB, useOklab: boolean): LabTr
         return { L: l, a: x * Math.cos(hr), b: x * Math.sin(hr), alpha };
       }
     } else if (!useOklab && (name === 'lab' || name === 'lch')) {
-      const args = readChannels(func, name === 'lab' ? LAB_SCALES : LCH_SCALES);
+      const args = readChannels(func, name === 'lab' ? LAB_SCALES : LCH_SCALES, name);
       if (args !== null) {
         const [l, x, y, alpha] = args;
         if (name === 'lab') return { L: l, a: x, b: y, alpha };
@@ -1706,14 +1629,14 @@ function lchFromRGBForMix(opTokens: Token[], rgb: RGB, useOklch: boolean): LchTr
   if (func !== null) {
     const name = func.name;
     if (useOklch && (name === 'oklch' || name === 'oklab')) {
-      const args = readChannels(func, name === 'oklch' ? OKLCH_SCALES : OKLAB_SCALES);
+      const args = readChannels(func, name === 'oklch' ? OKLCH_SCALES : OKLAB_SCALES, name);
       if (args !== null) {
         const [l, x, y, alpha] = args;
         if (name === 'oklch') return { L: l, C: x, h: y, alpha };
         return labABToLch(l, x, y, alpha);
       }
     } else if (!useOklch && (name === 'lch' || name === 'lab')) {
-      const args = readChannels(func, name === 'lch' ? LCH_SCALES : LAB_SCALES);
+      const args = readChannels(func, name === 'lch' ? LCH_SCALES : LAB_SCALES, name);
       if (args !== null) {
         const [l, x, y, alpha] = args;
         if (name === 'lch') return { L: l, C: x, h: y, alpha };
@@ -1837,28 +1760,27 @@ function parseColorPct(tokens: Token[]): [RGB | null, number | null] {
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
     if (t.kind === TokenKind.Percent) {
-      pct = t.value!;
+      if (pct !== null) return [null, null];
+      pct = t.value;
     } else if (t.kind === TokenKind.Hash) {
-      color = parseHex(t.name!);
+      if (color !== null) return [null, null];
+      color = parseHex(t.name);
     } else if (t.kind === TokenKind.Ident) {
-      const named = NAMED_TO_RGB[t.name!];
+      if (color !== null) return [null, null];
+      const named = NAMED_TO_RGB[t.name];
       if (named !== undefined) color = named;
       else return [null, null];
     } else if (t.kind === TokenKind.Function) {
-      // First try the slot as a nested color function (the original
-      // case;`color-mix(…, oklch(…), red)`). Goes RGB → RGB without a
-      // hex string round-trip.
       const nested = staticColorFunctionToRgb(t);
       if (nested !== null) {
+        if (color !== null) return [null, null];
         color = nested;
         continue;
       }
-      // Otherwise fold static math fns whose result is a percentage.
-      // Lets `color-mix(in srgb, X calc(100% - 30%), Y)` work the same
-      // way a literal `70%` would.
       const numeric = resolveStaticMathFunction(t, true);
       if (numeric !== null && numeric.unit === '%') {
-        pct = numeric.value;
+        if (pct !== null || Number.isNaN(numeric.value)) return [null, null];
+        pct = Math.min(100, Math.max(0, numeric.value));
         continue;
       }
       return [null, null];
@@ -1878,36 +1800,18 @@ function parseHex(hex: string): RGB {
   const len = hex.length;
   const inv255 = 1 / 255;
   if (len === 6 || len === 8) {
-    const r = (nibble(hex.charCodeAt(0)) << 4) | nibble(hex.charCodeAt(1));
-    const g = (nibble(hex.charCodeAt(2)) << 4) | nibble(hex.charCodeAt(3));
-    const b = (nibble(hex.charCodeAt(4)) << 4) | nibble(hex.charCodeAt(5));
+    const r = (hexNibble(hex.charCodeAt(0)) << 4) | hexNibble(hex.charCodeAt(1));
+    const g = (hexNibble(hex.charCodeAt(2)) << 4) | hexNibble(hex.charCodeAt(3));
+    const b = (hexNibble(hex.charCodeAt(4)) << 4) | hexNibble(hex.charCodeAt(5));
     const a =
-      len === 8 ? ((nibble(hex.charCodeAt(6)) << 4) | nibble(hex.charCodeAt(7))) * inv255 : 1;
+      len === 8 ? ((hexNibble(hex.charCodeAt(6)) << 4) | hexNibble(hex.charCodeAt(7))) * inv255 : 1;
     return { r: r * inv255, g: g * inv255, b: b * inv255, a };
   }
-  // 3 / 4 digit short form: expand each nibble to a byte (×17).
-  const r = nibble(hex.charCodeAt(0)) * 17;
-  const g = nibble(hex.charCodeAt(1)) * 17;
-  const b = nibble(hex.charCodeAt(2)) * 17;
-  const a = len === 4 ? nibble(hex.charCodeAt(3)) * 17 * inv255 : 1;
+  const r = hexNibble(hex.charCodeAt(0)) * 17;
+  const g = hexNibble(hex.charCodeAt(1)) * 17;
+  const b = hexNibble(hex.charCodeAt(2)) * 17;
+  const a = len === 4 ? hexNibble(hex.charCodeAt(3)) * 17 * inv255 : 1;
   return { r: r * inv255, g: g * inv255, b: b * inv255, a };
-}
-
-/** charCode → nibble (0-15). Returns 0 for any non-hex input; callers
- *  should validate the hex character set upstream (the tokenizer does).
- *  Exported for the animation hex fast-path in `parseAnimColor`. */
-export function nibble(c: number): number {
-  // '0'..'9' = 48..57 → 0..9
-  if (c <= 57) return c - 48;
-  // 'A'..'F' = 65..70 → 10..15
-  if (c <= 70) return c - 55;
-  // 'a'..'f' = 97..102 → 10..15
-  return c - 87;
-}
-
-function srgbToLinear(v: number): number {
-  const x = Math.max(0, Math.min(1, v));
-  return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
 }
 
 /**
@@ -1928,28 +1832,9 @@ const RELATIVE_CHANNEL_KEYWORDS: Record<string, Record<string, number>> = {
 };
 
 /**
- * Walk an args tree (Function token contents) and return true if any
- * Sentinel token is reachable. Used to detect "sentinel-base relative
- * color", e.g. `oklch(from \0sc:colors.brand:#abc l c h)`, which v7 can't
- * statically fold without cascade-direction visibility plumbed to the
- * render-time resolver.
- */
-function containsSentinel(tok: Token): boolean {
-  if (tok.kind === TokenKind.Sentinel) return true;
-  if (tok.kind === TokenKind.Function) {
-    const inner = tokenizeFunctionArgs(tok);
-    for (let i = 0; i < inner.length; i++) {
-      if (containsSentinel(inner[i])) return true;
-    }
-  }
-  return false;
-}
-
-/**
  * Parse the `from <color>` prefix. Returns the origin color as RGB along with
- * the args consumed, or a `sentinelBail` marker if the base contains an
- * unresolvable theme reference (see `project_native_theme_reactivity` memory).
- * Returns null if `from` isn't present or the base isn't statically resolvable.
+ * the args consumed, or null if `from` isn't present or the base isn't
+ * statically resolvable.
  *
  * `outerFn` (e.g. `'oklch'`) feeds the dev warning emitted when the origin is
  * `currentColor`, which can't be folded without compile-time cascade visibility.
@@ -1958,7 +1843,7 @@ function parseRelativeFrom(
   args: Token[],
   startIdx: number,
   outerFn: string
-): { rgb: RGB; consumed: number } | { sentinelBail: true } | null {
+): { rgb: RGB; consumed: number } | null {
   if (
     startIdx >= args.length ||
     args[startIdx].kind !== TokenKind.Ident ||
@@ -1968,18 +1853,14 @@ function parseRelativeFrom(
   }
   const baseTok = args[startIdx + 1];
   if (baseTok === undefined) return null;
-  if (containsSentinel(baseTok)) return { sentinelBail: true };
 
   let rgb: RGB | null = null;
   if (baseTok.kind === TokenKind.Hash) {
-    rgb = parseHex(baseTok.name!);
+    rgb = parseHex(baseTok.name);
   } else if (baseTok.kind === TokenKind.Ident) {
-    const name = baseTok.name!;
-    // `currentColor` origin needs cascade visibility; the static fold has
-    // none, so warn and drop. The browser resolves currentColor itself, so
-    // rn-web stays silent and lets the authored text through.
+    const name = baseTok.name;
     if (name === 'currentcolor') {
-      if (__DEV__ && !__NATIVE_WEB__) {
+      if (__DEV__) {
         warnOnce(
           'native-relative-color-currentcolor',
           `\`${outerFn}(from currentColor ...)\` cannot be converted for React Native because \`currentColor\` depends on inherited styles. Use a theme value as the base color, or write the resolved color directly.`
@@ -2062,7 +1943,7 @@ function substituteCalcBindings(
   const inner = tokenizeFunctionArgs(fnTok);
   for (let i = 0; i < inner.length; i++) {
     const t = inner[i];
-    if (t.kind === TokenKind.Ident && t.name !== undefined) {
+    if (t.kind === TokenKind.Ident) {
       const bIdx = keywords[t.name];
       if (bIdx !== undefined) {
         const v = bindings[bIdx];
@@ -2117,7 +1998,7 @@ function substituteRelativeBindings(
 ): void {
   for (let i = startIdx; i < args.length; i++) {
     const t = args[i];
-    if (t.kind === TokenKind.Ident && t.name !== undefined && t.name !== 'none') {
+    if (t.kind === TokenKind.Ident && t.name !== 'none') {
       const bIdx = keywords[t.name];
       if (bIdx !== undefined) {
         const v = bindings[bIdx];
@@ -2130,36 +2011,7 @@ function substituteRelativeBindings(
   }
 }
 
-/**
- * True when `value` opens with a `from` relative-color prefix immediately
- * inside the function's parentheses, e.g. `rgb(from red ...)`. `parenIdx`
- * is the index of the `(`. Matches `from` case-insensitively and requires a
- * whitespace boundary after it so identifiers like `fromage` don't match.
- * Used by the native dispatch to route relative rgb / hsl / hwb into the
- * fold while leaving the absolute (RN-native) forms untouched.
- */
-export function hasRelativeFromPrefix(value: string, parenIdx: number): boolean {
-  let i = parenIdx + 1;
-  const len = value.length;
-  // Skip whitespace after `(`.
-  while (i < len) {
-    const c = value.charCodeAt(i);
-    if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d) i++;
-    else break;
-  }
-  // Match `from` ASCII case-insensitively (lowercase via | 0x20).
-  if (
-    (value.charCodeAt(i) | 0x20) !== 0x66 /* f */ ||
-    (value.charCodeAt(i + 1) | 0x20) !== 0x72 /* r */ ||
-    (value.charCodeAt(i + 2) | 0x20) !== 0x6f /* o */ ||
-    (value.charCodeAt(i + 3) | 0x20) !== 0x6d /* m */
-  ) {
-    return false;
-  }
-  // Require a whitespace boundary after `from` so `fromage` doesn't match.
-  const after = value.charCodeAt(i + 4);
-  return after === 0x20 || after === 0x09 || after === 0x0a || after === 0x0d;
-}
+export { hasRelativeFromPrefix } from './relativeColorPrefix';
 
 /**
  * Read three channel values + optional alpha from an `oklab`/`oklch`/`lab`/`lch`
@@ -2192,13 +2044,6 @@ function readChannels(
   if (relativeSpace !== undefined) {
     const from = parseRelativeFrom(args, 0, tok.name || relativeSpace);
     if (from !== null) {
-      if ('sentinelBail' in from) {
-        // Sentinel-base relative color (`oklch(from <theme-token> l c h)`)
-        // defers to `colorFnResolver`'s render-time substitution; the
-        // post-substitution string re-enters readChannels with a literal hex
-        // base. Bail the static fold silently.
-        return null;
-      }
       bindings = rgbToTargetBindings(from.rgb, relativeSpace);
       keywords = RELATIVE_CHANNEL_KEYWORDS[relativeSpace];
       // Relative-color alpha omitted ⇒ defaults to the origin's alpha (not 100%).
@@ -2215,8 +2060,8 @@ function readChannels(
       continue;
     }
     if (t.kind === TokenKind.Number) {
-      if (sawSlash) alpha = t.value!;
-      else vals.push(t.value!);
+      if (sawSlash) alpha = t.value;
+      else vals.push(t.value);
     } else if (t.kind === TokenKind.Angle) {
       // Angle units only make sense for the hue channel of lch / oklch.
       // The scales table marks hue with NaN so any non-hue slot bails.
@@ -2224,15 +2069,15 @@ function readChannels(
       const idx = vals.length;
       const scale = idx < scales.length ? scales[idx] : NaN;
       if (!Number.isNaN(scale)) return null;
-      vals.push(angleToDeg(t.value!, t.unit));
+      vals.push(angleToDeg(t.value, t.unit));
     } else if (t.kind === TokenKind.Percent) {
       if (sawSlash) {
-        alpha = t.value! / 100;
+        alpha = t.value / 100;
       } else {
         const idx = vals.length;
         const scale = idx < scales.length ? scales[idx] : NaN;
         if (Number.isNaN(scale)) return null;
-        vals.push((t.value! / 100) * scale);
+        vals.push((t.value / 100) * scale);
       }
     } else if (t.kind === TokenKind.Function) {
       // Substitute channel keywords inside `calc()` with their bound numeric
@@ -2275,12 +2120,7 @@ function readChannels(
       // the NaN flag to drive carry-forward.
       if (sawSlash) alpha = NaN;
       else vals.push(NaN);
-    } else if (
-      t.kind === TokenKind.Ident &&
-      t.name !== undefined &&
-      keywords !== null &&
-      bindings !== null
-    ) {
+    } else if (t.kind === TokenKind.Ident && keywords !== null && bindings !== null) {
       // Channel keyword bound from the origin color. Keywords are accepted in
       // any slot order so `oklch(from #f00 c l h)` works too.
       const bIdx = keywords[t.name];

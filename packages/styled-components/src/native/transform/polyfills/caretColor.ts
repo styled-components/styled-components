@@ -10,7 +10,7 @@ import { TokenStream } from '../tokenStream';
  * currentColor.
  */
 
-function caretColorShorthand(tokens: Token[]): Dict<any> | null {
+function caretColorShorthand(tokens: Token[]): Dict<unknown> | null {
   const stream = new TokenStream(tokens);
   const first = stream.peek();
   if (first === undefined) return null;
@@ -31,35 +31,106 @@ function caretColorShorthand(tokens: Token[]): Dict<any> | null {
       return null;
     }
     if (!stream.eof()) return null;
-    // The block-caret note is a native limitation; the browser handles the
-    // second value itself, so the drop stays silent on rn-web.
-    if (__DEV__ && !__NATIVE_WEB__) {
+    if (__DEV__) {
       warnOnce(
         'native-caret-color-block',
-        "`caret-color`'s second value only affects block carets, which React Native does not render on iOS or Android. The first value still applies."
+        "`caret-color`'s second value only affects block carets, which React Native does not render on iOS or Android. The first value still applies. Write a single color to drop the warning."
       );
     }
   }
 
-  if (firstIsAuto) return { caretColor: 'auto' };
+  return emitCaretColor(firstIsAuto ? null : first);
+}
 
-  // Browser ships caret-color; emit the authored color text only (rn-web
-  // does not run caretColor through its color normalizer, so system
-  // keywords survive as CSS strings). The TextInput prop lifts are
-  // native-only.
-  if (__NATIVE_WEB__) return { caretColor: first.raw };
+const CARET_SHAPES = new Set(['bar', 'block', 'underscore']);
 
-  const v = colorTokenToRnStyleValue(first);
+function emitCaretColor(token: Token | null): Dict<unknown> {
+  if (token === null) return {};
+  const v = colorTokenToRnStyleValue(token);
   if (getReactNativePlatformOS() === 'ios') {
     if (__DEV__) {
       warnOnce(
         'native-caret-color-ios',
-        '`caret-color` also tints the text-selection highlight on iOS because iOS exposes a single `selectionColor` for both surfaces. Android keeps the spec semantics where only the caret is colored.'
+        '`caret-color` also tints the text-selection highlight on iOS, which colors the caret and the selection together. Android keeps the spec semantics where only the caret is colored. Omit `caret-color` to keep the platform default selection color.'
       );
     }
-    return { caretColor: v, cursorColor: v, selectionColor: v };
+    return { cursorColor: v, selectionColor: v };
   }
-  return { caretColor: v, cursorColor: v };
+  return { cursorColor: v };
+}
+
+function caretShorthand(tokens: Token[]): Dict<unknown> | null {
+  if (tokens.length === 0) return null;
+  const stream = new TokenStream(tokens);
+  let colorToken: Token | null = null;
+  let sawColor = false;
+  let shape: string | null = null;
+  let sawAnimation = false;
+
+  while (!stream.eof()) {
+    const t = stream.peek();
+    if (t === undefined) break;
+    if (t.kind === TokenKind.Ident && CARET_SHAPES.has(t.name)) {
+      if (shape !== null) return null;
+      shape = t.name;
+      stream.consume();
+      continue;
+    }
+    if (t.kind === TokenKind.Ident && t.name === 'manual') {
+      if (sawAnimation) return null;
+      sawAnimation = true;
+      stream.consume();
+      if (__DEV__) {
+        warnOnce(
+          'native-caret-animation-unsupported',
+          '`caret-animation: manual` is ignored on React Native because iOS and Android control caret blinking natively. Remove the keyword.',
+          'manual'
+        );
+      }
+      continue;
+    }
+    if (t.kind === TokenKind.Ident && t.name === 'auto') {
+      if (!sawColor) {
+        sawColor = true;
+        colorToken = null;
+        stream.consume();
+        continue;
+      }
+      if (shape === null) {
+        shape = 'auto';
+        stream.consume();
+        continue;
+      }
+      if (!sawAnimation) {
+        sawAnimation = true;
+        stream.consume();
+        continue;
+      }
+      return null;
+    }
+    if (!sawColor) {
+      const c = consumeColor(stream);
+      if (c !== null) {
+        sawColor = true;
+        colorToken = c;
+        continue;
+      }
+    }
+    return null;
+  }
+
+  if (__DEV__ && shape !== null && shape !== 'auto') {
+    warnOnce(
+      'native-caret-shape-unsupported',
+      '`caret-shape: ' +
+        shape +
+        '` is ignored on React Native because iOS and Android only render the platform bar caret. Remove the shape keyword.',
+      shape
+    );
+  }
+
+  return emitCaretColor(colorToken);
 }
 
 register('caretColor', caretColorShorthand);
+register('caret', caretShorthand);

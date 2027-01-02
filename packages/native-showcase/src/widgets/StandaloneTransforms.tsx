@@ -2,17 +2,6 @@ import React from 'react';
 import styled from 'styled-components/native';
 import { theme as t } from '@/theme/tokens';
 
-/**
- * Standalone `translate`, `rotate`, `scale` properties (CSS Transforms
- * Module Level 2 §3). These are independent of the `transform`
- * shorthand - they cascade separately and don't need the array syntax
- * RN's runtime expects. The v7 native polyfill lowers each declaration
- * to the equivalent `transform:` string at compile time.
- *
- * Each row shows the property in isolation against an idle baseline so
- * the rest-state is obvious.
- */
-
 const Stack = styled.View`
   gap: ${t.space.md}px;
 
@@ -49,7 +38,6 @@ const RowLabel = styled.Text`
   color: ${t.colors.ink};
 `;
 
-// Idle reference dot, identical across rows.
 const Idle = styled.View`
   width: 24px;
   height: 24px;
@@ -57,9 +45,6 @@ const Idle = styled.View`
   border: ${t.borderWidth.hairline}px solid ${t.colors.border};
 `;
 
-// Each cell is the same baseline shape, with one standalone property
-// applied. Keeping shape + color constant isolates the property under
-// test.
 const Cell = styled.View`
   width: 24px;
   height: 24px;
@@ -100,6 +85,17 @@ const Combined = styled(Cell)`
   scale: 1.2;
 `;
 
+const ComposedWithTransform = styled(Cell)`
+  translate: 12px -4px;
+  rotate: 15deg;
+  scale: 1.15;
+  transform: skewX(-14deg);
+`;
+
+const Matrix3d = styled(Cell)`
+  transform: matrix3d(1.04, 0.49, 0, 0, -0.49, 1.04, 0, 0, 0, 0, 1, 0, 16, -6, 0, 1);
+`;
+
 const Perspective = styled(Cell)`
   perspective: 200px;
   transform: rotateY(35deg);
@@ -109,14 +105,15 @@ const SwatchPair = styled.View`
   flex-direction: row;
   align-items: center;
   gap: ${t.space.xs}px;
+  padding-right: ${t.space.md}px;
 `;
 
 interface DemoRowProps {
-  label: string;
   children: React.ReactNode;
+  label: string;
 }
 
-function DemoRow({ label, children }: DemoRowProps) {
+function DemoRow({ children, label }: DemoRowProps) {
   return (
     <Row>
       <RowLabel>{label}</RowLabel>
@@ -128,6 +125,7 @@ function DemoRow({ label, children }: DemoRowProps) {
   );
 }
 
+/** Demonstrates standalone `translate`, `rotate`, `scale`, spec-order composition with `transform`, and `matrix3d()`. */
 export function StandaloneTransforms() {
   return (
     <Stack>
@@ -152,10 +150,16 @@ export function StandaloneTransforms() {
       <DemoRow label="scale: 1.6 0.7 (two-axis)">
         <ScaleTwoAxis />
       </DemoRow>
-      <DemoRow label="translate + rotate + scale (cascading)">
+      <DemoRow label="translate + rotate + scale">
         <Combined />
       </DemoRow>
-      <DemoRow label="perspective: 200px (last wins over translate-rotate-scale)">
+      <DemoRow label="translate + rotate + scale + transform">
+        <ComposedWithTransform />
+      </DemoRow>
+      <DemoRow label="transform: matrix3d(...)">
+        <Matrix3d />
+      </DemoRow>
+      <DemoRow label="perspective: 200px + rotateY(35deg)">
         <Perspective />
       </DemoRow>
     </Stack>

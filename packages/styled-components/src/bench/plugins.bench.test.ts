@@ -10,7 +10,7 @@
 import createCompiler from '../utils/compiler';
 import { prefixPlugin } from '../plugins';
 import rtlPlugin from '../plugins/rtl';
-import { bench as _bench } from './bench-utils';
+import { bench as _bench, consume } from './bench-utils';
 
 const opts = { runs: 7, precision: 2, nameWidth: 56 };
 const bench = (name: string, iterations: number, fn: (i: number) => void) =>
@@ -88,13 +88,13 @@ describe('plugin incremental cost', () => {
     const n = 8000;
 
     const tNone = bench('realistic / no plugins', n, () => {
-      none.compile(CSS_REALISTIC, '.a', undefined, 'a');
+      consume(none.compile(CSS_REALISTIC, '.a', undefined, 'a'));
     });
     const tRtl = bench('realistic / rtlPlugin', n, () => {
-      withRtl.compile(CSS_REALISTIC, '.a', undefined, 'a');
+      consume(withRtl.compile(CSS_REALISTIC, '.a', undefined, 'a'));
     });
     const tPrefix = bench('realistic / prefixPlugin', n, () => {
-      withPrefix.compile(CSS_REALISTIC, '.a', undefined, 'a');
+      consume(withPrefix.compile(CSS_REALISTIC, '.a', undefined, 'a'));
     });
 
     // Soft guard: prefix should stay in the same ballpark as rtl on this
@@ -110,13 +110,13 @@ describe('plugin incremental cost', () => {
     const n = 12000;
 
     const tNone = bench('passthrough / no plugins', n, () => {
-      none.compile(CSS_PASSTHROUGH, '.a', undefined, 'a');
+      consume(none.compile(CSS_PASSTHROUGH, '.a', undefined, 'a'));
     });
     const tRtl = bench('passthrough / rtlPlugin', n, () => {
-      withRtl.compile(CSS_PASSTHROUGH, '.a', undefined, 'a');
+      consume(withRtl.compile(CSS_PASSTHROUGH, '.a', undefined, 'a'));
     });
     const tPrefix = bench('passthrough / prefixPlugin', n, () => {
-      withPrefix.compile(CSS_PASSTHROUGH, '.a', undefined, 'a');
+      consume(withPrefix.compile(CSS_PASSTHROUGH, '.a', undefined, 'a'));
     });
 
     // Miss path should not be materially worse than rtl's miss path.

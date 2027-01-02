@@ -72,6 +72,29 @@ describe('getNonce', () => {
     expect(getNonce()).toBe('meta-wins');
   });
 
+  it('should detect nonce from the .nonce property on <meta property="csp-nonce">', () => {
+    const meta = document.createElement('meta');
+    meta.setAttribute('property', 'csp-nonce');
+    meta.nonce = 'vite-prop-nonce';
+    meta.setAttribute('content', 'content-fallback');
+    document.head.appendChild(meta);
+
+    expect(getNonce()).toBe('vite-prop-nonce');
+  });
+
+  it('should not fall through to sc-nonce when csp-nonce meta exists but is empty', () => {
+    const viteMeta = document.createElement('meta');
+    viteMeta.setAttribute('property', 'csp-nonce');
+    document.head.appendChild(viteMeta);
+
+    const scMeta = document.createElement('meta');
+    scMeta.setAttribute('name', 'sc-nonce');
+    scMeta.setAttribute('content', 'sc-loses');
+    document.head.appendChild(scMeta);
+
+    expect(getNonce()).toBeUndefined();
+  });
+
   it('should fall back to __webpack_nonce__', () => {
     (globalThis as any).__webpack_nonce__ = 'webpack-fallback';
 

@@ -1,8 +1,130 @@
 import { Dict } from '../../../types';
+import {
+  viewTimelineAxisLonghand,
+  viewTimelineInsetLonghand,
+  viewTimelineNameLonghand,
+  viewTimelineShorthand,
+} from '../../animation/parse-shorthand';
 import { warnOnce } from '../dev';
 import { register } from '../shorthands';
 import { Token, TokenKind } from '../tokens';
 import { TokenStream } from '../tokenStream';
+import { ABSOLUTE_LENGTH_PX_PER_UNIT } from '../units';
+
+interface ScrollEdgeBox {
+  bottom: number;
+  left: number;
+  right: number;
+  top: number;
+}
+
+function parseEdgeLength(token: Token, allowAuto: boolean, allowNegative: boolean): number | null {
+  if (token.kind === TokenKind.Ident) {
+    return allowAuto && token.name === 'auto' ? 0 : null;
+  }
+  let v: number;
+  if (token.kind === TokenKind.Length) {
+    if (token.value === 0) {
+      v = 0;
+    } else {
+      const ratio = ABSOLUTE_LENGTH_PX_PER_UNIT[token.unit];
+      if (ratio === undefined) return null;
+      v = token.value * ratio;
+    }
+  } else if (token.kind === TokenKind.Number && token.value === 0) {
+    v = 0;
+  } else {
+    return null;
+  }
+  if (!allowNegative && v < 0) return null;
+  return v;
+}
+
+function parseEdgeValues(
+  tokens: Token[],
+  min: number,
+  max: number,
+  allowAuto: boolean,
+  allowNegative: boolean
+): number[] | null {
+  if (tokens.length < min || tokens.length > max) return null;
+  const values: number[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const v = parseEdgeLength(tokens[i], allowAuto, allowNegative);
+    if (v === null) return null;
+    values.push(v);
+  }
+  return values;
+}
+
+function makeEdgeShorthandHandler(
+  key: '__scScrollPadding' | '__scScrollMargin',
+  allowAuto: boolean,
+  allowNegative: boolean
+): (tokens: Token[]) => Dict<unknown> | null {
+  return tokens => {
+    const vals = parseEdgeValues(tokens, 1, 4, allowAuto, allowNegative);
+    if (vals === null) return null;
+    let box: ScrollEdgeBox;
+    if (vals.length === 1) {
+      box = { bottom: vals[0], left: vals[0], right: vals[0], top: vals[0] };
+    } else if (vals.length === 2) {
+      box = { bottom: vals[0], left: vals[1], right: vals[1], top: vals[0] };
+    } else if (vals.length === 3) {
+      box = { bottom: vals[2], left: vals[1], right: vals[1], top: vals[0] };
+    } else {
+      box = { bottom: vals[2], left: vals[3], right: vals[1], top: vals[0] };
+    }
+    return { [key]: box };
+  };
+}
+
+function makeEdgePairHandler(
+  key: '__scScrollPadding' | '__scScrollMargin',
+  axis: 'block' | 'inline',
+  allowAuto: boolean,
+  allowNegative: boolean
+): (tokens: Token[]) => Dict<unknown> | null {
+  return tokens => {
+    const vals = parseEdgeValues(tokens, 1, 2, allowAuto, allowNegative);
+    if (vals === null) return null;
+    const start = vals[0];
+    const end = vals.length === 2 ? vals[1] : vals[0];
+    const box: Partial<ScrollEdgeBox> =
+      axis === 'block' ? { bottom: end, top: start } : { left: start, right: end };
+    return { [key]: box };
+  };
+}
+
+function makeEdgeSideHandler(
+  key: '__scScrollPadding' | '__scScrollMargin',
+  side: keyof ScrollEdgeBox,
+  allowAuto: boolean,
+  allowNegative: boolean
+): (tokens: Token[]) => Dict<unknown> | null {
+  return tokens => {
+    const vals = parseEdgeValues(tokens, 1, 1, allowAuto, allowNegative);
+    if (vals === null) return null;
+    const box: Partial<ScrollEdgeBox> = { [side]: vals[0] };
+    return { [key]: box };
+  };
+}
+
+const scrollPaddingShorthand = makeEdgeShorthandHandler('__scScrollPadding', true, false);
+const scrollPaddingTop = makeEdgeSideHandler('__scScrollPadding', 'top', true, false);
+const scrollPaddingRight = makeEdgeSideHandler('__scScrollPadding', 'right', true, false);
+const scrollPaddingBottom = makeEdgeSideHandler('__scScrollPadding', 'bottom', true, false);
+const scrollPaddingLeft = makeEdgeSideHandler('__scScrollPadding', 'left', true, false);
+const scrollPaddingBlock = makeEdgePairHandler('__scScrollPadding', 'block', true, false);
+const scrollPaddingInline = makeEdgePairHandler('__scScrollPadding', 'inline', true, false);
+
+const scrollMarginShorthand = makeEdgeShorthandHandler('__scScrollMargin', false, true);
+const scrollMarginTop = makeEdgeSideHandler('__scScrollMargin', 'top', false, true);
+const scrollMarginRight = makeEdgeSideHandler('__scScrollMargin', 'right', false, true);
+const scrollMarginBottom = makeEdgeSideHandler('__scScrollMargin', 'bottom', false, true);
+const scrollMarginLeft = makeEdgeSideHandler('__scScrollMargin', 'left', false, true);
+const scrollMarginBlock = makeEdgePairHandler('__scScrollMargin', 'block', false, true);
+const scrollMarginInline = makeEdgePairHandler('__scScrollMargin', 'inline', false, true);
 
 const OVERSCROLL_KEYWORDS = new Set(['contain', 'none', 'auto', 'chain']);
 const SCROLLBAR_WIDTH_KEYWORDS = new Set(['auto', 'thin', 'none']);
@@ -10,17 +132,12 @@ const SNAP_AXIS_KEYWORDS = new Set(['x', 'y', 'block', 'inline', 'both']);
 const SNAP_STRICTNESS_KEYWORDS = new Set(['mandatory', 'proximity']);
 const SNAP_ALIGN_KEYWORDS = new Set(['none', 'start', 'end', 'center']);
 
-function overscrollBehaviorShorthand(tokens: Token[]): Dict<any> | null {
+function overscrollBehaviorShorthand(tokens: Token[]): Dict<unknown> | null {
   const stream = new TokenStream(tokens);
   const t = stream.consume();
   if (!t || t.kind !== TokenKind.Ident || !stream.eof()) return null;
   const name = t.name;
-  if (name === undefined || !OVERSCROLL_KEYWORDS.has(name)) return null;
-  if (__NATIVE_WEB__) {
-    // Browser ships overscroll-behavior; `auto` is the initial value so
-    // emitting nothing defers to the ScrollView defaults.
-    return name === 'auto' ? {} : { overscrollBehavior: name };
-  }
+  if (!OVERSCROLL_KEYWORDS.has(name)) return null;
   const suppress = name === 'contain' || name === 'none';
   return {
     bounces: !suppress,
@@ -28,17 +145,12 @@ function overscrollBehaviorShorthand(tokens: Token[]): Dict<any> | null {
   };
 }
 
-function scrollbarWidthHandler(tokens: Token[]): Dict<any> | null {
+function scrollbarWidthHandler(tokens: Token[]): Dict<unknown> | null {
   const stream = new TokenStream(tokens);
   const t = stream.consume();
   if (!t || t.kind !== TokenKind.Ident || !stream.eof()) return null;
   const name = t.name;
-  if (name === undefined || !SCROLLBAR_WIDTH_KEYWORDS.has(name)) return null;
-  if (__NATIVE_WEB__) {
-    // Browser ships scrollbar-width; `auto` is the initial value so
-    // emitting nothing defers to the ScrollView defaults.
-    return name === 'auto' ? {} : { scrollbarWidth: name };
-  }
+  if (!SCROLLBAR_WIDTH_KEYWORDS.has(name)) return null;
   const hide = name === 'none';
   return {
     showsVerticalScrollIndicator: !hide,
@@ -65,38 +177,26 @@ function scrollbarWidthHandler(tokens: Token[]): Dict<any> | null {
  * The axis keyword is accepted but does not change the lift: a ScrollView
  * snaps along whichever axis it scrolls.
  */
-function scrollSnapTypeShorthand(tokens: Token[]): Dict<any> | null {
+function scrollSnapTypeShorthand(tokens: Token[]): Dict<unknown> | null {
   const stream = new TokenStream(tokens);
   const first = stream.consume();
-  if (!first || first.kind !== TokenKind.Ident || first.name === undefined) return null;
+  if (!first || first.kind !== TokenKind.Ident) return null;
 
-  if (first.name === 'none') {
-    if (!stream.eof()) return null;
-    if (__NATIVE_WEB__) return { scrollSnapType: 'none' };
-    return {};
-  }
+  if (first.name === 'none') return stream.eof() ? {} : null;
 
   if (!SNAP_AXIS_KEYWORDS.has(first.name)) return null;
   const axis = first.name;
 
   let strictness = 'proximity';
-  let raw = axis;
   if (!stream.eof()) {
     const second = stream.consume();
-    if (!second || second.kind !== TokenKind.Ident || second.name === undefined) return null;
+    if (!second || second.kind !== TokenKind.Ident) return null;
     if (!SNAP_STRICTNESS_KEYWORDS.has(second.name)) return null;
     strictness = second.name;
-    raw = `${axis} ${strictness}`;
     if (!stream.eof()) return null;
   }
 
-  if (__NATIVE_WEB__) {
-    // The browser implements CSS scroll snap; pass the authored shorthand
-    // through and lift no ScrollView props.
-    return { scrollSnapType: raw };
-  }
-
-  const out: Dict<any> = { decelerationRate: 'fast' };
+  const out: Dict<unknown> = { decelerationRate: 'fast' };
 
   if (strictness === 'mandatory') {
     // pagingEnabled WITHOUT snapToAlignment routes Android onto the
@@ -109,7 +209,7 @@ function scrollSnapTypeShorthand(tokens: Token[]): Dict<any> | null {
         'native-scroll-snap-paging',
         '`scroll-snap-type: ' +
           axis +
-          ' mandatory` defaults to full-scrollport paging on React Native. Declare `scroll-snap-align` on the children that should snap (the scroller measures them and snaps to their real positions), or pass `snapToInterval` / `snapToOffsets` on the styled ScrollView (your props win).',
+          ' mandatory` defaults to full-scrollport paging on React Native. Declare `scroll-snap-align` on the children that should snap, or pass `snapToInterval` / `snapToOffsets` on the styled ScrollView (your props win).',
         axis + ' mandatory'
       );
     }
@@ -134,26 +234,21 @@ function scrollSnapTypeShorthand(tokens: Token[]): Dict<any> | null {
  * RN configures snapping on the scroller, not per child, so the native
  * build emits a sentinel the compiler extracts; at render the child
  * registers its measured layout with the nearest styled scroll container,
- * which derives `snapToOffsets` from the aligned children. rn-web passes
- * the raw value through to the browser.
+ * which derives `snapToOffsets` from the aligned children.
  */
-function scrollSnapAlignHandler(tokens: Token[]): Dict<any> | null {
+function scrollSnapAlignHandler(tokens: Token[]): Dict<unknown> | null {
   const stream = new TokenStream(tokens);
   const first = stream.consume();
-  if (!first || first.kind !== TokenKind.Ident || first.name === undefined) return null;
+  if (!first || first.kind !== TokenKind.Ident) return null;
   if (!SNAP_ALIGN_KEYWORDS.has(first.name)) return null;
 
   let raw = first.name;
   if (!stream.eof()) {
     const second = stream.consume();
-    if (!second || second.kind !== TokenKind.Ident || second.name === undefined) return null;
+    if (!second || second.kind !== TokenKind.Ident) return null;
     if (!SNAP_ALIGN_KEYWORDS.has(second.name)) return null;
     if (!stream.eof()) return null;
     raw = `${first.name} ${second.name}`;
-  }
-
-  if (__NATIVE_WEB__) {
-    return { scrollSnapAlign: raw };
   }
 
   if (raw === 'none' || raw === 'none none') return {};
@@ -164,22 +259,49 @@ function scrollSnapAlignHandler(tokens: Token[]): Dict<any> | null {
  * `scroll-snap-stop: normal | always` (on children). `always` rides the
  * same registration as scroll-snap-align: the scroll container sets
  * `disableIntervalMomentum` so a fling cannot skip past the target.
- * `normal` is the initial value (no props). rn-web passes through.
+ * `normal` is the initial value (no props).
  */
-function scrollSnapStopHandler(tokens: Token[]): Dict<any> | null {
+function scrollSnapStopHandler(tokens: Token[]): Dict<unknown> | null {
   const stream = new TokenStream(tokens);
   const t = stream.consume();
   if (!t || t.kind !== TokenKind.Ident || !stream.eof()) return null;
   const name = t.name;
   if (name !== 'normal' && name !== 'always') return null;
-  if (__NATIVE_WEB__) {
-    return { scrollSnapStop: name };
-  }
   return name === 'always' ? { __scSnapStop: true } : {};
 }
 
 register('overscrollBehavior', overscrollBehaviorShorthand);
+register('overscrollBehaviorX', overscrollBehaviorShorthand);
+register('overscrollBehaviorY', overscrollBehaviorShorthand);
+register('overscrollBehaviorInline', overscrollBehaviorShorthand);
+register('overscrollBehaviorBlock', overscrollBehaviorShorthand);
 register('scrollbarWidth', scrollbarWidthHandler);
 register('scrollSnapType', scrollSnapTypeShorthand);
 register('scrollSnapAlign', scrollSnapAlignHandler);
 register('scrollSnapStop', scrollSnapStopHandler);
+register('scrollPadding', scrollPaddingShorthand);
+register('scrollPaddingTop', scrollPaddingTop);
+register('scrollPaddingRight', scrollPaddingRight);
+register('scrollPaddingBottom', scrollPaddingBottom);
+register('scrollPaddingLeft', scrollPaddingLeft);
+register('scrollPaddingBlock', scrollPaddingBlock);
+register('scrollPaddingInline', scrollPaddingInline);
+register('scrollPaddingBlockStart', scrollPaddingTop);
+register('scrollPaddingBlockEnd', scrollPaddingBottom);
+register('scrollPaddingInlineStart', scrollPaddingLeft);
+register('scrollPaddingInlineEnd', scrollPaddingRight);
+register('scrollMargin', scrollMarginShorthand);
+register('scrollMarginTop', scrollMarginTop);
+register('scrollMarginRight', scrollMarginRight);
+register('scrollMarginBottom', scrollMarginBottom);
+register('scrollMarginLeft', scrollMarginLeft);
+register('scrollMarginBlock', scrollMarginBlock);
+register('scrollMarginInline', scrollMarginInline);
+register('scrollMarginBlockStart', scrollMarginTop);
+register('scrollMarginBlockEnd', scrollMarginBottom);
+register('scrollMarginInlineStart', scrollMarginLeft);
+register('scrollMarginInlineEnd', scrollMarginRight);
+register('viewTimeline', viewTimelineShorthand);
+register('viewTimelineName', viewTimelineNameLonghand);
+register('viewTimelineAxis', viewTimelineAxisLonghand);
+register('viewTimelineInset', viewTimelineInsetLonghand);

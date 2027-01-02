@@ -2,7 +2,7 @@ import type * as CSS from 'csstype';
 import type React from 'react';
 import type WebStyle from './models/WebStyle';
 import type { DefaultTheme } from './models/ThemeProvider';
-import type { Resolver } from './native/transform/polyfills/resolvers';
+import type { Resolver } from './native/resolverTypes';
 import type createWarnTooManyClasses from './utils/createWarnTooManyClasses';
 import type { SupportedHTMLElements } from './utils/domElements';
 
@@ -25,6 +25,7 @@ export type FastOmit<T extends BaseObject, U extends string | number | symbol> =
 
 export type Runtime = 'web' | 'native';
 
+// biome-ignore lint/suspicious/noExplicitAny: public default. `unknown` fails with "Type 'unknown' does not satisfy the constraint 'BaseObject'", and `BaseObject` rejects components with required props wherever `AnyComponent` is used as a bound
 export type AnyComponent<P extends BaseObject = any> =
   | ExoticComponentWithDisplayName<P>
   | React.ComponentType<P>;
@@ -46,9 +47,11 @@ export interface StyledOptions<R extends Runtime, Props extends BaseObject> {
   shouldForwardProp?: ShouldForwardProp<R> | undefined;
 }
 
+// biome-ignore lint/suspicious/noExplicitAny: public default. The bag is exported through `IStyledStatics.nativeStyle` and read by consumers as-is (`compiled.specialCases.numberOfLines`), so defaulting to `unknown` narrows every `Dict` that omits its argument and changes the emitted .d.ts
 export type Dict<T = any> = { [key: string]: T };
 
 /** Data-attributes helper for `.attrs<DataAttributes>(...)`. */
+// biome-ignore lint/suspicious/noExplicitAny: public helper for `.attrs<DataAttributes>(...)`; consumers pass `data-*` values of any type, and `unknown` would change the emitted .d.ts and make every read of a `data-*` prop need narrowing
 export type DataAttributes = { [key: `data-${string}`]: any };
 
 export type ExecutionProps = {
@@ -97,10 +100,11 @@ export type Interpolation<Props extends BaseObject> =
  * mapping `color` to `react-native-svg`'s `fill`).
  *
  * Both `pop` and `peek` accept either:
- * - A **CSS property name** (single segment, no dots;e.g. `'color'`,
- *   `'padding'`). Reads from the resolved compiled style; `pop` removes,
+ * - A **CSS property name** (single segment, no dots; e.g. `'color'`,
+ *   `'background-color'` or `'backgroundColor'`, either spelling on every
+ *   platform). Reads from the resolved compiled style; `pop` removes,
  *   `peek` leaves the decl in place. Returns `string | undefined`.
- * - A **typed theme path** (dot-separated;e.g. `'color.red.500'`).
+ * - A **typed theme path** (dot-separated; e.g. `'color.red.500'`).
  *   Reads a token out of the active theme. Autocomplete and value-type
  *   inference flow from the augmented `DefaultTheme`. Calling pop/peek
  *   with a theme path opts the attrs callback out of the construction-
@@ -168,9 +172,8 @@ export interface Keyframes {
 export interface Compiler {
   hash: string;
   /**
-   * String-input emit path. Used by callers that have a freshly-built CSS
-   * string and a parent selector (keyframes, global styles, and the rare
-   * fallback when a `RuleSet` has no construction-time `Source` attached).
+   * String-input emit path, for a freshly-built CSS string such as the text
+   * of a `keyframes` helper. Everything in the string reads as authored CSS.
    *
    * Wraps the input in `prefix + selector { css }`, runs `normalize +
    * parser + emit-web` with the active plugin set + namespace, and returns
@@ -191,23 +194,33 @@ export interface Compiler {
   /**
    * Source-input fast emit path. Walks the construction-time AST + filled
    * interpolation values, skipping the per-render `normalize + parse`
-   * work `compile` performs against a freshly joined CSS string. Returns
-   * `null` only on shape bailouts the fast path doesn't yet cover; callers
-   * fall through to `compile` in that case.
+   * work `compile` performs against a freshly joined CSS string. A value
+   * that cannot stay in its field is parsed on its own and spliced in.
    *
-   * `fragments` is the parallel side table populated by
+   * `options.fragments` is the parallel side table populated by
    * `evaluateForFastPath` for slots that resolved to a `css\`...\`` fragment.
-   * Same plugin set, namespace, and decl/selector transforms feed through;
-   * output is byte-equal to `compile` by construction (same parser, same
-   * emitter).
+   * Same parser, emitter, plugin set, namespace, and decl/selector transforms
+   * as `compile`.
+   * @internal
    */
   emit: (
     source: import('./parser/source').Source,
     filled: ReadonlyArray<string>,
     parentSelector: string,
-    componentId: string,
-    fragments?: ReadonlyArray<import('./parser/compile').FastPathFragment | null> | null
-  ) => string[] | null;
+    options: CompilerEmitOptions
+  ) => string[];
+}
+
+/** @internal */
+export interface CompilerEmitOptions {
+  componentId: string;
+  /** @internal */
+  fragments?: ReadonlyArray<import('./parser/compile').FastPathFragment | null> | null | undefined;
+  /**
+   * Space-joined ids of the extension chain, base first and `componentId` last.
+   * @internal
+   */
+  ids?: string | undefined;
 }
 
 export interface ShouldForwardProp<R extends Runtime> {
@@ -218,19 +231,6 @@ export interface CommonStatics<out R extends Runtime, in out Props extends BaseO
   attrs: Attrs<Props>[];
   target: StyledTarget<R>;
   shouldForwardProp?: ShouldForwardProp<R> | undefined;
-  /**
-   * Internal: `true` when at least one entry in `attrs` is a function
-   * with arity >= 2 (a `(props, ast) => ...` post-compile callback). The
-   * render path reads this flag instead of scanning `attrs` per render.
-   */
-  hasPostAttrs?: boolean | undefined;
-  /**
-   * Internal: pre-computed plans for arity-2 attrs, aligned in order with
-   * the arity-2 entries in `attrs`. Each entry is either a static plan
-   * (output bag + popped keys) folded at construction time, or `null` to
-   * signal that the render path must invoke the original callback.
-   */
-  postAttrsPlans?: ReadonlyArray<import('./utils/tracePostAttrs').PostAttrsPlan | null> | undefined;
 }
 
 export interface IStyledStatics<out R extends Runtime, in out OuterProps extends BaseObject>
@@ -286,6 +286,41 @@ export type TargetProps<R extends Runtime, T> = T extends keyof React.JSX.Intrin
     : {};
 
 /**
+ * True when an application has augmented `React.HTMLAttributes` or
+ * `React.Attributes` with a `data-*` template-literal index signature, the
+ * common pattern for allowing arbitrary data attributes. Detected by testing
+ * whether {@link DataAttributes}' key is already a key of a stock intrinsic
+ * element's `ClassAttributes` or `HTMLAttributes`. Keying the whole
+ * `React.JSX.IntrinsicElements['div']` instead makes TypeScript report TS2590
+ * at Reanimated animated refs in React Native apps (#5877).
+ *
+ * Scope is exactly `data-${string}`: an `aria-${string}` or other custom-prefix
+ * template augmentation is not detected and still takes the {@link WithCSSVars}
+ * path (#5796). Widening the probe means OR-ing another literal prefix in here.
+ */
+type IntrinsicElementsHaveDataIndex = keyof DataAttributes extends
+  | keyof React.ClassAttributes<HTMLElement>
+  | keyof React.HTMLAttributes<HTMLElement>
+  ? true
+  : false;
+
+/**
+ * {@link WithCSSVars} for the augmented intrinsic path. Identical widening, but
+ * filters `style` with {@link FastOmit}'s mapped-type `as` clause instead of the
+ * built-in `Omit`. `Omit<P, 'style'>` is `Pick<P, Exclude<keyof P, 'style'>>`,
+ * and distributing that `Exclude` over a template-literal key across every
+ * intrinsic element exceeds TypeScript's union complexity limit (#5796);
+ * `FastOmit` drops the key without the distribution.
+ *
+ * Kept off the normal path: `FastOmit` costs materially more instantiations at
+ * that scale, and the union `style` member (mirroring {@link WithCSSVars}) is
+ * what preserves the declaration-site relation a plain intersection regresses.
+ */
+type WithCSSVarsForDataIndex<P extends BaseObject> = FastOmit<P, 'style'> & {
+  style?: CSSPropertiesWithVars | (P[keyof P & 'style'] & {}) | undefined;
+};
+
+/**
  * Props of an HTML or SVG tag.
  *
  * Both branches of {@link TargetProps} are named rather than inlined, so a
@@ -295,10 +330,14 @@ export type TargetProps<R extends Runtime, T> = T extends keyof React.JSX.Intrin
  *
  * Applies the widening directly rather than through {@link OverrideStyle}: every
  * intrinsic element declares `style`, so the guard has nothing to decide here.
+ * Under a `data-*` augmentation it uses {@link WithCSSVarsForDataIndex}, which
+ * avoids the `Omit` that overflows the union complexity limit. The probe is a
+ * global constant, so the common path is untouched.
  */
-type IntrinsicProps<T extends keyof React.JSX.IntrinsicElements> = WithCSSVars<
-  React.JSX.IntrinsicElements[T]
->;
+type IntrinsicProps<T extends keyof React.JSX.IntrinsicElements> =
+  IntrinsicElementsHaveDataIndex extends true
+    ? WithCSSVarsForDataIndex<React.JSX.IntrinsicElements[T]>
+    : WithCSSVars<React.JSX.IntrinsicElements[T]>;
 
 /**
  * Props of a component render target. Named for the same reason as {@link IntrinsicProps}.
@@ -464,6 +503,56 @@ export type IStyledComponent<
   Props extends BaseObject = BaseObject,
 > = IStyledComponentBase<R, Props> & string;
 
+/**
+ * The type of a web styled component, for annotating an explicit export.
+ * `isolatedDeclarations` and `.d.ts`-emitting packages require one; inference does
+ * not survive declaration emit. Name the target and props as you passed them to
+ * `styled`:
+ *
+ * ```ts
+ * export const Card: StyledComponent<'div', { $active?: boolean }> = styled.div<{ $active?: boolean }>`…`;
+ * export const CloseButton: StyledComponent<typeof IconButton> = styled(IconButton)`…`;
+ * ```
+ *
+ * Resolves to the exact type `styled(Target)<Props>` produces for every target kind
+ * and `.withConfig(…)`, hoisted statics included.
+ *
+ * `.attrs(…)` needs two adjustments, since its backfilled keys and target redirect
+ * are not in `<Target, Props>`:
+ * - A backfilled required prop becomes optional: declare it optional in `Props`.
+ * - An object-form `as` redirect (`.attrs({ as: 'a' })`) keeps the base props and
+ *   adds the resolved target's: pass those as `Props`
+ *   (`StyledComponent<'button', React.ComponentPropsWithRef<'a'>>`), or redirect
+ *   with the `as` prop at the call site.
+ *
+ * Web only; the native entry exports {@link NativeStyledComponent} under this name.
+ */
+export type StyledComponent<
+  Target extends WebTarget,
+  Props extends BaseObject = BaseObject,
+> = IStyledComponent<
+  'web',
+  WidenForUntypedTarget<TargetProps<'web', Target>, MergeProps<TargetProps<'web', Target>, Props>>
+> &
+  // biome-ignore lint/suspicious/noExplicitAny: mirrors the statics intersection in `Styled`; the key set does not depend on the props argument, but any other argument changes the emitted .d.ts
+  (Target extends string ? {} : Omit<Target, keyof React.Component<any>>);
+
+/**
+ * The React Native counterpart to {@link StyledComponent}, exported as
+ * `StyledComponent` from `styled-components/native`. No hoisted-statics
+ * intersection: the constructor's statics intersection is web-only.
+ */
+export type NativeStyledComponent<
+  Target extends NativeTarget,
+  Props extends BaseObject = BaseObject,
+> = IStyledComponent<
+  'native',
+  WidenForUntypedTarget<
+    TargetProps<'native', Target>,
+    MergeProps<TargetProps<'native', Target>, Props>
+  >
+>;
+
 export interface IStyledComponentFactory<
   out R extends Runtime,
   in Target extends StyledTarget<R>,
@@ -512,9 +601,15 @@ interface CompileOutput {
   hasPseudo: boolean;
   keyframes: Array<{
     name: string;
-    frames: Array<{ stops: string[]; decls: Dict<any>; resolvers?: Array<[string, Resolver]> }>;
+    frames: Array<{
+      stops: string[];
+      // biome-ignore lint/suspicious/noExplicitAny: public contract reachable through `IStyledStatics.nativeStyle`; consumers read declaration values as-is, and `Dict<unknown>` would narrow them and change the emitted .d.ts
+      decls: Dict<any>;
+      resolvers?: Array<[string, Resolver]>;
+    }>;
   }>;
   /** Element-level props lifted from the style object (e.g. `numberOfLines`). */
+  // biome-ignore lint/suspicious/noExplicitAny: public contract reachable through `IStyledStatics.nativeStyle`; consumers read element props such as `numberOfLines` as-is, and `Dict<unknown>` would narrow them and change the emitted .d.ts
   specialCases?: Dict<any>;
   /** Container-query metadata extracted from the source CSS at compile time. */
   containerInfo?: { type: string; explicitName?: string };
@@ -532,7 +627,9 @@ interface CompileOutput {
   gridInfo?: { columns: number };
   /** Set for a grid item declaring `grid-column: span N`. */
   gridSpan?: number;
-  /** `true` when this compile output could publish a cascade value (font-size / line-height / direction) to descendants. */
+  /** Set when `background-blend-mode` appears in the base or any conditional bucket; the render path then keeps the children behind a stable layer slot. */
+  blendLayerSlot?: true;
+  /** `true` when font-size, line-height or direction is declared in the base, a bucket, an `!important` layer or a `var()`; keyframes, transitions and `@starting-style` do not count. */
   publishesCascade: boolean;
   /** Authored width/height with no authored flex factor; scrollable targets pin `flexGrow: 0` at render so the declared size holds. */
   scrollerFlexPin?: true;
@@ -551,6 +648,14 @@ export interface INativeStyle<Props extends BaseObject> {
    * stable).
    */
   usesAnchorFunctions: boolean;
+  /** Set at construction; true when the CSS declares animations, transitions, `@keyframes`, or `@starting-style`. */
+  usesAnimations: boolean;
+  /** Set at construction; true when the CSS may declare `position: fixed`. */
+  usesFixedPosition: boolean;
+  /** Set at construction; true when the CSS uses `:focus-within`. */
+  usesFocusWithin: boolean;
+  /** Set at construction; true when the CSS uses `keyboard-inset-*`. */
+  usesKeyboardInsets: boolean;
   /**
    * Set at construction; true when the CSS may use `env(safe-area-inset-*)`
    * (a static literal or, conservatively, any function interpolation). Gates
@@ -564,6 +669,8 @@ export interface INativeStyle<Props extends BaseObject> {
    * function interpolation that never emits `env()` does not warn.
    */
   usesSafeAreaInsetsStatically: boolean;
+  /** Set at construction; true when the CSS uses `:snapped`, `:snapped-x`, or `:snapped-y`. */
+  usesSnapped: boolean;
   compile(executionContext: ExecutionContext & Props): CompileOutput;
 }
 
@@ -628,11 +735,22 @@ type WithCSSVars<P extends BaseObject> = Omit<P, 'style'> & {
  * undistributed pass widens `A | B` against the shared keys alone and drops
  * every member-specific prop: a component typed `ButtonProps | AnchorProps`
  * stops accepting `href`. Widening member by member keeps the union intact.
+ *
+ * `string extends keyof P` returns a bag carrying a string index signature
+ * untouched. A generic polymorphic component (`<C extends ElementType>(p: … &
+ * ComponentProps<C>)`) introspects at the `ElementType` constraint, where
+ * `ComponentProps<ElementType>` is `any`, so its bag gains `[k: string]: any`
+ * beside its narrow props. {@link WithCSSVars}' `Omit` would collapse every narrow
+ * key into that index (`Exclude<string, 'style'>` is still `string`), so
+ * `styled(Button)` would accept a `variant` the component itself rejects (#5756).
+ * Only custom-property widening of a `style` that is already `any` is given up.
  */
 type OverrideStyle<P extends BaseObject> = P extends unknown
-  ? 'style' extends keyof P
-    ? WithCSSVars<P>
-    : P
+  ? string extends keyof P
+    ? P
+    : 'style' extends keyof P
+      ? WithCSSVars<P>
+      : P
   : never;
 
 export type CSSPseudos = { [K in CSS.Pseudos]?: CSSObject };
@@ -649,6 +767,7 @@ export interface StyledObject<Props extends BaseObject = BaseObject>
     | string
     | number
     | StyleFunction<Props>
+    // biome-ignore lint/suspicious/noExplicitAny: public index signature of `StyledObject`; nested rule sets carry their own props and no single `Props` is correct for them (`RuleSet<Props>` changes the emitted .d.ts and the nested-object inference consumers rely on)
     | RuleSet<any>
     | undefined;
 }
@@ -675,6 +794,7 @@ export interface StyledObject<Props extends BaseObject = BaseObject>
  * {@link DefaultTheme}.
  */
 
+// biome-ignore lint/suspicious/noExplicitAny: public type behind the `css` prop; `Interpolation<never>` makes `props` in a `css` function interpolation `never`, so consumers lose `props.theme` access, and any other argument changes the emitted .d.ts
 export type CSSProp = Interpolation<any>;
 
 /**
@@ -761,8 +881,8 @@ type Merged<A extends BaseObject, B> = FastOmit<A, Exclude<keyof B, 'style'>> & 
  * deeply-discriminated component prop unions (e.g. antd Button; see
  * #5725).
  */
-export type MakeAttrsOptional<P extends BaseObject, K extends keyof any> = [K] extends [never]
+export type MakeAttrsOptional<P extends BaseObject, K extends PropertyKey> = [K] extends [never]
   ? P
   : FastOmit<P, K & keyof P> & { [Key in Extract<keyof P, K>]?: P[Key] };
 
-export type InsertionTarget = HTMLElement | ShadowRoot;
+export type InsertionTarget = HTMLElement | ShadowRoot | CSSStyleSheet;

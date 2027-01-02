@@ -65,7 +65,7 @@ export type RangeBoundary = 'normal' | RangeOffset;
 export type TimelineAxis = 'block' | 'inline' | 'x' | 'y';
 
 /**
- * Parsed `<single-animation-timeline>` (CSS Animations 2 §4.9).
+ * Parsed `<single-animation-timeline>`.
  * `named` carries the case-sensitive dashed-ident. `view` is parsed at
  * this layer; its engine support ships with view progress timelines.
  */
@@ -147,13 +147,13 @@ export interface TransitionDescriptor {
  */
 export interface NativeAnimationEvent {
   animationName: string;
-  /** Elapsed time in seconds. */
+  /** Active duration in seconds: duration times the iteration count. Does not include `animation-delay`. */
   elapsedTime: number;
 }
 
 export interface NativeTransitionEvent {
   propertyName: string;
-  /** Elapsed time in seconds. */
+  /** Transition duration in seconds. Does not include `transition-delay`. */
   elapsedTime: number;
 }
 
@@ -164,6 +164,7 @@ export interface AnimatedStyleInput {
   /** Compiled output from `compileNative` (carries keyframes etc.). */
   compiled: NativeStyles;
   /** Final resolved style this render would have applied without animation. */
+  // biome-ignore lint/suspicious/noExplicitAny: public adapter contract (AnimationAdapter is reachable from the reanimatedAdapter export). With `unknown`, an adapter reading `input.resolved.opacity` fails with TS18046: 'input.resolved' is of type 'unknown'.
   resolved: any;
   /** Element type the render path is about to create (e.g. RN's `View`). */
   target: NativeTarget;
@@ -178,10 +179,9 @@ export interface AnimatedStyleInput {
   /**
    * User-supplied `onAnimationEnd` callback, lifted off the styled
    * component's React props. The Hermes adapter fires from
-   * `Animated.timing.start`'s completion; the rn-web CSS adapter relies on
-   * browser `animationend`. The Reanimated 4 CSS-layer path does not yet
-   * receive native completion events from upstream, so this callback is
-   * not invoked there until Reanimated exposes equivalent hooks.
+   * `Animated.timing.start`'s completion. The Reanimated 4
+   * CSS-layer path does not yet receive completion events from upstream,
+   * so this callback is not invoked there.
    */
   onAnimationEnd?: (event: NativeAnimationEvent) => void;
   /**
@@ -202,6 +202,7 @@ export interface AnimatedStyleOutput {
    * `Animated.AnimatedInterpolation` references in place of static
    * primitives for any property currently being driven.
    */
+  // biome-ignore lint/suspicious/noExplicitAny: public adapter contract (AnimationAdapter is reachable from the reanimatedAdapter export). With `unknown`, a caller reading `output.style.opacity` fails with TS18046: 'out.style' is of type 'unknown'.
   style: any;
   /**
    * Element type the render path should use. Adapters wrap the native
@@ -215,17 +216,6 @@ export interface AnimatedStyleOutput {
    * the parent and leaking the 3D compositing context into siblings.
    */
   isolate3d?: boolean;
-  /**
-   * When true, the styled component MUST rebuild `elementProps` even
-   * if its inputs (props, theme, env, container) are reference-equal
-   * to the previous render. Set by adapters that update non-Animated
-   * style values from JS timers (e.g. CSS Transitions L2
-   * `allow-discrete` 50%-flip): the host static `display: 'flex'` →
-   * `'none'` swap can't ride the Animated graph because RN's
-   * `Animated.interpolate` requires numeric-bearing strings, so the
-   * adapter sets this flag while the discrete window is open.
-   */
-  invalidateCache?: boolean;
 }
 
 /**
@@ -253,7 +243,21 @@ export interface AnimationAdapter {
   useAnimatedStyle(input: AnimatedStyleInput): AnimatedStyleOutput;
 }
 
-let activeAdapter: AnimationAdapter | undefined;
+interface AnimationAdapterState {
+  activeAdapter: AnimationAdapter | undefined;
+}
+
+const ADAPTER_SYMBOL = Symbol.for('styled-components.native.adapter');
+
+function getAdapterState(): AnimationAdapterState {
+  const g = globalThis as Record<symbol, AnimationAdapterState | undefined>;
+  let state = g[ADAPTER_SYMBOL];
+  if (state === undefined) {
+    state = { activeAdapter: undefined };
+    g[ADAPTER_SYMBOL] = state;
+  }
+  return state;
+}
 
 /**
  * Register an animation adapter. Called by side-effect modules:
@@ -266,17 +270,17 @@ let activeAdapter: AnimationAdapter | undefined;
  * advanced consumers ship custom engines.
  */
 export function setAnimationAdapter(adapter: AnimationAdapter | undefined): void {
-  activeAdapter = adapter;
+  getAdapterState().activeAdapter = adapter;
 }
 
 /** The currently registered animation adapter, or `undefined` if none. */
 export function getAnimationAdapter(): AnimationAdapter | undefined {
-  return activeAdapter;
+  return getAdapterState().activeAdapter;
 }
 
 /** Test utility: clears the active adapter. */
 export function resetAnimationAdapter(): void {
-  activeAdapter = undefined;
+  getAdapterState().activeAdapter = undefined;
 }
 
 /** Convenience: pass-through adapter response when nothing should animate. */
@@ -293,3 +297,34 @@ export const NOOP_ADAPTER: AnimationAdapter = {
   id: 'noop',
   useAnimatedStyle: passthroughOutput,
 };
+
+/**
+ * Set of camelCase animation longhand keys. Used by the compileNative
+ * extraction pass and `@supports` without pulling `parse-shorthand.ts`
+ * into the core bundle.
+ */
+export const ANIMATION_LONGHAND_KEYS = new Set([
+  'animationName',
+  'animationDuration',
+  'animationTimingFunction',
+  'animationDelay',
+  'animationIterationCount',
+  'animationDirection',
+  'animationFillMode',
+  'animationPlayState',
+  'animationComposition',
+  'animationRangeStart',
+  'animationRangeEnd',
+  'animationTimeline',
+]);
+
+/**
+ * Set of camelCase transition longhand keys.
+ */
+export const TRANSITION_LONGHAND_KEYS = new Set([
+  'transitionProperty',
+  'transitionDuration',
+  'transitionTimingFunction',
+  'transitionDelay',
+  'transitionBehavior',
+]);
