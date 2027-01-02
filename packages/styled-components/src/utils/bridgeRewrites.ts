@@ -217,13 +217,9 @@ function urlSpans(text: string, withStrings = false): readonly number[] {
       }
 
       const first = skipSpace(text, i + 1);
+      if (first >= len || !spellsUrl || (i >= 4 && continuesName(text.charCodeAt(i - 4)))) continue;
       const quote = text.charCodeAt(first);
-      if (
-        !spellsUrl ||
-        continuesName(text.charCodeAt(i - 4)) ||
-        (quote !== DOUBLE_QUOTE && quote !== SINGLE_QUOTE)
-      )
-        continue;
+      if (quote !== DOUBLE_QUOTE && quote !== SINGLE_QUOTE) continue;
 
       const close = text.indexOf(')', stringEnd(text, first + 1, len, quote));
       const end = close === -1 ? len : close + 1;
@@ -247,28 +243,29 @@ function skipSpace(s: string, from: number): number {
 
 /** Index after the signed number token at `from`, or -1 when none starts there. */
 function numberEnd(s: string, from: number): number {
+  const len = s.length;
   let i = from;
-  if (s.charCodeAt(i) === PLUS || s.charCodeAt(i) === HYPHEN) i++;
+  if (i < len && (s.charCodeAt(i) === PLUS || s.charCodeAt(i) === HYPHEN)) i++;
 
   const intStart = i;
-  while (isDigit(s.charCodeAt(i))) i++;
+  while (i < len && isDigit(s.charCodeAt(i))) i++;
 
   let hasDigits = i > intStart;
-  if (s.charCodeAt(i) === DOT && isDigit(s.charCodeAt(i + 1))) {
+  if (i + 1 < len && s.charCodeAt(i) === DOT && isDigit(s.charCodeAt(i + 1))) {
     i++;
-    while (isDigit(s.charCodeAt(i))) i++;
+    while (i < len && isDigit(s.charCodeAt(i))) i++;
     hasDigits = true;
   }
   if (!hasDigits) return -1;
 
   // `| 32` lowercases an ASCII letter.
-  if ((s.charCodeAt(i) | 32) !== LOWER_E) return i;
+  if (i >= len || (s.charCodeAt(i) | 32) !== LOWER_E) return i;
 
   let j = i + 1;
-  if (s.charCodeAt(j) === PLUS || s.charCodeAt(j) === HYPHEN) j++;
-  if (!isDigit(s.charCodeAt(j))) return i;
+  if (j < len && (s.charCodeAt(j) === PLUS || s.charCodeAt(j) === HYPHEN)) j++;
+  if (j >= len || !isDigit(s.charCodeAt(j))) return i;
 
-  while (isDigit(s.charCodeAt(j))) j++;
+  while (j < len && isDigit(s.charCodeAt(j))) j++;
   return j;
 }
 
@@ -277,29 +274,31 @@ function numberEnd(s: string, from: number): number {
  * name, the fallback and the unit as index pairs. Nothing is allocated.
  */
 function matchVarUnit(value: string, at: number): boolean {
+  const len = value.length;
   let i = skipSpace(value, at + 4);
   const nameStart = i;
-  if (value.charCodeAt(i) !== HYPHEN || value.charCodeAt(i + 1) !== HYPHEN) return false;
+  if (i + 1 >= len || value.charCodeAt(i) !== HYPHEN || value.charCodeAt(i + 1) !== HYPHEN)
+    return false;
 
   i += 2;
-  while (isIdentChar(value.charCodeAt(i))) i++;
+  while (i < len && isIdentChar(value.charCodeAt(i))) i++;
   if (i === nameStart + 2) return false;
 
   const nameEnd = i;
   i = skipSpace(value, i);
-  if (value.charCodeAt(i) !== COMMA) return false;
+  if (i >= len || value.charCodeAt(i) !== COMMA) return false;
 
   const numberStart = skipSpace(value, i + 1);
   const numberStop = numberEnd(value, numberStart);
   if (numberStop === -1) return false;
 
   i = skipSpace(value, numberStop);
-  if (value.charCodeAt(i) !== CLOSE_PAREN) return false;
+  if (i >= len || value.charCodeAt(i) !== CLOSE_PAREN) return false;
 
   const unitStart = i + 1;
   i = unitStart;
-  if (value.charCodeAt(i) === PERCENT) i++;
-  else while (isIdentChar(value.charCodeAt(i))) i++;
+  if (i < len && value.charCodeAt(i) === PERCENT) i++;
+  else while (i < len && isIdentChar(value.charCodeAt(i))) i++;
   if (i === unitStart) return false;
   if (!KNOWN_UNITS.has(value.slice(unitStart, i).toLowerCase())) return false;
 
@@ -554,11 +553,12 @@ export function wrapComponentNots(selector: string, head: string): string {
         wraps = false;
         i++;
       } else if (code === COLON) {
-        if (selector.charCodeAt(i + 1) === COLON) {
+        if (i + 1 < len && selector.charCodeAt(i + 1) === COLON) {
           wraps = false;
           i += 2;
         } else if (
           wraps &&
+          i + 4 < len &&
           spellsAt(selector, i + 1, 'not') &&
           selector.charCodeAt(i + 4) === OPEN_PAREN
         ) {

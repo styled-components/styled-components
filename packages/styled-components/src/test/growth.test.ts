@@ -68,6 +68,23 @@ describe('expectLinearGrowth', () => {
       return found;
     });
   });
+
+  it('does not abort early at attempt 8 while large is still improving across runs', () => {
+    let largeRuns = 0;
+
+    expectLinearGrowth(40000, spacesThenX, input => {
+      if (input.length >= 40000 && largeRuns < 8) {
+        // Strictly smaller slow work each run (still above hopelessRatio) so large keeps dropping.
+        backtracks(spacesThenX(14000 - largeRuns * 500));
+        largeRuns++;
+      }
+
+      let found = 0;
+      for (let i = 0; i < input.length; i++) if (input.charCodeAt(i) === 120) found++;
+
+      return found;
+    });
+  });
 });
 
 describe('expectQuadraticGrowth', () => {
