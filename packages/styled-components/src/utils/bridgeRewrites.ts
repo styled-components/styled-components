@@ -241,7 +241,7 @@ function isDigit(code: number): boolean {
 
 function skipSpace(s: string, from: number): number {
   let i = from;
-  while (isSpace(s.charCodeAt(i))) i++;
+  while (i < s.length && isSpace(s.charCodeAt(i))) i++;
   return i;
 }
 
@@ -360,6 +360,7 @@ export const rewriteBridgeValue: DeclTransform = (prop, value) => {
 
 /** Whether `s` spells the lowercase `word` at `from`, ignoring ASCII case. */
 function spellsAt(s: string, from: number, word: string): boolean {
+  if (from + word.length > s.length) return false;
   for (let k = 0; k < word.length; k++) {
     const code = s.charCodeAt(from + k);
     const target = word.charCodeAt(k);
@@ -408,7 +409,7 @@ export function rewriteDisabledTokens(selector: string): string {
       const urlEnd = urlTokenEnd(selector, i, len, escape);
       if (urlEnd !== -1) i = urlEnd;
     } else if (code === COLON) {
-      if (selector.charCodeAt(i + 1) === COLON) {
+      if (i + 1 < len && selector.charCodeAt(i + 1) === COLON) {
         i++;
         continue;
       }
@@ -417,10 +418,13 @@ export function rewriteDisabledTokens(selector: string): string {
       if (!isDisabled && !spellsAt(selector, i + 1, 'enabled')) continue;
 
       const end = i + (isDisabled ? 9 : 8);
-      const next = selector.charCodeAt(end);
-      if (isIdentChar(next) || next >= 128 || next === BACKSLASH) continue;
+      if (end < len) {
+        const next = selector.charCodeAt(end);
+        if (isIdentChar(next) || next >= 128 || next === BACKSLASH) continue;
+      }
 
-      out += selector.slice(last, i) + (isDisabled ? DISABLED_ANY : ENABLED_ANY);
+      if (i > last) out += selector.slice(last, i);
+      out += isDisabled ? DISABLED_ANY : ENABLED_ANY;
       last = end;
       i = end - 1;
     }

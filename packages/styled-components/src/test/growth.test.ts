@@ -54,6 +54,20 @@ describe('expectLinearGrowth', () => {
       })
     ).toThrow('Expected linear growth');
   });
+
+  it('does not abort early when large warms up slowly before settling to linear', () => {
+    const slowInput = spacesThenX(12000);
+    let largeRuns = 0;
+
+    expectLinearGrowth(40000, spacesThenX, input => {
+      if (input.length >= 40000 && largeRuns++ < 5) backtracks(slowInput);
+
+      let found = 0;
+      for (let i = 0; i < input.length; i++) if (input.charCodeAt(i) === 120) found++;
+
+      return found;
+    });
+  });
 });
 
 describe('expectQuadraticGrowth', () => {
